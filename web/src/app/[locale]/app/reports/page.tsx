@@ -1,15 +1,15 @@
 "use client";
 import { Suspense } from "react";
 import clsx from "clsx";
-import { Mail, Printer } from "lucide-react";
+import { Mail, Printer, RotateCcw } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { useApiMutation, useApiQuery } from "@/lib/useApi";
 import { date, jd, num, pct } from "@/lib/format";
 import { toast } from "@/components/ui/toast";
 import { AskIdrak, Delta, ErrorBox, Money, PageHeader, useName } from "@/components/app/kit";
 import { useSession } from "@/components/app/session";
-import { Button, Card, Skeleton, Tabs } from "@/components/ui";
-import { PageSkeleton, oneOf, useParamState } from "@/components/insights/common";
+import { Button, Card, Input, Skeleton, Tabs } from "@/components/ui";
+import { PageSkeleton, oneOf, useOrgDetail, useParamState } from "@/components/insights/common";
 import SalesTrendChart from "@/components/insights/SalesTrendChart";
 import type { EmailResult, Summary } from "@/components/insights/types";
 
@@ -33,7 +33,21 @@ function ReportsScreen() {
   const { me } = useSession();
   const [pRaw, setPeriod] = useParamState("days", "7");
   const days = oneOf(pRaw, PERIODS, "7");
-  const q = useApiQuery<Summary>(`/reports/summary?days=${days}`);
+  const [startRaw, setStart] = useParamState("start", "");
+  const [endRaw, setEnd] = useParamState("end", "");
+  const custom = !!(startRaw && endRaw);
+  const orgQ = useOrgDetail();
+  const firstDay = orgQ.data?.data_range?.first_day || "";
+  const lastDay = orgQ.data?.data_range?.last_day || "";
+  const clamp = (v: string, lo: string, hi: string) => {
+    if (!v) return "";
+    if (lo && v < lo) return lo;
+    if (hi && v > hi) return hi;
+    return v;
+  };
+  const pickStart = (v: string) => setStart(clamp(v, firstDay, endRaw || lastDay));
+  const pickEnd = (v: string) => setEnd(clamp(v, startRaw || firstDay, lastDay));
+  const q = useApiQuery<Summary>(custom ? `/reports/summary?start=${startRaw}&end=${endRaw}` : `/reports/summary?days=${days}`);
   const digest = useApiMutation<undefined, { ok: boolean; email: EmailResult }>("POST", `/reports/digest?locale=${locale}`, {
     errorTitle: tx("Couldn't send the digest", "ما قدرنا نبعث الملخص"),
     onSuccess: (r) => {
@@ -52,8 +66,23 @@ function ReportsScreen() {
           subtitle={tx("A printable summary for partners, your accountant or the bank — and a weekly digest straight to your inbox.",
             "ملخص جاهز للطباعة للشركاء أو المحاسب أو البنك — وملخص أسبوعي بيوصلك عالإيميل.")}
           actions={<>
-            <div data-basira="report-period">
-              <Tabs value={days} onChange={(v) => setPeriod(v)} items={[{ value: "7", label: tx("Last 7 days", "آخر 7 أيام") }, { value: "30", label: tx("Last 30 days", "آخر 30 يوم") }]} />
+            <div data-basira="report-period" className="flex flex-wrap items-center gap-2">
+              <Tabs value={days} onChange={(v) => { setStart(""); setEnd(""); setPeriod(v); }} items={[{ value: "7", label: tx("Last 7 days", "آخر 7 أيام") }, { value: "30", label: tx("Last 30 days", "آخر 30 يوم") }]} />
+              <label className="flex items-center gap-1.5 text-[12.5px] text-ink-3">
+                {tx("From", "من")}
+                <Input type="date" value={startRaw} min={firstDay || undefined} max={endRaw || lastDay || undefined}
+                  onChange={(e) => pickStart(e.target.value)} className="h-9 w-[142px]" />
+              </label>
+              <label className="flex items-center gap-1.5 text-[12.5px] text-ink-3">
+                {tx("To", "لـ")}
+                <Input type="date" value={endRaw} min={startRaw || firstDay || undefined} max={lastDay || undefined}
+                  onChange={(e) => pickEnd(e.target.value)} className="h-9 w-[142px]" />
+              </label>
+              {custom && (
+                <Button variant="ghost" size="sm" onClick={() => { setStart(""); setEnd(""); }}>
+                  <RotateCcw size={13} />{tx("Clear", "مسح")}
+                </Button>
+              )}
             </div>
             <Button data-basira="print-button" variant="secondary" onClick={() => window.print()} disabled={!q.data}><Printer size={15} />{tx("Print / PDF", "اطبع / PDF")}</Button>
             <Button data-basira="digest-button" loading={digest.isPending} onClick={() => digest.mutate(undefined)}
@@ -92,7 +121,11 @@ function Sheet({ s }: { s: Summary }) {
     <article className="report-sheet rounded-[var(--radius-card)] border border-line bg-[#FFFCF7] p-6 shadow-[var(--shadow-paper)] sm:p-10">
       <header className="report-block flex flex-wrap items-end justify-between gap-4 border-b-2 border-ink pb-5">
         <div>
-          <p className="text-[12px] font-medium uppercase tracking-[.14em] text-terra">{s.period_days === 7 ? tx("Weekly business report", "التقرير الأسبوعي") : tx("Monthly business report", "التقرير الشهري")}</p>
+          <p className="text-[12px] font-medium uppercase tracking-[.14em] text-terra">
+            {s.period_days <= 7 ? tx("Weekly business report", "التقرير الأسبوعي")
+              : s.period_days <= 31 ? tx("Monthly business report", "التقرير الشهري")
+              : tx(`${s.period_days}-day business report`, `تقرير ${s.period_days} يوم`)}
+          </p>
           <h2 className="mt-1 font-serif text-[30px] leading-tight text-ink">{orgName}</h2>
           <p className="mt-1 text-[13px] text-ink-2">
             <span className="num">{date(d.range.start, locale)} – {date(d.range.end, locale)}</span>

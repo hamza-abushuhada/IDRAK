@@ -48,8 +48,8 @@ function CashflowScreen() {
       <PageHeader
         eyebrow={tx("Cash-flow projection", "توقّع السيولة")}
         title={tx("Will you have enough cash?", "رح يكفيك الكاش؟")}
-        subtitle={tx("Week-by-week money in and out — supplier dues, salaries and rent — so you see the tight week before it arrives.",
-          "الداخل والطالع أسبوع بأسبوع — مستحقات الموردين والرواتب والإيجار — عشان تشوف الأسبوع الصعب قبل ما ييجي.")}
+        subtitle={tx("Week-by-week money in and out — supplier dues and salaries — so you see the tight week before it arrives.",
+          "الداخل والطالع أسبوع بأسبوع — مستحقات الموردين والرواتب — عشان تشوف الأسبوع الصعب قبل ما ييجي.")}
         actions={<AskIdrak q={tx("When is my cash tightest in the next weeks and what can I do now to avoid a shortfall?", "إمتى رح يكون الكاش أقل إشي بالأسابيع الجاية، وشو بقدر أعمل هلأ عشان ما أتعثّر؟")} />}
       />
 
@@ -78,7 +78,7 @@ function CashflowScreen() {
                   <p className={clsx("mt-1.5 font-serif text-[28px] leading-none", negative ? "text-danger" : "text-ink")}><Money v={low.balance} decimals={0} /></p>
                   <p className="mt-1.5 text-[12.5px] text-ink-2">
                     {tx(`Week of ${date(low.week_start, locale, { day: "numeric", month: "long" })}`, `أسبوع ${date(low.week_start, locale, { day: "numeric", month: "long" })}`)}
-                    {low.salaries > 0 && tx(" — salaries and rent are due", " — وقت الرواتب والإيجار")}
+                    {low.salaries > 0 && tx(" — salaries are due", " — وقت الرواتب")}
                   </p>
                   <p className="mt-1 text-[12px] text-ink-3">
                     {negative ? tx("You'd run out of cash. Delay a supplier payment or arrange a short credit line now.", "رح يخلص الكاش. أجّل دفعة مورد أو رتّب تسهيلات قصيرة من هلأ.")
@@ -102,14 +102,13 @@ function CashflowScreen() {
               { key: "inflow", label: tx("Sales in", "المبيعات"), align: "end", render: (r) => <Money v={r.inflow} decimals={0} className="text-olive" /> },
               { key: "sup", label: tx("Suppliers", "الموردين"), align: "end", render: (r) => <Money v={-r.supplier_payments} decimals={0} /> },
               { key: "sal", label: tx("Salaries", "الرواتب"), align: "end", render: (r) => (r.salaries ? <Money v={-r.salaries} decimals={0} /> : <span className="text-ink-3">—</span>) },
-              { key: "rent", label: tx("Rent", "الإيجار"), align: "end", render: (r) => (r.rent ? <Money v={-r.rent} decimals={0} /> : <span className="text-ink-3">—</span>) },
               { key: "net", label: tx("Net", "الصافي"), align: "end", render: (r) => <Money v={r.net} decimals={0} className={r.net < 0 ? "text-danger" : "text-ink"} /> },
               { key: "balance", label: tx("Cash at end", "الكاش آخر الأسبوع"), align: "end", render: (r) => <Money v={r.balance} decimals={0} className={clsx("font-medium", r.balance < 0 ? "text-danger" : "text-ink")} /> },
             ]} />
           </Section>
           <p className="mt-4 text-[12px] text-ink-3">
-            {tx("Projection uses your average weekly sales (+12% in Ramadan weeks), supplier payment terms on received orders, active staff salaries and branch rent on the 1st of each month.",
-              "التوقع مبني على متوسط مبيعاتك الأسبوعي (+12% بأسابيع رمضان)، وشروط الدفع للموردين على الطلبيات المستلمة، ورواتب الموظفين، وإيجار الفروع أول كل شهر.")}
+            {tx("Projection uses your average weekly sales (+12% in Ramadan weeks), supplier payment terms on received orders, and active staff salaries on the 1st of each month.",
+              "التوقع مبني على متوسط مبيعاتك الأسبوعي (+12% بأسابيع رمضان)، وشروط الدفع للموردين على الطلبيات المستلمة، ورواتب الموظفين أول كل شهر.")}
           </p>
         </>
       )}

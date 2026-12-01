@@ -572,8 +572,7 @@ async def simulate(org_id: str, product_ids: list[str] | None, category_id: str 
 @db.cached(300)
 async def cashflow(org_id: str, weeks: int = 8, opening: float | None = None) -> dict:
     end = await data_end(org_id)
-    org = await db.fetchrow("select monthly_rent, opening_cash from organizations where id=$1", org_id)
-    nb = await db.fetchval("select count(*) from branches where org_id=$1", org_id)
+    org = await db.fetchrow("select opening_cash from organizations where id=$1", org_id)
     weekly = await db.fetch("""select date_trunc('week', amman_date(sold_at))::date w, sum(total) rev from sales
         where org_id=$1 and status='completed' and amman_date(sold_at) > $2::date - 56 group by 1 order by 1""", org_id, end)
     avg_week = statistics.mean([w["rev"] for w in weekly[1:-1]]) if len(weekly) > 3 else (weekly[0]["rev"] if weekly else 0)
@@ -591,11 +590,10 @@ async def cashflow(org_id: str, weeks: int = 8, opening: float | None = None) ->
         future_purchases = avg_week * cogs_ratio * (1 if i >= 4 else 0.35 * i / 4)
         month_start = any((ws + dt.timedelta(days=k)).day == 1 for k in range(7))
         sal = payroll if month_start else 0
-        rent = org["monthly_rent"] * nb if month_start else 0
-        outflow = sup + future_purchases + sal + rent
+        outflow = sup + future_purchases + sal
         bal += inflow - outflow
         out.append({"week_start": ws.isoformat(), "inflow": _r(inflow, 2), "supplier_payments": _r(sup + future_purchases, 2), "salaries": _r(sal, 2),
-                    "rent": _r(rent, 2), "outflow": _r(outflow, 2), "net": _r(inflow - outflow, 2), "balance": _r(bal, 2)})
+                    "outflow": _r(outflow, 2), "net": _r(inflow - outflow, 2), "balance": _r(bal, 2)})
     low = min(out, key=lambda x: x["balance"]) if out else None
     return {"weeks": out, "opening": _r(opening if opening is not None else org["opening_cash"], 2), "lowest": low, "payroll": _r(payroll, 2)}
 
