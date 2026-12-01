@@ -1,5 +1,6 @@
 from functools import lru_cache
 import datetime as dt
+import json
 import logging
 import re
 import uuid
@@ -17,7 +18,8 @@ from ..cleaning import parsers as cleaning_parsers
 from ..cleaning.arabic import match_key, place_key
 from ..cleaning.context import KIND_ALIAS, load_context
 from ..cleaning import learning, referee
-from ..cleaning.fields import (ENTITIES, ENTITY_KEY, ENTITY_LABELS, FIELDS, LABELS, NEEDS, auto_map,
+from ..cleaning import sector as SEC
+from ..cleaning.fields import (ENTITIES, ENTITY_KEY, ENTITY_LABELS, FIELDS, LABELS, LINE_ATTRS, NEEDS, SALE_ATTRS, auto_map,
                                entity_state, field_signature, kind_of, remembered_entity)
 from ..cleaning.io import MAX_BYTES, MAX_ROWS, TooLarge, TooManyRows, gunzip, read_table
 from ..services import ai
@@ -25,6 +27,8 @@ from ..services import ai
 router = APIRouter(prefix="/data", tags=["data"])
 log = logging.getLogger(__name__)
 MERGE_RULES = {"product_match", "person_match", "branch_map", "value_merge", "payment_map", "city_map"}
+# Keys inside uploads.mapping that are not columns.
+_HIDDEN_KEYS = {ENTITY_KEY, SEC.SECTOR_KEY}
 
 
 def _field_catalog():
@@ -141,6 +145,15 @@ async def _remember_file(ctx: Ctx, headers: list[str], rows: list[list], mapping
         log.warning("file memory not saved", exc_info=True)
 
 
+async def _industry_prior(org_id: str) -> str | None:
+    """The shop's own industry as a business type; only breaks a near tie in sector detection. Fails open."""
+    try:
+        return SEC.from_industry(await db.fetchval("select industry from organizations where id=$1", org_id))
+    except Exception:
+        log.warning("industry unavailable for sector detection", exc_info=True)
+        return None
+
+
 _BLOCKED = ("Confirm the file type first: Idrak isn't sure what this file is "
             "(sales, customers, products, supplier prices or a generic table). "
             "Choose it on the column mapping step, then clean again.")
@@ -163,8 +176,8 @@ async def _create_upload(ctx: Ctx, filename: str, data: bytes, source: str = "up
         raise HTTPException(422, f"Could not read this file: {e}") from e
     if not headers:
         raise HTTPException(422, "No header row found")
-    if ENTITY_KEY in headers:
-        raise HTTPException(422, f"A column can't be named {ENTITY_KEY}")
+    for reserved in _HIDDEN_KEYS & set(headers):
+        raise HTTPException(422, f"A column can't be named {reserved}")
     # بصمة الملف: نفس أعمدة ملف نظّفته الشركة قبل؟ ربطه المؤكَّد بيرجع فوراً
     # (source=memory, via=file) بلا ذكاء اصطناعي، والقيم بتنفحص: عمود تغيّرت
     # قيمه عن آخر مرة بيرجع أصفر للمراجعة.
@@ -217,6 +230,9 @@ async def _create_upload(ctx: Ctx, filename: str, data: bytes, source: str = "up
     if from_file and (carried := learning.carried_entity(headers, mapping, saved)):
         mapping[ENTITY_KEY] = remembered_entity(headers, mapping, carried)
     entity = entity_state(headers, mapping)["entity"]
+    # The business type, read from the headers and the first rows; the user can change it on the mapping step.
+    prior = await _industry_prior(ctx.org_id)
+    mapping[SEC.SECTOR_KEY] = {"detected": SEC.detect(headers, rows, prior)}
     uid = await db.fetchval("""insert into uploads(org_id,uploaded_by,batch_id,file_name,file_size,source,entity,sheet_name,row_count,column_count,columns,mapping,status)
                                values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'mapped') returning id""",
                             ctx.org_id, ctx.user.id, batch_id, filename, len(data), source, entity, sheets[0] if sheets else None, len(rows), len(headers), headers, mapping)
@@ -494,7 +510,8 @@ async def get_upload(upload_id: str, ctx: Ctx = Depends(require("view_dashboard"
     u["fields"] = _field_catalog()
     # نوع الملف: المكتشف، أسباب طلب التأكيد، وتأكيد المستخدم إن وُجد.
     u["entity_check"] = entity_state(u["columns"] or [], u["mapping"])
-    u["mapping"] = {h: m for h, m in (u["mapping"] or {}).items() if h != ENTITY_KEY}
+    u["sector_check"] = SEC.sector_state(u["columns"] or [], u["preview"], u["mapping"])
+    u["mapping"] = {h: m for h, m in (u["mapping"] or {}).items() if h not in _HIDDEN_KEYS}
     u["entities"] = {k: {"en": v[0], "ar": v[1], "needs": NEEDS[k]} for k, v in ENTITY_LABELS.items()}
     u["entity_label"] = ENTITY_LABELS.get(u["entity"], ENTITY_LABELS["unknown"])
     u["last_run_id"] = await db.fetchval("select id from cleaning_runs where upload_id=$1 order by started_at desc limit 1", upload_id)
@@ -505,6 +522,8 @@ class MappingIn(BaseModel):
     mapping: dict[str, str | None]
     # نوع الملف اللي أكّده أو اختاره المستخدم (sales / customers / ...).
     entity: str | None = None
+    # نوع النشاط (supermarket / restaurant / pharmacy / clothing / general)؛ "auto" يرجّع الاكتشاف التلقائي.
+    sector: str | None = None
 
 
 @router.put("/uploads/{upload_id}/mapping")
@@ -514,6 +533,8 @@ async def set_mapping(upload_id: str, m: MappingIn, ctx: Ctx = Depends(require("
         raise HTTPException(404)
     if m.entity is not None and m.entity not in ENTITIES:
         raise HTTPException(422, f"Unknown file type: {m.entity}")
+    if m.sector is not None and m.sector != "auto" and m.sector not in SEC.SECTORS:
+        raise HTTPException(422, f"Unknown business type: {m.sector}")
     headers = u["columns"] or []
     cur = u["mapping"] or {}
     before = {h: dict(cur.get(h) or {}) for h in headers}  # as the screen showed it, for the shared votes
@@ -536,6 +557,13 @@ async def set_mapping(upload_id: str, m: MappingIn, ctx: Ctx = Depends(require("
         # التأكيد مربوط بهذا الربط بالذات: لو تغيّر عمود بعدين، يُطلب من جديد.
         cur[ENTITY_KEY] = {"entity": m.entity, "fields": field_signature({h: cur.get(h) or {} for h in headers}),
                            "by": str(ctx.user.id), "at": dt.datetime.now(dt.timezone.utc).isoformat()}
+    if m.sector is not None:
+        saved = dict(cur.get(SEC.SECTOR_KEY) or {})
+        if m.sector == "auto":
+            saved.pop("sector", None)
+        else:
+            saved.update(sector=m.sector, by=str(ctx.user.id), at=dt.datetime.now(dt.timezone.utc).isoformat())
+        cur[SEC.SECTOR_KEY] = saved
     state = entity_state(headers, cur)
     entity = state["entity"]
     await db.execute("update uploads set mapping=$3, entity=$4 where id=$1 and org_id=$2", upload_id, ctx.org_id, cur, entity)
@@ -545,7 +573,8 @@ async def set_mapping(upload_id: str, m: MappingIn, ctx: Ctx = Depends(require("
     # الأعمدة اللي المستخدم غيّرها أو أكّدها وهي صفراء = صوت لهالشركة على
     # اسم العمود المطبَّع. ≥3 شركات متفقة → مرادف مشترك للكل (learning.py).
     await _record_votes(ctx, learning.votes(headers, before, m.mapping))
-    return {"ok": True, "entity": entity, "entity_check": state}
+    return {"ok": True, "entity": entity, "entity_check": state,
+            "sector_check": SEC.sector_state(headers, [], cur)}
 
 
 @router.post("/uploads/{upload_id}/clean")
@@ -567,7 +596,9 @@ async def clean(upload_id: str, ctx: Ctx = Depends(require("clean_data"))):
         raise HTTPException(409, _BLOCKED)
     mapping = {h: ((u["mapping"] or {}).get(h) or {}).get("field") for h in headers}
     ctxk = await load_context(ctx.org_id)
-    res = engine.run(headers, d["raw_rows"], mapping, ctxk, entity=state["entity"])
+    prior = await _industry_prior(ctx.org_id)
+    sector = SEC.sector_state(headers, d["raw_rows"][:SEC.SAMPLE_ROWS], u["mapping"], prior)["sector"]
+    res = engine.run(headers, d["raw_rows"], mapping, ctxk, entity=state["entity"], sector=sector)
     memory_hits = sum(1 for c in res["changes"] if c["rule"] == "memory")
     # الصنف غير الموجود ليس سبباً لتخطّي الصف: الاستيراد ينشئه.
     # كان هنا فكانت كل صفوف ملف فيه أصناف جديدة تُتخطّى.
@@ -579,7 +610,7 @@ async def clean(upload_id: str, ctx: Ctx = Depends(require("clean_data"))):
              # screen, and a big file's 501st future-dated row used to get imported.
              # Left out of what get_run sends (_HIDDEN_STATS).
              "blocking_all": [[f["row"], f["column"], f["reason"]] for f in blocking_flags],
-             "entity": res["entity"], "memory_hits": memory_hits,
+             "entity": res["entity"], "sector": res["sector"], "contract": res["contract"], "memory_hits": memory_hits,
              "removed_rows": res["removed_rows"]}
     async with db.transaction() as c:
         run_id = await c.fetchval("""insert into cleaning_runs(org_id,upload_id,status,score_before,score_after,stats,created_by,finished_at)
@@ -609,7 +640,7 @@ async def get_run(run_id: str, ctx: Ctx = Depends(require("view_dashboard"))):
                              where r.id=$1 and r.org_id=$2""", run_id, ctx.org_id)
     if not r:
         raise HTTPException(404, "Run not found")
-    r["mapping"] = {h: m for h, m in (r["mapping"] or {}).items() if h != ENTITY_KEY}
+    r["mapping"] = {h: m for h, m in (r["mapping"] or {}).items() if h not in _HIDDEN_KEYS}
     if r["stats"]:
         r["stats"] = {k: v for k, v in r["stats"].items() if k not in _HIDDEN_STATS}
     counts = await db.fetch("select rule, status, count(*) n from cleaning_changes where run_id=$1 group by 1,2", run_id)
@@ -806,9 +837,15 @@ async def _remove_imported_purchases(c, org_id: str, run_stats: dict) -> int:
 
 def _blocks(flag: dict, field_of) -> bool:
     """Does this cleaning flag keep its row out of a sales import? field_of: column -> field."""
-    if flag.get("reason") in _BLOCKING:
+    reason, field = flag.get("reason"), field_of(flag.get("column"))
+    if reason == "future_date":
+        return field != "expiry_date"  # an expiry date is ahead of today by nature
+    if reason in _BLOCKING:
         return True
-    return flag.get("reason") == "invalid_number" and field_of(flag.get("column")) in _ESSENTIAL_NUMBERS
+    # An amount that looks like fils (and wasn't converted) would enter revenue a thousand times too big.
+    if reason == "possible_fils":
+        return field in {"unit_price", "total"}
+    return reason == "invalid_number" and field in _ESSENTIAL_NUMBERS
 
 
 class SkippedRow(Exception):
@@ -838,6 +875,17 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
     # نفس حارس clean: تشغيلات قديمة (قبل هذا الحارس) أو ربط تغيّر بعد التنظيف.
     if entity_state(run["columns"] or [], run["mapping"])["blocked"]:
         raise HTTPException(409, _BLOCKED)
+    # العقد: عمود مالي أو تاريخ تعذّرت قراءة أكثر من 30% من قيمه بعد التنظيف = ربط خاطئ غالباً.
+    # نوقف الاستيراد ونرجّع المستخدم لخطوة الربط بدل ما نملأ الداشبورد أصفاراً.
+    bad = ((run["stats"] or {}).get("contract") or {}).get("violations") or []
+    if bad:
+        names = "، ".join(v["column"] for v in bad)
+        raise HTTPException(409, {
+            "code": "ingestion_contract",
+            "en": f"Import stopped: most values in {', '.join(v['column'] for v in bad)} couldn't be read after cleaning. "
+                  "Check the column mapping in step 1, then clean again.",
+            "ar": f"توقّف الاستيراد: أغلب قيم ({names}) ما انقرت بعد التنظيف. راجع ربط الأعمدة بالخطوة الأولى وبعدين نظّف من جديد.",
+            "violations": bad})
     cleaned_as = (run["stats"] or {}).get("entity")
     if cleaned_as and cleaned_as != run["entity"]:
         raise HTTPException(409, "The file type changed after this file was cleaned. Clean it again before importing.")
@@ -871,6 +919,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
             "unknown_product": ("Product not in your catalog", "صنف غير موجود بقائمتك"),
             "missing_required": ("A required value is missing", "قيمة أساسية ناقصة"),
             "future_date": ("Date is in the future", "تاريخ بالمستقبل"),
+            "possible_fils": ("Amount looks like fils — fix it or confirm the value", "المبلغ شكله بالفلس — صحّحه أو أكّد القيمة"),
         }
         def field_of(col):
             return ((run["mapping"] or {}).get(col) or {}).get("field")
@@ -1122,6 +1171,18 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
 
         if entity == "sales":
             sale_recs, item_recs = [], []
+            # Sector columns (size, colour, batch, order type...) kept with the line / the invoice.
+            attr_recs: list[tuple] = []  # (kind, id, attributes as json)
+
+            def _line_recs(sale_id, lines_):
+                out = []
+                for pid_, q_, p_, cost_, lt_, d_, la_ in lines_:
+                    iid = uuid.uuid4()
+                    out.append((iid, uuid.UUID(str(ctx.org_id)), sale_id, pid_, q_, p_, cost_, d_, lt_))
+                    if la_:
+                        attr_recs.append(("item", iid, json.dumps(la_, ensure_ascii=False)))
+                return out
+
             new_custs: dict[uuid.UUID, list] = {}  # id -> [name, phone, first sale date]
             groups = defaultdict(list)
             for ri, r in enumerate(rows):
@@ -1170,6 +1231,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                     # The sale's customer, by phone. A phone not seen before is a new
                     # customer: sales used to link only to customers that already existed,
                     # so a sales file alone showed "0 known customers".
+                    sale_attrs = {k: g(r0, k) for k in SALE_ATTRS if g(r0, k)}
                     phone = g(r0, "phone")
                     cust = custs.get(phone) if phone else None
                     if cust is None and phone and cleaning_parsers.E164.match(phone):
@@ -1199,7 +1261,8 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                             rpid, rcost = await product_id(name, rprice, abs(cost) if cost is not None else None,
                                                           g(r, "barcode"), g(r, "sku"), g(r, "category"))
                             rlt = (Decimal(str(rq)) * rprice).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
-                            ret_items.append((rpid, Decimal(str(rq)), rprice, rcost, rlt, Decimal("0")))
+                            ret_items.append((rpid, Decimal(str(rq)), rprice, rcost, rlt, Decimal("0"),
+                                              {k: g(r, k) for k in LINE_ATTRS if g(r, k)}))
                             ret_total += rlt
                             continue
                         if not name or q is None or q <= 0 or q > 200:
@@ -1229,7 +1292,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                 d_amt = _money(d_raw) or Decimal("0")
                         disc_lines += d_amt
                         subtotal += lt
-                        items.append((pid, Decimal(str(q)), price, cost, lt, d_amt))
+                        items.append((pid, Decimal(str(q)), price, cost, lt, d_amt, {k: g(r, k) for k in LINE_ATTRS if g(r, k)}))
                     if not items and not ret_items:
                         continue
                     pm = g(r0, "payment_method")
@@ -1242,8 +1305,9 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                         rid = uuid.uuid4()
                         sale_recs.append((rid, uuid.UUID(str(ctx.org_id)), br, emp, cust, inv, sold, ret_total, Decimal("0"),
                                           Decimal("0"), ret_total, pm, "returned", upload_id))
-                        item_recs.extend((uuid.uuid4(), uuid.UUID(str(ctx.org_id)), rid, pid, q, p, cost, d_amt, lt)
-                                         for pid, q, p, cost, lt, d_amt in ret_items)
+                        item_recs.extend(_line_recs(rid, ret_items))
+                        if sale_attrs:
+                            attr_recs.append(("sale", rid, json.dumps(sale_attrs, ensure_ascii=False)))
                         returns["invoices"] += 1
                         returns["lines"] += len(ret_items)
                         returns["value"] += ret_total
@@ -1273,7 +1337,9 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                         net_subtotal, tax, total = subtotal, Decimal("0"), subtotal - discount
                     sale_recs.append((sid, uuid.UUID(str(ctx.org_id)), br, emp, cust, inv, sold, net_subtotal, discount, tax,
                                       total, pm, "completed", upload_id))
-                    item_recs.extend((uuid.uuid4(), uuid.UUID(str(ctx.org_id)), sid, pid, q, p, cost, d_amt, lt) for pid, q, p, cost, lt, d_amt in items)
+                    item_recs.extend(_line_recs(sid, items))
+                    if sale_attrs:
+                        attr_recs.append(("sale", sid, json.dumps(sale_attrs, ensure_ascii=False)))
                     stats["sales"] += 1
                     stats["lines"] += len(items)
                 except SkippedRow as exc:
@@ -1290,6 +1356,14 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 await c.copy_records_to_table("sales", records=sale_recs, columns=["id", "org_id", "branch_id", "employee_id", "customer_id", "invoice_number", "sold_at",
                                                                                    "subtotal", "discount", "tax", "total", "payment_method", "status", "upload_id"])
                 await c.copy_records_to_table("sale_items", records=item_recs, columns=["id", "org_id", "sale_id", "product_id", "quantity", "unit_price", "unit_cost", "discount", "line_total"])
+                if attr_recs:
+                    # Through a temp table of text: COPY straight into jsonb depends on the connection's codecs.
+                    await c.execute("create temp table _idrak_attrs(kind text, id uuid, attributes text) on commit drop")
+                    await c.copy_records_to_table("_idrak_attrs", records=attr_recs, columns=["kind", "id", "attributes"])
+                    await c.execute("update sale_items si set attributes = t.attributes::jsonb from _idrak_attrs t where t.kind='item' and si.id=t.id")
+                    await c.execute("update sales s set attributes = t.attributes::jsonb from _idrak_attrs t where t.kind='sale' and s.id=t.id")
+                    stats["attributes"] = {"lines": sum(1 for a in attr_recs if a[0] == "item"),
+                                           "keys": sorted({k for a in attr_recs for k in json.loads(a[2])})}
         elif entity == "purchases":
             # Supplier invoices become purchases: the suppliers page, cash flow and cost
             # trends read them. They used to be read as a price list that only touched

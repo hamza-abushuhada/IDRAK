@@ -716,3 +716,45 @@ async def employees_perf(org_id: str, days: int = 30) -> list[dict]:
     for r in rows:
         r["flag"] = bool(r["tx"]) and (r["discount_rate"] > max(3 * med, 2) or r["void_rate"] > 1.5)
     return rows
+
+
+# ── Sector attributes (size, colour, batch, order type...) kept at import (cleaning/fields.py) ──
+# Whitelisted: the key is spliced into SQL as a column expression, values are always bound.
+LINE_ATTR_KEYS = ("size", "color", "season", "batch_number", "strength", "expiry_date")
+SALE_ATTR_KEYS = ("order_type", "table_number", "insurance")
+
+
+@db.cached(180)
+async def attribute_breakdown(org_id: str, key: str, days: int = 30, branch_id: str | None = None,
+                              start: dt.date | None = None, end: dt.date | None = None,
+                              where_key: str | None = None, where_value: str | None = None) -> dict:
+    """Net sales, units and profit grouped by one attribute, optionally within another.
+
+    "Which size sells most", "which colour in the winter coats", "revenue by insurer".
+    """
+    if key not in LINE_ATTR_KEYS + SALE_ATTR_KEYS or (where_key and where_key not in LINE_ATTR_KEYS + SALE_ATTR_KEYS):
+        raise ValueError("unknown attribute")
+    end = end or await window_end(org_id)
+    start = start or end - dt.timedelta(days=days - 1)
+    if start > end:
+        start, end = end, start
+    col = lambda k: "s.attributes" if k in SALE_ATTR_KEYS else "si.attributes"
+    args: list = [org_id, start, end, key]
+    extra = ""
+    if where_key and where_value is not None:
+        args += [where_key, where_value]
+        extra += f" and {col(where_key)}->>$5 = $6"
+    if branch_id:
+        args.append(branch_id)
+        extra += f" and s.branch_id = ${len(args)}"
+    base = f"""from sale_items si join sales s on s.id=si.sale_id
+               where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3{extra}"""
+    rows = await db.fetch(f"""select {col(key)}->>$4 value, count(*) lines, sum(si.quantity*{N.SIGN}) qty,
+            sum(si.line_total*{N.SIGN}) revenue, sum((si.line_total - si.unit_cost*si.quantity)*{N.SIGN}) profit
+        {base} and {col(key)}->>$4 is not null group by 1 order by revenue desc limit 60""", *args)
+    cov = await db.fetchrow(f"select count(*) lines, count(*) filter (where {col(key)} ? $4) with_value {base}", *args)
+    return {"key": key, "range": {"start": start.isoformat(), "end": end.isoformat()},
+            "items": [{"value": r["value"], "lines": r["lines"], "qty": _r(r["qty"], 1), "revenue": _r(r["revenue"], 2),
+                       "profit": _r(r["profit"], 2)} for r in rows],
+            "coverage": {"lines": cov["lines"], "with_value": cov["with_value"]},
+            "keys": {"line": list(LINE_ATTR_KEYS), "sale": list(SALE_ATTR_KEYS)}}
