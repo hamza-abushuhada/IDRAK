@@ -55,6 +55,24 @@ type Upload = {
   }>;
   preview: unknown[][]; fields: { key: string; kind: string; en: string; ar: string }[]; entity_label: [string, string]; last_run_id: string | null;
   entity_check: EntityCheck; entities: Record<string, { en: string; ar: string; needs: string[][] }>;
+  sector_check?: SectorCheck;
+};
+// نوع النشاط المكتشف من الأعمدة وأول 25 صف (api/app/cleaning/sector.py).
+type SectorCheck = {
+  detected: string; confidence: number; chosen: string | null; sector: string;
+  scores: Record<string, number>; labels: Record<string, { en: string; ar: string }>;
+};
+// What each business type changes in cleaning, so the badge says what choosing it does.
+const SECTOR_EFFECT: Record<string, [string, string]> = {
+  supermarket: ["Amounts written in fils are found by comparing each product's rows. Missing expiry dates are flagged.",
+                "المبالغ المكتوبة بالفلس بتنكشف بمقارنة صفوف كل صنف. وتاريخ الصلاحية الناقص بينعلّم."],
+  restaurant: ["Prices are never guessed as fils; sizes, order types and tables are kept.",
+               "الأسعار ما بتتخمّن فلس؛ والأحجام ونوع الطلب والطاولات بتنحفظ."],
+  pharmacy: ["Prices are never guessed as fils; batch, strength and insurer are kept, and a missing expiry date is flagged.",
+             "الأسعار ما بتتخمّن فلس؛ والتشغيلة والتركيز وشركة التأمين بتنحفظ، وتاريخ الصلاحية الناقص بينعلّم."],
+  clothing: ["Prices are never guessed as fils; sizes and colours are kept, and size exchanges count as returns.",
+             "الأسعار ما بتتخمّن فلس؛ والمقاسات والألوان بتنحفظ، وتبديل المقاس بينحسب مرتجع."],
+  general: ["Standard cleaning, as before.", "تنظيف عادي، متل قبل."],
 };
 
 // أنواع القيم كما تظهر للمستخدم، بمفاتيح profile.py.
@@ -132,6 +150,7 @@ export default function MappingPage() {
   const [confirmed, setConfirmed] = useState<Record<string, boolean>>({});
   // نوع الملف اللي اختاره أو أكّده المستخدم بهالجلسة (null = ما لمسه).
   const [entityChoice, setEntityChoice] = useState<string | null>(null);
+  const [sectorChoice, setSectorChoice] = useState<string | null>(null);
   const [cleaning, setCleaning] = useState(false);
   const [phase, setPhase] = useState(0);
 
@@ -167,6 +186,9 @@ export default function MappingPage() {
   // نوع الملف: إذا إشاراته ضعيفة أو متضاربة، التنظيف ينتظر تأكيد المستخدم
   // (والسيرفر كمان يرفض). نفس فكرة الأعمدة الصفراء.
   const check = u?.entity_check;
+  const sc = u?.sector_check;
+  const sector = sectorChoice ?? sc?.sector ?? "general";
+  const sectorLabel = (k: string) => { const l = sc?.labels?.[k]; return l ? tx(l.en, l.ar) : k; };
   const entity = entityChoice ?? check?.entity ?? u?.entity ?? "unknown";
   const entityLabel = (e: string) => { const l = u?.entities?.[e]; return l ? tx(l.en, l.ar) : e; };
   const entityPending = !!check && check.needs_confirmation && !check.confirmed && entityChoice === null;
@@ -201,7 +223,7 @@ export default function MappingPage() {
     setCleaning(true);
     try {
       const saved = await api<{ entity_check: EntityCheck }>(`/data/uploads/${id}/mapping`, {
-        method: "PUT", json: { mapping, ...(entityChoice ? { entity: entityChoice } : {}) },
+        method: "PUT", json: { mapping, ...(entityChoice ? { entity: entityChoice } : {}), ...(sectorChoice ? { sector: sectorChoice } : {}) },
       });
       // تغيير الأعمدة ممكن يغيّر نوع الملف: إذا صار بدّه تأكيد، نوقف ونسأل.
       if (saved.entity_check?.blocked) {
@@ -232,6 +254,29 @@ export default function MappingPage() {
           title={entityPending ? tx("Confirm the file type first", "أكّد نوع الملف أولاً")
             : pending.length ? tx("Check the yellow columns first", "راجع الأعمدة الصفراء أولاً") : undefined}>
           <Wand2 size={16} />{tx("Clean with Idrak", "نظّف بإدراك")}</Button>} />
+
+      {u && sc && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border border-line bg-paper px-5 py-3.5"
+          data-basira="sector-badge">
+          <div className="min-w-0">
+            <p className="flex flex-wrap items-center gap-2 text-[13.5px] text-ink-2">
+              {tx("Business type", "نوع النشاط")}
+              <Badge tone={sector === "general" ? "neutral" : "olive"}>{sectorLabel(sector)}</Badge>
+              {!sectorChoice && !sc.chosen && sc.detected !== "general" && (
+                <span className="text-[12px] text-ink-3">{tx(`detected from your columns (${Math.round(sc.confidence * 100)}%)`, `انكشف من أعمدتك (${Math.round(sc.confidence * 100)}%)`)}</span>
+              )}
+              {!sectorChoice && !sc.chosen && sc.detected === "general" && (
+                <span className="text-[12px] text-ink-3">{tx("couldn't tell — pick yours if you like", "ما قدرنا نعرف — اختار نشاطك إذا بدك")}</span>
+              )}
+            </p>
+            {SECTOR_EFFECT[sector] && <p className="mt-1 text-[12px] text-ink-3">{tx(SECTOR_EFFECT[sector][0], SECTOR_EFFECT[sector][1])}</p>}
+          </div>
+          <Select value={sector} onChange={(e) => setSectorChoice(e.target.value)} className="h-9 text-[13px]"
+            aria-label={tx("Business type", "نوع النشاط")}>
+            {Object.keys(sc.labels).map((k) => <option key={k} value={k}>{sectorLabel(k)}</option>)}
+          </Select>
+        </div>
+      )}
 
       {u && check && (check.needs_confirmation || check.confirmed || entityChoice) && (
         <div className={clsx("mb-4 rounded-[var(--radius-card)] border px-5 py-3.5",

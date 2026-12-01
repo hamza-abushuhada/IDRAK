@@ -13,13 +13,19 @@ FIELDS: dict[str, tuple[str, list[str]]] = {
     "sale_time": ("time", ["time of sale", "sale time", "time of day", "hour", "shift", "وقت البيع", "وقت العمليه", "الساعة",
                          "وقت الطلب", "order time"]),    "branch": ("branch", ["branch", "store", "shop", "location", "outlet", "store name", "shop name", "mall", "shopping mall",
                           "فرع", "الفرع", "المحل", "الموقع", "المتجر", "المعرض", "مول", "المول"]),
-    "cashier": ("person", ["cashier", "employee", "staff", "user", "sales person", "received by", "served by", "كاشير", "الكاشير", "الموظف", "موظف", "البائع"]),
-    "product": ("product", ["product", "item", "item name", "product name", "description", "sku name", "اسم الصنف", "الصنف", "صنف", "المنتج", "اسم المنتج", "البند", "المادة"]),
+    "cashier": ("person", ["cashier", "employee", "staff", "user", "sales person", "received by", "served by", "كاشير", "الكاشير", "الموظف", "موظف", "البائع",
+                          "الصيدلي", "صيدلي", "pharmacist", "waiter", "النادل", "الويتر"]),
+    "product": ("product", ["product", "item", "item name", "product name", "description", "sku name", "اسم الصنف", "الصنف", "صنف", "المنتج", "اسم المنتج", "البند", "المادة",
+                          # مطاعم / صيدليات / ألبسة
+                          "الوجبة", "اسم الوجبة", "meal", "meal name", "اسم الدواء", "الدواء", "دواء", "medicine", "drug", "drug name",
+                          "الموديل", "اسم الموديل", "model", "model name", "article"]),
     "barcode": ("barcode", ["barcode", "ean", "upc", "باركود", "الباركود"]),
     "sku": ("id", ["sku", "item code", "code", "product code", "product id", "item id", "رمز الصنف", "كود الصنف", "رقم الصنف", "كود"]),
     "category": ("category", ["category", "department", "group", "item type", "product type", "item category", "الفئة", "التصنيف", "القسم"]),
-    "quantity": ("quantity", ["qty", "quantity", "units", "count", "pcs", "الكمية", "كمية", "العدد", "عدد"]),
-    "unit_price": ("money", ["price", "unit price", "selling price", "sale price", "item price", "unit amount", "سعر الوحدة", "السعر", "سعر", "سعر البيع", "سعر الحبة"]),
+    "quantity": ("quantity", ["qty", "quantity", "units", "count", "pcs", "الكمية", "كمية", "العدد", "عدد",
+                              "العدد المصروف", "الكمية المصروفة", "الكمية المباعة", "dispensed"]),
+    "unit_price": ("money", ["price", "unit price", "selling price", "sale price", "item price", "unit amount", "سعر الوحدة", "السعر", "سعر", "سعر البيع", "سعر الحبة",
+                           "سعر الوجبة", "سعر القطعة", "سعر الجمهور", "retail price", "public price", "price per unit"]),
     "cost": ("money", ["cost", "unit cost", "purchase price", "التكلفة", "سعر الشراء", "الكلفة"]),
     "total": ("money", ["total", "amount", "line total", "net", "net amount", "value", "transaction amount", "grand total", "الإجمالي", "الاجمالي", "المجموع", "المبلغ", "القيمة"]),
     "discount": ("money", ["discount", "disc", "خصم", "الخصم"]),
@@ -30,7 +36,8 @@ FIELDS: dict[str, tuple[str, list[str]]] = {
                          "الربح", "ربح", "صافي الربح", "اجمالي الربح", "إجمالي الربح", "هامش الربح", "الهامش"]),
     "tax": ("money", ["tax", "vat", "sales tax", "ضريبة", "الضريبة", "ضريبة المبيعات"]),
     "payment_method": ("payment", ["payment", "payment method", "pay method", "tender", "method", "transaction type", "payment type", "طريقة الدفع", "الدفع", "وسيلة الدفع"]),
-    "customer_name": ("person", ["customer", "customer name", "client", "name", "full name", "الزبون", "اسم الزبون", "العميل", "اسم العميل", "الاسم"]),
+    "customer_name": ("person", ["customer", "customer name", "client", "name", "full name", "الزبون", "اسم الزبون", "العميل", "اسم العميل", "الاسم",
+                                 "المريض", "اسم المريض", "patient", "patient name"]),
     "phone": ("phone", ["phone", "mobile", "tel", "telephone", "whatsapp", "customer phone", "phone number", "موبايل", "رقم الموبايل", "هاتف", "الهاتف", "رقم الهاتف", "جوال", "واتس",
                         "هاتف الزبون", "رقم هاتف الزبون", "جوال الزبون", "موبايل الزبون", "هاتف العميل", "رقم هاتف العميل"]),
     "email": ("email", ["email", "e-mail", "mail", "البريد", "البريد الالكتروني", "ايميل", "الايميل", "الإيميل"]),
@@ -45,7 +52,23 @@ FIELDS: dict[str, tuple[str, list[str]]] = {
     "updated_at": ("date", ["last updated", "updated", "update date", "تاريخ آخر تحديث", "تاريخ التحديث", "اخر تحديث"]),
     "notes": ("text", ["notes", "note", "comment", "comments", "remarks", "ملاحظات", "ملاحظة"]),
     "gender": ("gender", ["gender", "sex", "الجنس"]),
+    # Sector attributes: what a clothes shop, restaurant or pharmacy records that a grocery
+    # doesn't. Kept with the sale (sale_items.attributes / sales.attributes) instead of dropped.
+    "size": ("attr", ["size", "sizes", "المقاس", "مقاس", "القياس", "قياس", "الحجم", "حجم", "حجم الوجبة", "portion", "portion size"]),
+    "color": ("attr", ["color", "colour", "لون", "اللون"]),
+    "season": ("attr", ["season", "الموسم", "موسم"]),
+    "batch_number": ("attr", ["batch", "batch no", "batch number", "lot", "lot no", "lot number", "رقم التشغيلة", "رقم التشغيله",
+                              "التشغيلة", "التشغيله", "تشغيلة"]),
+    "strength": ("attr", ["strength", "concentration", "dosage", "dose", "التركيز", "تركيز", "العيار", "الجرعة", "الجرعه"]),
+    "order_type": ("attr", ["order type", "service type", "order channel", "sales channel", "نوع الطلب", "نوع الخدمة", "نوع الخدمه",
+                            "قناة الطلب", "نوع البيع", "delivery type", "نوع التوصيل"]),
+    "table_number": ("attr", ["table", "table no", "table number", "رقم الطاولة", "رقم الطاوله", "الطاولة", "الطاوله", "طاولة"]),
+    "insurance": ("attr", ["insurance", "insurer", "insurance company", "شركة التأمين", "شركه التامين", "التأمين", "التامين", "جهة التأمين"]),
 }
+# Which attributes belong to a sale line and which to the whole invoice (stored on sales).
+LINE_ATTRS = ("size", "color", "season", "batch_number", "strength", "expiry_date")
+SALE_ATTRS = ("order_type", "table_number", "insurance")
+ATTR_FIELDS = LINE_ATTRS + SALE_ATTRS
 
 LABELS = {
     "invoice_number": ("Invoice number", "رقم الفاتورة"), "date": ("Date", "التاريخ"), "sale_time": ("Time of sale", "وقت البيع"), "branch": ("Branch", "الفرع"),
@@ -57,6 +80,9 @@ LABELS = {
     "carton_price": ("Carton price", "سعر الكرتونة"), "pack_size": ("Pack size", "عدد الحبات"), "stock": ("Stock", "المخزون"), "minimum_stock": ("Minimum stock", "الحد الأدنى"),
     "expiry_date": ("Expiry date", "تاريخ الانتهاء"), "updated_at": ("Last updated", "آخر تحديث"), "notes": ("Notes", "ملاحظات"),
     "gender": ("Gender", "الجنس"),
+    "size": ("Size", "المقاس"), "color": ("Colour", "اللون"), "season": ("Season", "الموسم"), "batch_number": ("Batch number", "رقم التشغيلة"),
+    "strength": ("Strength / dose", "التركيز"), "order_type": ("Order type", "نوع الطلب"), "table_number": ("Table number", "رقم الطاولة"),
+    "insurance": ("Insurance company", "شركة التأمين"),
 }
 
 REQUIRED = {

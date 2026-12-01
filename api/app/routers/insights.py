@@ -21,6 +21,16 @@ async def dashboard(days: int = 30, branch_id: str | None = None, start: dt.date
     return await I.dashboard(ctx.org_id, max(7, min(days, 365)), branch_id, start, end)
 
 
+@router.get("/insights/attributes")
+async def attributes(key: str, days: int = 30, branch_id: str | None = None, start: dt.date | None = None, end: dt.date | None = None,
+                     where_key: str | None = None, where_value: str | None = None, ctx: Ctx = Depends(require("view_dashboard"))):
+    """Sales grouped by a sector attribute (size, colour, batch, order type...), filterable by another one."""
+    try:
+        return await I.attribute_breakdown(ctx.org_id, key, max(7, min(days, 365)), branch_id, start, end, where_key, where_value)
+    except ValueError as e:
+        raise HTTPException(422, "Unknown attribute") from e
+
+
 @router.get("/insights/leaks")
 async def leaks(ctx: Ctx = Depends(require("view_dashboard"))):
     items = await I.leaks(ctx.org_id)

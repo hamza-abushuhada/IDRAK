@@ -19,12 +19,14 @@ from the header (or from the AI step for columns left unmapped).
 """
 from __future__ import annotations
 
+import datetime as dt
 import re
 from collections import Counter
 
 from .arabic import CITY_LOOKUP, JORDAN_CITIES, PAYMENT_LOOKUP, clean_text, is_null, match_key, to_western_digits
 from .fields import FIELDS
 from .parsers import map_city, map_payment, parse_date, parse_email, parse_number, parse_phone, parse_time
+from .sector import _ORDER_TYPES, _SIZE_VALUE
 
 SAMPLE = 200
 MIN_VALUES = 5           # fewer sampled values than this is too little to correct or discover
@@ -45,10 +47,19 @@ DISCOVERABLE = {
     "city_exact": ("city", "city"),
     "gtin": ("barcode", "barcode"),
     "gender": ("gender", "gender"),
+    # Sizes (S/M/L/XL, 4-5Y) and order types (dine-in, Talabat) are only ever that.
+    "size": ("size", "size"),
+    "order_type": ("order_type", "order_type"),
+    # Dates that are all in the future are expiry dates, not sale dates. Listed before
+    # date_strict so a column that is both is read as the expiry.
+    "future_date": ("expiry_date", "expiry"),
     # Only offered when the file already has invoice numbers (see refine_with_values):
     # a stray date column in a product catalog would otherwise make it look like sales.
     "date_strict": ("date", "date"),
 }
+FUTURE_DAYS = 30         # a date this far ahead can't be a sale
+TAX_RATES_PCT = {0, 4, 8, 10, 16}
+_CURRENCY = re.compile(r"(jod|jd|د\.?\s?أ|د\.?\s?ا|دينار)")
 _PURE_NUMBER = re.compile(r"[-+]?\d+(\.\d+)?")
 
 
@@ -80,6 +91,7 @@ def profile(values: list) -> dict[str, float] | None:
     """Share of the values that look like each kind, plus the sample size "n"."""
     if not values:
         return None
+    today = dt.date.today()
     c: Counter[str] = Counter()
     for v in values:
         s = clean_text(v)
@@ -103,12 +115,31 @@ def profile(values: list) -> dict[str, float] | None:
             c["time"] += 1
         if parse_time(v)[0]:
             c["time_loose"] += 1
-        if not t and parse_date(v)[0] is not None:
+        d = None if t else parse_date(v)[0]
+        if d is not None:
             c["date"] += 1
             # Excel serials (45707) and other bare numbers parse as dates too; fine
             # for checking a column already called a date, too weak to discover one.
             if not isinstance(v, (int, float)) and not _PURE_NUMBER.fullmatch(low):
                 c["date_strict"] += 1
+                if d.date() > today + dt.timedelta(days=FUTURE_DAYS):
+                    c["future_date"] += 1
+                elif d.date() <= today:
+                    c["past_date"] += 1
+        if _SIZE_VALUE.fullmatch(low.strip()):
+            c["size_letters"] += 1
+        elif re.fullmatch(r"\d{2}", low.strip()) and 24 <= int(low.strip()) <= 60:
+            c["size_num"] += 1  # 30, 38, 42: a pant or shoe size, but only beside S/M/L-style sizes
+        if key and any(key == t_ or key.startswith(t_) for t_ in _ORDER_TYPES):
+            c["order_type"] += 1
+        if _CURRENCY.search(low) and parse_number(v)[0] is not None:
+            c["currency"] += 1
+        if low.endswith("%"):
+            try:
+                if float(low[:-1].strip()) in TAX_RATES_PCT:
+                    c["tax_rate_pct"] += 1
+            except ValueError:
+                pass
         if key in PAYMENT_LOOKUP:
             c["payment_exact"] += 1
         if map_payment(v)[0]:
@@ -127,6 +158,8 @@ def profile(values: list) -> dict[str, float] | None:
     n = len(values)
     out = {k: cnt / n for k, cnt in c.items()}
     out["n"] = n
+    # Numbers alone are quantities or prices; they count as sizes only in a column that also has letter sizes.
+    out["size"] = out.get("size_letters", 0) + out.get("size_num", 0) if out.get("size_letters", 0) >= 0.3 else 0.0
     return out
 
 
@@ -204,6 +237,18 @@ def refine_with_values(headers: list[str], rows: list[list], mapping: dict[str, 
             used.discard("sku")
             take(m, "barcode", "barcode", p["gtin"])
             continue
+        # A "date" column whose dates are all ahead is the expiry; an "expiry" full of
+        # past dates is the sale date (the headers were swapped or too general).
+        enough = bool(p) and p.get("n", 0) >= MIN_VALUES
+        if field == "date" and enough and p.get("future_date", 0) >= CLEAR_KIND and "expiry_date" not in used:
+            used.discard("date")
+            take(m, "expiry_date", "expiry", p["future_date"])
+            continue
+        if field == "expiry_date" and enough and p.get("past_date", 0) >= 0.95 and "date" not in used \
+                and "invoice_number" in used:
+            used.discard("expiry_date")
+            take(m, "date", "date", p["past_date"])
+            continue
         kind = FIELDS[field][0]
         share = fit(kind, p)
         if share is None:
@@ -228,6 +273,24 @@ def refine_with_values(headers: list[str], rows: list[list], mapping: dict[str, 
         alt = _clear_kind(profiles[i], date_allowed())
         if alt and alt[0] not in used:
             take(m, *alt)
+
+    # Pass 2b: percentages and currency amounts under a header nothing recognises.
+    for i, h in enumerate(headers):
+        m, p = out[h], profiles[i]
+        if m.get("field") or not p or p.get("n", 0) < MIN_VALUES:
+            continue
+        if p.get("percent", 0) >= CLEAR_KIND:
+            # 16% on every row is a tax rate; rates that vary are discounts.
+            tax_like = p.get("tax_rate_pct", 0) >= CLEAR_KIND and len({clean_text(v) for v in column_sample(rows, i)}) <= 2
+            field = ("tax" if tax_like else "discount")
+            if field in used:
+                field = "discount" if field == "tax" else "tax"
+            if field not in used:
+                take(m, field, "percent", p["percent"])
+        elif p.get("currency", 0) >= CLEAR_KIND:
+            field = next((f for f in ("unit_price", "total") if f not in used), None)
+            if field:
+                take(m, field, "money", p["currency"])
 
     # Pass 3: a "unit price" that is really the line's total.
     col = {m["field"]: i for i, m in enumerate(out[h] for h in headers) if m.get("field")}

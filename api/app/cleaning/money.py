@@ -68,7 +68,73 @@ def _sane_pair(cost: float | None, price: float | None) -> bool:
 
 def detect(cols: dict[str, list[float | None]], products: list[str | None] | None = None,
            quantity: list[float | None] | None = None) -> tuple[dict[str, dict[int, float]], dict[str, set[int]]]:
-    """({field: {row: dinars}}, {field: {rows to review}}) for parsed money columns.
+    """({field: {row: dinars}}, {field: {rows to review}}): the statistical reading (see _detect_core)."""
+    return _detect_core(cols, products, quantity)
+
+
+def detect_full(cols: dict[str, list[float | None]], products: list[str | None] | None = None,
+                quantity: list[float | None] | None = None, mode: str = "statistical"
+                ) -> tuple[dict[str, dict[int, float]], dict[str, set[int]], dict[str, set[int]]]:
+    """(fixes, review, suspects). mode "explicit" converts nothing: what the statistics would
+    have converted comes back as suspects, for the user to confirm.
+
+    A grocery's mixed units can be told from their product's other rows. A jacket at 150, a
+    meal at 3950 or a tablet pack at 120 can't be told from fils by numbers alone, and being
+    wrong turns a real price into a thousandth of it.
+    """
+    fixes, review, weak = _detect_all(cols, products, quantity)
+    if mode != "explicit":
+        return fixes, review, {f: set() for f in cols}
+    # Only what the row itself proves is converted: a total written in dinars that equals
+    # quantity x price / 1000, a cost that is absurd as dinars next to a sane price. A bare
+    # "this number is big" never is.
+    kept: dict[str, dict[int, float]] = {f: {} for f in fixes}
+    for f, d in fixes.items():
+        for ri, new in d.items():
+            if _corroborated(f, ri, cols, quantity):
+                kept[f][ri] = new
+    # A fix resting on the column median alone is neither applied nor flagged (a real jacket
+    # at 150); one backed by the same product's other rows but not confirmed by the row is flagged.
+    suspects = {f: {ri for ri in d if ri not in kept[f] and ri not in weak[f]} for f, d in fixes.items()}
+    return kept, review, suspects
+
+
+def _at(cols: dict[str, list[float | None]], f: str, ri: int) -> float | None:
+    vals = cols.get(f)
+    v = vals[ri] if vals is not None and ri < len(vals) else None
+    return abs(v) if v is not None else None
+
+
+def _corroborated(f: str, ri: int, cols: dict[str, list[float | None]], quantity: list[float | None] | None) -> bool:
+    q = abs(quantity[ri]) if quantity and ri < len(quantity) and quantity[ri] else None
+    price, total, cost = _at(cols, "unit_price", ri), _at(cols, "total", ri), _at(cols, "cost", ri)
+
+    def close(a: float, b: float) -> bool:
+        return abs(a - b) <= max(0.011, 0.02 * abs(b))
+
+    if f == "unit_price":
+        return bool(q and price and total is not None and _dinar_like(total) and close(total, q * price / 1000))
+    if f == "total":
+        return bool(q and price and total and _dinar_like(price) and close(total / 1000, q * price))
+    if f == "cost":
+        return bool(cost and price and _dinar_like(price) and not _sane_pair(cost, price) and _sane_pair(cost / 1000, price))
+    return False
+
+
+def _detect_core(cols: dict[str, list[float | None]], products: list[str | None] | None = None,
+                 quantity: list[float | None] | None = None) -> tuple[dict[str, dict[int, float]], dict[str, set[int]]]:
+    fixes, review, _ = _detect_all(cols, products, quantity)
+    return fixes, review
+
+
+def _detect_all(cols: dict[str, list[float | None]], products: list[str | None] | None = None,
+                quantity: list[float | None] | None = None
+                ) -> tuple[dict[str, dict[int, float]], dict[str, set[int]], dict[str, set[int]]]:
+    """(fixes, review, weak) for parsed money columns.
+
+    weak: rows whose fix rests only on the column's median (no row of the same product, no
+    quantity x price to check it against). Statistics alone can't tell a 150 JD jacket from
+    150 fils next to a column of small prices.
 
     cols: field -> parsed values (dinars as written), one per row.
     products: a grouping key per row (normalized product name) or None.
@@ -81,6 +147,7 @@ def detect(cols: dict[str, list[float | None]], products: list[str | None] | Non
         quantity = [abs(q) if q is not None else None for q in quantity]
     fixes: dict[str, dict[int, float]] = {f: {} for f in cols}
     review: dict[str, set[int]] = {f: set() for f in cols}
+    weak: dict[str, set[int]] = {f: set() for f in cols}
     n = max((len(v) for v in cols.values()), default=0)
     med = {f: _median([v for v in vals if _dinar_like(v)]) or _median(vals) for f, vals in cols.items()}
 
@@ -108,6 +175,9 @@ def detect(cols: dict[str, list[float | None]], products: list[str | None] | Non
             got = first_pass(f, ri)
             if got is not None:
                 fixes[f][ri] = got
+                k = products[ri] if products and ri < len(products) else None
+                if not (k and ref.get(f, {}).get(k)):
+                    weak[f].add(ri)
 
     def now(f: str, ri: int) -> float | None:
         if f not in cols:
@@ -150,6 +220,8 @@ def detect(cols: dict[str, list[float | None]], products: list[str | None] | Non
             got = _by_ref(v, expected) if expected else _by_median(v, med["total"])
             if got is not None:
                 fixes["total"][ri] = got
+                if not expected:
+                    weak["total"].add(ri)
 
     for f, vals in cols.items():
         m = med[f]
@@ -158,4 +230,4 @@ def detect(cols: dict[str, list[float | None]], products: list[str | None] | Non
         for ri, v in enumerate(vals):
             if v is not None and ri not in fixes[f] and v >= m * OUTLIER and v >= MIN_FILS:
                 review[f].add(ri)
-    return {f: {ri: v * signs[f][ri] for ri, v in d.items()} for f, d in fixes.items()}, review
+    return {f: {ri: v * signs[f][ri] for ri, v in d.items()} for f, d in fixes.items()}, review, weak

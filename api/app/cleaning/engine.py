@@ -10,8 +10,11 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from rapidfuzz import fuzz, process
 
 from . import bilingual as B
+from . import contract as C
 from . import money as M
 from . import parsers as P
+from . import sector as SEC
+from . import variants as V
 from .arabic import clean_text, is_arabic, is_null, match_key, nums, place_key, skeleton, smart_title
 from .fields import REQUIRED, STANDS_IN, detect_entity, kind_of
 
@@ -59,6 +62,8 @@ FLAGS = {
     "missing_total": ("Line total is missing", "إجمالي السطر ناقص"),
     "total_mismatch": ("Line total does not match quantity × unit price", "إجمالي السطر لا يطابق الكمية × سعر الوحدة"),
     "money_outlier": ("Amounts far out of scale (fils or a typo?)", "مبالغ بعيدة جداً عن الباقي (فلس أو غلطة؟)"),
+    "possible_fils": ("Amounts that look like fils — not converted, please check", "مبالغ شكلها بالفلس — ما انحوّلت، تأكد منها"),
+    "missing_expiry": ("Expiry date is missing", "تاريخ الصلاحية ناقص"),
 }
 PRIORITY = ["memory", "fils_to_jd", "fils_detected", "product_match", "person_match", "branch_map", "payment_map", "city_map",
             "value_merge", "hijri_date", "excel_date", "email_fix", "phone_e164", "date_format", "decimal_comma", "money_format",
@@ -144,10 +149,11 @@ def subset_match(a: str, b: str) -> bool:
 
 
 class Matcher:
-    def __init__(self, entries: list[dict], loose: bool = False, places: bool = False):
+    def __init__(self, entries: list[dict], loose: bool = False, places: bool = False, variants: bool = False):
         self.entries = entries
         self.loose = loose
-        self.keys, self.owner, self.skel, self.knums = [], [], {}, []
+        self.variants = variants  # names that differ by size / strength / edition are not the same product
+        self.keys, self.owner, self.skel, self.knums, self.sigs = [], [], {}, [], []
         self.exact: dict[str, int] = {}
         # Branches: every spelling of the same place is an exact match ("فرع خلدا" = "Khalda").
         self.places: dict[str, int] = {}
@@ -160,6 +166,7 @@ class Matcher:
                     self.keys.append(mk)
                     self.owner.append(i)
                     self.knums.append(nums(k))
+                    self.sigs.append(V.signature(k))
                     self.exact.setdefault(mk, i)
                 sk = skeleton(k)
                 if sk:
@@ -175,6 +182,9 @@ class Matcher:
             return self.entries[self.places[pk]]["name"], 0.95
         vn = nums(value)
         cands = [i for i, kn in enumerate(self.knums) if kn == vn] if vn else list(range(len(self.keys)))
+        vsig = V.signature(value) if self.variants else None
+        if vsig is not None:
+            cands = [i for i in cands if V.sig_compatible(vsig, self.sigs[i])]
         if not cands:
             return None, 0
         ckeys = [self.keys[i] for i in cands]
@@ -182,7 +192,7 @@ class Matcher:
         if best and best[1] >= 82:
             return self.entries[self.owner[cands[best[2]]]]["name"], round(best[1] / 100, 2)
         sk = skeleton(value)
-        if sk in self.skel and nums(self.entries[self.skel[sk]]["name"]) == vn:
+        if sk in self.skel and nums(self.entries[self.skel[sk]]["name"]) == vn                 and (vsig is None or V.sig_compatible(vsig, V.signature(self.entries[self.skel[sk]]["name"]))):
             return self.entries[self.skel[sk]]["name"], 0.8
         # One name inside the other ("بيبسي" in "بيبسي 330 مل علبة"). partial_token_set_ratio
         # alone scores 100 on a single shared word, so it only shortlists; subset_match
@@ -206,6 +216,7 @@ def cluster_values(values: Counter, kind: str = "product") -> dict[str, tuple[st
     """
     groups: list[dict] = []
     loose = kind in ("branch", "city", "area", "company")
+    variants = kind == "product"
     # مجموعات مفهرسة: بالأرقام (شرط أساسي أصلاً بالمطابقة) ثم بالحرف الأول.
     by_nums: dict[str, dict[str, list[dict]]] = {}
     exact: dict[str, dict] = {}
@@ -214,6 +225,7 @@ def cluster_values(values: Counter, kind: str = "product") -> dict[str, tuple[st
         if not disp:
             continue
         mk, sk, nm, ar = match_key(disp), skeleton(disp), tuple(nums(disp)), is_arabic(disp)
+        sig = V.signature(disp) if variants else None
         if kind == "branch":
             mk = place_key(disp)  # "Khalda", "خلدا", "فرع خلدا" are one exact key
         target, conf = exact.get(mk), 1.0
@@ -229,6 +241,8 @@ def cluster_values(values: Counter, kind: str = "product") -> dict[str, tuple[st
             if first:
                 cands += buckets.get("", [])
             for g in cands:
+                if sig is not None and not V.sig_compatible(sig, g["sig"]):
+                    continue
                 if len(mk) > 4 and fuzz.ratio(mk, g["mk"]) >= (90 if loose else 93):
                     target, conf = g, 0.9
                     break
@@ -242,7 +256,7 @@ def cluster_values(values: Counter, kind: str = "product") -> dict[str, tuple[st
                 if len({id(g) for g in fits}) == 1:
                     target, conf = fits[0], 0.75
         if target is None:
-            g = {"mk": mk, "sk": sk, "nums": nm, "ar": ar, "canon": disp, "members": [(raw, 1.0, cnt)]}
+            g = {"mk": mk, "sk": sk, "nums": nm, "ar": ar, "canon": disp, "members": [(raw, 1.0, cnt)], "sig": sig}
             groups.append(g)
             by_nums.setdefault(nm, {}).setdefault(bucket_key[:1], []).append(g)
             exact[mk] = g
@@ -260,9 +274,11 @@ def cluster_values(values: Counter, kind: str = "product") -> dict[str, tuple[st
 
 def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ctx: Context | None = None,
         today: dt.date | None = None, price_unit: str = "jd", date_order: str = "auto",
-        entity: str | None = None) -> dict:
+        entity: str | None = None, sector: str | None = None) -> dict:
     ctx = ctx or Context()
     today = today or dt.date.today()
+    sector = sector if sector in SEC.SECTORS else "general"
+    pack = SEC.pack(sector)
     fields = {h: mapping.get(h) for h in headers}
     # The type the user confirmed on the mapping screen wins over detection.
     if entity not in REQUIRED:
@@ -296,16 +312,18 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
     # a product's other rows, quantity x price and cost vs price all count.
     fils_fix: dict[str, dict[int, float]] = {}
     fils_review: dict[str, set[int]] = {}
+    fils_suspect: dict[str, set[int]] = {}
     if price_unit != "fils":
         money_cols = {f: [number(ri, col_idx[h]) for ri in range(n)]
                       for h, f in fields.items() if kind_of(f) == "money"}
         if money_cols:
             prod_h = next((x for x, ff in fields.items() if ff == "product"), None)
             qty_h = next((x for x, ff in fields.items() if ff == "quantity"), None)
-            fils_fix, fils_review = M.detect(
+            fils_fix, fils_review, fils_suspect = M.detect_full(
                 money_cols,
                 [match_key(raw[ri][col_idx[prod_h]]) or None for ri in range(n)] if prod_h else None,
-                [number(ri, col_idx[qty_h]) for ri in range(n)] if qty_h else None)
+                [number(ri, col_idx[qty_h]) for ri in range(n)] if qty_h else None,
+                mode=pack.fils)
 
     for h in headers:
         ci, f = col_idx[h], fields[h]
@@ -329,6 +347,9 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
                         flags.append(Flag(ri, h, vals[ri], "invalid_date"))
                     elif rule == "null_token":
                         record(ri, ci, "", "null_token")
+                    continue
+                if f == "expiry_date":
+                    record(ri, ci, P.fmt_date(d), rule)  # ahead of today by nature, never a "future date"
                     continue
                 if d.date() > today + dt.timedelta(days=1) and isinstance(vals[ri], str):
                     # 08/12/2026 read day-first is in the future (8 Dec) but month-first
@@ -379,6 +400,9 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
                     v, rule = v / 1000, "fils_detected"  # "500 فلس" says so itself
                 elif kind == "money" and ri in fils_fix.get(f, {}):
                     v, rule, conf = fils_fix[f][ri], "fils_detected", 0.9
+                elif kind == "money" and ri in fils_suspect.get(f, set()):
+                    # A sector that doesn't guess fils: shown as it was written, flagged for the user.
+                    flags.append(Flag(ri, h, vals[ri], "possible_fils"))
                 elif kind == "money" and ri in fils_review.get(f, set()):
                     flags.append(Flag(ri, h, vals[ri], "money_outlier"))
                 if kind == "quantity":
@@ -424,6 +448,25 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
                     continue
                 record(ri, ci, v, rule)
 
+        elif kind == "attr":
+            # Size, colour, batch...: kept as written, only tidied. "xl" -> "XL"; Arabic digits and stray spaces.
+            for ri in range(n):
+                if ri in blank:
+                    continue
+                c = clean_text(vals[ri])
+                if not c:
+                    continue
+                if is_null(vals[ri]):
+                    record(ri, ci, "", "null_token")
+                    continue
+                rule = None
+                if c != vals[ri]:
+                    rule = "arabic_digits" if P.has_arabic_digits(vals[ri]) else "whitespace"
+                if f == "size" and re.fullmatch(r"[A-Za-z]{1,4}|[234][xX][lL]", c) and c != c.upper():
+                    c, rule = c.upper(), "title_case"
+                if c != vals[ri]:
+                    record(ri, ci, c, rule)
+
         elif kind == "id":
             for ri in range(n):
                 c = clean_text(vals[ri]).upper().replace(" ", "")
@@ -436,7 +479,7 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
             matcher = None
             match_rule = {"product": "product_match", "person": "person_match", "branch": "branch_map"}.get(kind, "value_merge")
             if kind == "product" and ctx.products:
-                matcher = Matcher(ctx.products)
+                matcher = Matcher(ctx.products, variants=True)
             elif kind == "branch" and ctx.branches:
                 matcher = Matcher(ctx.branches, loose=True, places=True)
             elif kind == "person" and f == "cashier" and ctx.employees:
@@ -519,9 +562,10 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
                 p = Decimal(clean[ri][pi])
             except (InvalidOperation, TypeError):
                 continue
-            if q <= 0 or q > 200:
+            if q == 0 or abs(q) > 200:
                 continue
-            exp = (q * p).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+            ret = q < 0  # a return or a size exchange: -1 x 8.74 is a total of -8.74
+            exp = (abs(q) * abs(p)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
             if exp > 2000:
                 continue
             t = clean[ri][ti]
@@ -532,6 +576,8 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
                 continue
             try:
                 tv = Decimal(t)
+                if ret:
+                    tv = abs(tv)
             except (ValueError, InvalidOperation):
                 # InvalidOperation تُرفع من Decimal() لما تكون القيمة
                 # نصاً غير رقمي — وما كانت ملتقطة، فكانت تُسقط الملف كله.
@@ -539,7 +585,7 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
                 continue
             draw = clean[ri][di].strip() if di is not None and clean[ri][di] else ""
             try:
-                disc = (exp * Decimal(draw[:-1]) / 100 if draw.endswith("%") else Decimal(draw)) if draw else Decimal("0")
+                disc = (exp * Decimal(draw[:-1]) / 100 if draw.endswith("%") else abs(Decimal(draw))) if draw else Decimal("0")
             except (InvalidOperation, TypeError):
                 disc = Decimal("0")
             if not _total_explained(tv, exp, disc):
@@ -592,6 +638,13 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
                 flags.append(Flag(ri, h, "", "missing_required"))
 
     removed = blank | dup
+    exp_h = next((x for x, ff in fields.items() if ff == "expiry_date"), None)
+    if pack.expiry and exp_h is not None and entity in ("sales", "products", "purchases"):
+        ei = col_idx[exp_h]
+        for ri in range(n):
+            if ri not in removed and not clean[ri][ei]:
+                flags.append(Flag(ri, exp_h, "", "missing_expiry"))
+    contract = C.check(headers, fields, raw, clean, removed)
     score_before = score(headers, raw, fields, entity, today, cleaned=False)
     kept = [clean[ri] for ri in range(n) if ri not in removed]
     score_after = score(headers, kept, fields, entity, today, cleaned=True)
@@ -599,6 +652,8 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
     issues = summarize(changes, flags)
     return {
         "entity": entity,
+        "sector": sector,
+        "contract": contract.model_dump(),
         "headers": headers,
         "mapping": fields,
         "rows_before": n,
