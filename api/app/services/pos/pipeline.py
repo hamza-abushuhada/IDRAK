@@ -68,6 +68,22 @@ def build_adapter(connection: dict, org_id: str, now: dt.datetime | None = None)
     if code in ("lab_pos", "lab_web"):
         cfg = connection.get("config") or {}
         from . import lab
+        if cfg.get('paired_lab'):
+            from .pairing import lab_origin
+            credentials = connection.get('_lab_credentials')
+            if not credentials or credentials['org_id'] != str(org_id) or credentials['shop_id'] != connection['account_ref']:
+                raise ValueError('Paired Lab credentials unavailable')
+            try:
+                origin = lab_origin()
+            except ValueError:
+                raise ValueError('Lab origin is not configured') from None
+            # Credentials are only ever sent to the Lab that issued them. If the
+            # configured origin changed since pairing, stop and require re-pairing.
+            if cfg.get('base_url') != origin:
+                raise ValueError('Paired Lab origin changed; pair the shop again')
+            return cls(base_url=origin, secret=credentials['webhook_secret'],
+                       account_ref=connection['account_ref'], authorization='Bearer ' + credentials['token'],
+                       branch=cfg.get('branch_name') or ('Lab ' + connection['account_ref']))
         # السرّ يُقرأ من البيئة (لا يُخزَّن في config/قاعدة): نفس سرّ المختبر المحلّي.
         secret = os.environ.get("IDRAK_LAB_WEBHOOK_SECRET") or lab.DEFAULT_SECRET
         authorization = None
@@ -77,10 +93,42 @@ def build_adapter(connection: dict, org_id: str, now: dt.datetime | None = None)
             if password:
                 import base64
                 authorization = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
-        return cls(base_url=cfg.get("base_url") or lab.DEFAULT_BASE_URL,
+        # Server-side allowlist for unpaired Lab connections: never trust the
+        # stored URL (SSRF). Only loopback (local dev) or the active Lab origin.
+        from .pairing import legacy_lab_base_url
+        base_url = legacy_lab_base_url(cfg.get("base_url"))
+        return cls(base_url=base_url,
                    secret=secret, branch=cfg.get("branch_name") or lab.DEFAULT_BRANCH,
                    authorization=authorization)
     return cls()
+
+
+async def _adapter_for(connection, org_id):
+    if connection['provider_code'] == 'loyverse':
+        from . import loyverse, loyverse_oauth
+        token = await loyverse_oauth.access_token(connection, org_id)
+        return loyverse.LoyverseAdapter(token, connection.get('config') or {})
+    if connection['provider_code'] == 'lab_web' and (connection.get('config') or {}).get('store_api_key'):
+        from . import store_key
+        creds = await store_key.load_credentials(connection, org_id)
+        return store_key.LabStoreKeyAdapter(creds, branch=(connection.get('config') or {}).get('branch_name') or ('Lab ' + connection['account_ref']))
+    if connection['provider_code'] in ('lab_pos', 'lab_web') and (connection.get('config') or {}).get('paired_lab'):
+        from .pairing import load_credentials
+        connection = {**connection, '_lab_credentials': await load_credentials(connection, org_id)}
+    return build_adapter(connection, org_id)
+
+
+def _lab_shop(cfg) -> bool:
+    """A Lab shop linked with its owner's consent: by approval (paired) or by store API key."""
+    return bool(cfg.get('paired_lab') or cfg.get('store_api_key'))
+
+
+async def _lock_paired_source(c, connection, org_id):
+    if _lab_shop(connection.get('config') or {}):
+        # Both channels resolve shared organization products. Serialize them
+        # together, including two shops belonging to the same organization.
+        identity = f"lab-events:{org_id}"
+        await c.execute('SELECT pg_advisory_xact_lock(hashtext($1))', identity)
 
 
 # --------------------------------------------------------------------------
@@ -294,6 +342,10 @@ async def _apply_inventory(c, org_id: str, connection_id: str, ev: "model.Event"
 # --------------------------------------------------------------------------
 async def _process_event(c, p: dict, ev: "model.Event", counts, job_id) -> None:
     org_id, connection_id = p["org_id"], p["connection_id"]
+    if p.get('paired_lab') and ev.type == model.EVENT_INVENTORY:
+        # POS/web inventory share the Lab's global source_sequence. One identity
+        # per shop/SKU prevents an older channel from overwriting newer stock.
+        p = {**p, 'provider_code': 'lab_inventory'}
     try:
         ev.validate()
     except model.InvalidEvent as exc:
@@ -347,6 +399,7 @@ def _proc_ctx(connection: dict, org_id: str) -> dict:
     cfg = connection.get("config") or {}
     return {"org_id": org_id, "connection_id": str(connection["id"]), "provider_code": provider_code,
             "account_ref": connection.get("account_ref") or "default",
+            "paired_lab": _lab_shop(cfg),
             "channel": cfg.get("channel") or _default_channel(provider_code),
             "adjust_inv": bool(cfg.get("sales_adjust_inventory", True)),
             "caches": {"branch": {}, "emp": {}, "prod": {}}}
@@ -359,22 +412,39 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
                    trigger: str = "manual", initial: bool = False) -> dict:
     connection_id = str(connection["id"])
     pctx = _proc_ctx(connection, org_id)
-    adp = build_adapter(connection, org_id)
     ctx_cursor = connection.get("cursor") or {}
 
     import anyio
-    if initial:
-        events = list(await anyio.to_thread.run_sync(adp.initial_events))
-        next_cursor = {"initial_done": True, "round": 0}
-    else:
-        from .adapter import AdapterContext
-        ac = AdapterContext(org_id=org_id, config=connection.get("config") or {}, cursor=ctx_cursor)
-        events, next_cursor = await anyio.to_thread.run_sync(lambda: adp.fetch_changes(ac))
+    from .adapter import AdapterContext, SourceAuthError, SourceTemporaryError
+    try:
+        adp = await _adapter_for(connection, org_id)
+        if initial:
+            events = list(await anyio.to_thread.run_sync(adp.initial_events))
+            next_cursor = {"initial_done": True, "round": 0}
+        else:
+            ac = AdapterContext(org_id=org_id, config=connection.get("config") or {}, cursor=ctx_cursor)
+            events, next_cursor = await anyio.to_thread.run_sync(lambda: adp.fetch_changes(ac))
+    except (SourceAuthError, SourceTemporaryError) as exc:
+        # Source refused or was unavailable: nothing imported, cursor NOT advanced.
+        # Revoked/expired access needs the owner to reconnect; temporary errors retry next run.
+        revoked = isinstance(exc, SourceAuthError)
+        message = str(exc)[:200]
+        job_id = await db.fetchval(
+            """insert into pos_sync_jobs(org_id,connection_id,trigger,status,cursor_before,error,finished_at)
+               values($1,$2,$3,'failed',$4,$5,now()) returning id""",
+            org_id, connection_id, "initial" if initial else trigger, ctx_cursor, message)
+        await db.execute(
+            """update pos_connections set
+                 status = case when status='disconnected' then 'disconnected' when $3 then 'error' else status end,
+                 last_sync_at=now(), last_error=$2, updated_at=now()
+               where id=$1 and org_id=$4""", connection_id, message, revoked, org_id)
+        return {"job_id": str(job_id), "status": "failed", "imported": 0, "updated": 0, "skipped": 0, "failed": 0,
+                "error": "reconnect_required" if revoked else "temporarily_unavailable"}
 
     # استطلاع تلقائي بلا جديد: نلمس آخر مزامنة ونخرج بلا مهمّة فارغة في السجلّ.
-    if not events and trigger == "scheduled" and not initial:
+    if not events and trigger in ("scheduled", "webhook") and not initial:
         await db.execute(
-            "update pos_connections set last_sync_at=now(), last_success_at=now(), cursor=$2, updated_at=now() where id=$1 and org_id=$3",
+            "update pos_connections set last_sync_at=now(), last_success_at=now(), last_error=null, cursor=$2, updated_at=now() where id=$1 and org_id=$3 and status<>'disconnected'",
             connection_id, next_cursor, org_id)
         return {"job_id": None, "status": "success", "imported": 0, "updated": 0, "skipped": 0, "failed": 0}
 
@@ -385,6 +455,7 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
         org_id, connection_id, "initial" if initial else trigger, ctx_cursor)
 
     async with db.transaction() as c:
+        await _lock_paired_source(c, connection, org_id)
         for ev in events:
             await _process_event(c, pctx, ev, counts, job_id)
 
@@ -395,7 +466,8 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
         job_id, status, counts.as_dict(), next_cursor)
     await db.execute(
         """update pos_connections set
-             status = case when $2='failed' then 'error' else 'connected' end,
+             -- A connection disconnected while this sync ran stays disconnected.
+             status = case when status='disconnected' then 'disconnected' when $2='failed' then 'error' else 'connected' end,
              cursor=$3, last_sync_at=$4,
              last_success_at = case when $2 <> 'failed' then $4 else last_success_at end,
              last_error = case when $2='failed' then $5 else null end,
@@ -419,7 +491,7 @@ class WebhookRejected(Exception):
 
 async def run_webhook(org_id: str, user_id: str | None, connection: dict,
                       headers: dict, body: bytes) -> dict:
-    adp = build_adapter(connection, org_id)
+    adp = await _adapter_for(connection, org_id)
     verify = getattr(adp, "verify_webhook", None)
     if verify is None or not verify(headers, body):
         raise WebhookRejected("invalid webhook signature")
@@ -438,6 +510,12 @@ async def run_webhook(org_id: str, user_id: str | None, connection: dict,
         """insert into pos_sync_jobs(org_id,connection_id,trigger,status,cursor_before)
            values($1,$2,'webhook','running','{}'::jsonb) returning id""", org_id, connection_id)
     async with db.transaction() as c:
+        await _lock_paired_source(c, connection, org_id)
+        if event_id and (connection.get('config') or {}).get('paired_lab'):
+            seen = await c.fetchval('SELECT 1 FROM pos_webhook_deliveries WHERE connection_id=$1 AND event_id=$2', connection_id, event_id)
+            if seen:
+                await c.execute("UPDATE pos_sync_jobs SET status='success',counts=$2,finished_at=now() WHERE id=$1", job_id, {'imported': 0, 'updated': 0, 'skipped': 1, 'failed': 0})
+                return {'status': 'duplicate_skipped', 'event_id': event_id}
         if ev is not None:
             await _process_event(c, pctx, ev, counts, job_id)
         if event_id:
@@ -464,10 +542,14 @@ async def run_webhook(org_id: str, user_id: str | None, connection: dict,
 # --------------------------------------------------------------------------
 async def test_connection(connection: dict, org_id: str) -> dict:
     checks: list[dict] = []
+    if connection.get("status") == "disconnected":
+        # Never contact a source for a connection the owner disconnected.
+        return {"ok": False, "checks": [{"name": "connection", "ok": False, "detail": "Connection is disconnected"}]}
+    from .adapter import SourceAuthError, SourceTemporaryError
     try:
-        adp = build_adapter(connection, org_id)
-    except ValueError as exc:
-        return {"ok": False, "checks": [{"name": "adapter", "ok": False, "detail": str(exc)}]}
+        adp = await _adapter_for(connection, org_id)
+    except (ValueError, SourceAuthError, SourceTemporaryError) as exc:
+        return {"ok": False, "checks": [{"name": "adapter", "ok": False, "detail": str(exc)[:200]}]}
     caps = getattr(adp, "capabilities", None)
     sample = []
     try:
@@ -475,7 +557,10 @@ async def test_connection(connection: dict, org_id: str) -> dict:
         import anyio
         ctx = AdapterContext(org_id=org_id, config=connection.get("config") or {}, cursor={})
         # الجلب متزامن (urllib) — ننفّذه في خيط حتى لا نحجب حلقة الأحداث.
-        sample, _ = await anyio.to_thread.run_sync(lambda: adp.fetch_changes(ctx))
+        if hasattr(adp, "probe"):
+            sample = await anyio.to_thread.run_sync(adp.probe)
+        else:
+            sample, _ = await anyio.to_thread.run_sync(lambda: adp.fetch_changes(ctx))
         checks.append({"name": "reachable", "ok": True,
                        "detail": f"fetched {len(sample)} event(s) from source"})
     except Exception as exc:  # شبكة/مصادقة/شكل بيانات

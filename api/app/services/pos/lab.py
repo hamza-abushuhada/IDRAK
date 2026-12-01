@@ -15,7 +15,9 @@ account_id + order.external_id (مستقلّة عن connection_id)، فإعاد�
 
 قرار الحالات المالية:
   completed → بيع (sale)            | يُحتسب إيراداً + مخزون.
-  refunded  → مرتجع (refund)        | يعكس الإيراد + يعيد المخزون.
+  refunded  → مستند مرتجع منفصل     | external_id = '<order>:refund'؛ الفاتورة الأصلية تبقى مكتملة،
+                                       والتقارير تخصم المستند من الصافي (salesnet). (المرتجعات
+                                       القديمة التي غيّرت الفاتورة الأصلية نفسها تُحسب صفرًا صافيًا.)
   pending   → لا يُنشأ بيع            | لا إيراد (ينتظر حتى يكتمل أو يُلغى).
   cancelled → لا شيء (من pending)    | لا إيراد.
 المخزون من أحداث inventory.updated (on_hand مطلق) فهو مرجع المختبر؛ لذلك
@@ -57,10 +59,14 @@ def map_payload(payload: dict, branch: str = DEFAULT_BRANCH) -> "model.Event | N
         status = order.get("status")
         external_id = order.get("external_id")
         rev = str(order.get("revision", "1"))
+        invoice = external_id
         if status == "completed":
             ev_type, sale_status = model.EVENT_SALE, "completed"
         elif status == "refunded":
+            # A separate return document (same invoice number), never a rewrite of the
+            # original sale: the original stays completed and net = sale - return.
             ev_type, sale_status = model.EVENT_REFUND, "returned"
+            external_id = f"{external_id}:refund"
         else:  # pending / cancelled: لا يُنشأ بيع
             return None
         lines = []
@@ -71,7 +77,7 @@ def map_payload(payload: dict, branch: str = DEFAULT_BRANCH) -> "model.Event | N
                 unit_price=Decimal(str(it.get("unit_price", "0"))),
                 unit_cost=Decimal("0")))  # المختبر لا يرسل التكلفة
         sale = model.Sale(
-            external_id=external_id, invoice_number=external_id,
+            external_id=external_id, invoice_number=invoice,
             occurred_at=_norm_ts(order.get("updated_at") or payload.get("occurred_at") or ""),
             lines=lines, branch=branch, cashier=None,
             payment_method=_PAYMENT_MAP.get(order.get("payment_method"), "cash"),
@@ -101,12 +107,14 @@ class _LabAdapter(adapter.POSAdapter):
         initial_import=True, incremental=True, refunds=True, inventory=True, webhook=True)
 
     def __init__(self, base_url: str = DEFAULT_BASE_URL, secret: str = DEFAULT_SECRET,
-                 branch: str = DEFAULT_BRANCH, transport=None, authorization: str | None = None):
+                 branch: str = DEFAULT_BRANCH, transport=None, authorization: str | None = None,
+                 account_ref: str | None = None):
         self.base_url = (base_url or DEFAULT_BASE_URL).rstrip("/")
         self.secret = secret or DEFAULT_SECRET
         self.branch = branch or DEFAULT_BRANCH
         self._transport = transport  # قابل للحقن في الاختبار: fn(url)->dict
         self.authorization = authorization
+        self.account_ref = account_ref
 
     # -- الجلب عبر HTTP (مصدر محلّي؛ مهلة قصيرة) -------------------------
     def _get(self, after: int, limit: int = 100) -> dict:
@@ -118,8 +126,31 @@ class _LabAdapter(adapter.POSAdapter):
         if self.authorization:
             headers["Authorization"] = self.authorization
         req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=5) as r:  # noqa: S310 (127.0.0.1 only)
+        if self.account_ref:
+            # Never forward a shop credential to a redirect target.
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, *args, **kwargs):
+                    return None
+            try:
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+                with opener.open(req, timeout=5) as r:
+                    raw = r.read(2_000_001)
+                    if len(raw) > 2_000_000:
+                        raise ValueError()
+                    return json.loads(raw or '{}')
+            except Exception:
+                raise ValueError('Paired Lab event source unavailable') from None
+        with urllib.request.urlopen(req, timeout=5) as r:
             return json.loads(r.read() or "{}")
+
+    def _owns_payload(self, payload):
+        if self.account_ref is None:
+            return True  # Preserve existing local/legacy connections.
+        if not isinstance(payload, dict) or not isinstance(payload.get('source'), dict):
+            return False
+        source = payload['source']
+        expected = 'idrak-lab-pos' if self.channel == 'pos' else 'idrak-lab-store'
+        return source.get('account_id') == self.account_ref and source.get('channel') == self.channel and source.get('system') == expected
 
     def _pull(self, after: int) -> tuple[list, int]:
         """يسحب كل الصفحات بعد المؤشّر، ويُرجِع (أحداث، المؤشّر التالي)."""
@@ -129,7 +160,10 @@ class _LabAdapter(adapter.POSAdapter):
             data = self._get(cursor)
             rows = data.get("events") or []
             for row in rows:
-                ev = map_payload(row.get("payload") or {}, branch=self.branch)
+                payload = row.get('payload') or {}
+                if not self._owns_payload(payload):
+                    raise ValueError('Lab event does not belong to this shop and channel')
+                ev = map_payload(payload, branch=self.branch)
                 if ev is not None:
                     events.append(ev)
             cursor = int(data.get("next_cursor", cursor))
@@ -156,10 +190,17 @@ class _LabAdapter(adapter.POSAdapter):
             if k.lower() == "x-idrak-signature":
                 provided = v or ""
                 break
-        return hmac.compare_digest(self.signature_for(body), provided)
+        if not hmac.compare_digest(self.signature_for(body), provided):
+            return False
+        try:
+            return self._owns_payload(json.loads(body))
+        except (ValueError, TypeError):
+            return False
 
     def normalize_webhook(self, body: bytes) -> "model.Event | None":
         payload = json.loads(body.decode("utf-8"))
+        if not self._owns_payload(payload):
+            raise ValueError('Lab event does not belong to this shop and channel')
         return map_payload(payload, branch=self.branch)
 
     @staticmethod
