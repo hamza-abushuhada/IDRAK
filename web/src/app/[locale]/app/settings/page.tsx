@@ -15,11 +15,10 @@ import SettingsNav from "@/components/workspace/SettingsNav";
 import { RoleNote } from "@/components/workspace/common";
 import { CITIES, INDUSTRIES, type OrgFull } from "@/components/workspace/org";
 
-type Form = { name: string; name_ar: string; industry: string; city: string; tax_number: string; tax_mode: string; tax_rate: string; monthly_rent: string; opening_cash: string; locale: string };
+type Form = { name: string; name_ar: string; industry: string; city: string; tax_number: string; tax_mode: string; tax_rate: string; opening_cash: string; locale: string };
 const toForm = (o: OrgFull): Form => ({
   name: o.name || "", name_ar: o.name_ar || "", industry: o.industry || "minimarket", city: o.city || "", tax_number: o.tax_number || "",
   tax_mode: o.tax_mode || "none", tax_rate: o.tax_rate === null || o.tax_rate === undefined ? "" : String(o.tax_rate),
-  monthly_rent: o.monthly_rent === null || o.monthly_rent === undefined ? "" : String(o.monthly_rent),
   opening_cash: o.opening_cash === null || o.opening_cash === undefined ? "" : String(o.opening_cash),
   locale: o.locale || "ar",
 });
@@ -36,7 +35,7 @@ export default function SettingsPage() {
         eyebrow={tx("Admin · Settings", "الإدارة · الإعدادات")}
         title={tx("Settings", "الإعدادات")}
         subtitle={tx("Your business details, branches and language.", "معلومات مشروعك، الفروع، واللغة.")}
-        actions={<AskIdrak q={tx("Why does Idrak need my monthly rent and opening cash?", "ليش إدراك بدّه الإيجار الشهري والرصيد الافتتاحي؟")} />}
+        actions={<AskIdrak q={tx("Why does Idrak need my opening cash?", "ليش إدراك بدّه الرصيد الافتتاحي؟")} />}
       />
       <SettingsNav />
       {error ? <ErrorBox error={error} retry={refetch} /> : !org ? (
@@ -79,7 +78,7 @@ function BusinessForm({ org, owner }: { org: OrgFull; owner: boolean }) {
       name: f.name.trim(), name_ar: f.name_ar.trim() || null, industry: f.industry, city: f.city || null, tax_number: f.tax_number.trim() || null,
       tax_mode: f.tax_mode,
       tax_rate: (f.tax_mode === "included" || f.tax_mode === "excluded") ? (f.tax_rate === "" ? null : Number(f.tax_rate)) : null,
-      monthly_rent: f.monthly_rent === "" ? null : Number(f.monthly_rent), opening_cash: f.opening_cash === "" ? null : Number(f.opening_cash), locale: f.locale,
+      opening_cash: f.opening_cash === "" ? null : Number(f.opening_cash), locale: f.locale,
     });
   };
 
@@ -126,11 +125,6 @@ function BusinessForm({ org, owner }: { org: OrgFull; owner: boolean }) {
           )}
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
-          <div data-basira="monthly-rent-field">
-            <Field label={tx("Monthly rent (JD)", "الإيجار الشهري (د.أ)")} hint={tx("All branches together. Used in cash-flow.", "لكل الفروع مع بعض. بندخله بالتدفق النقدي.")}>
-              <Input type="number" min="0" step="1" value={f.monthly_rent} onChange={up("monthly_rent")} disabled={!owner} className="num" />
-            </Field>
-          </div>
           <div data-basira="opening-cash-field">
             <Field label={tx("Opening cash (JD)", "الرصيد الافتتاحي (د.أ)")} hint={tx("Cash on hand when you started using Idrak.", "المصاري اللي معك لما بلّشت تستعمل إدراك.")}>
               <Input type="number" step="1" value={f.opening_cash} onChange={up("opening_cash")} disabled={!owner} className="num" />

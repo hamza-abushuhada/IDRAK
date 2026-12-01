@@ -58,7 +58,7 @@ export type Pair = { a_name: string; a_name_ar: string | null; b_name: string; b
 export type SimSide = { qty: number; revenue: number; profit: number; margin: number };
 export type SimResult = { baseline: SimSide; scenario: SimSide; elasticity: number; period_days: number };
 
-export type CashWeek = { week_start: string; inflow: number; supplier_payments: number; salaries: number; rent: number; outflow: number; net: number; balance: number };
+export type CashWeek = { week_start: string; inflow: number; supplier_payments: number; salaries: number; outflow: number; net: number; balance: number };
 export type Cashflow = { weeks: CashWeek[]; opening: number; lowest: CashWeek | null; payroll: number };
 
 export type Goal = { id: string; branch_id: string; branch: string | null; branch_ar: string | null; metric: string; period_month: string; target: number; actual: number };

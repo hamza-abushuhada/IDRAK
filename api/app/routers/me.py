@@ -107,7 +107,6 @@ class OrgPatch(BaseModel):
     tax_mode: str | None = None
     tax_rate: float | None = None
     locale: str | None = None
-    monthly_rent: float | None = None
     opening_cash: float | None = None
     plan: str | None = None
 

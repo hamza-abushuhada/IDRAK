@@ -1,3 +1,5 @@
+import datetime as dt
+
 from fastapi import APIRouter, Depends
 import html
 
@@ -10,21 +12,25 @@ from ..services import insights as I
 router = APIRouter(prefix="/reports", tags=["reports"])
 
 
-async def build_summary(org_id: str, days: int) -> dict:
-    dash = await I.dashboard(org_id, days)
+async def build_summary(org_id: str, days: int, start: dt.date | None = None, end: dt.date | None = None) -> dict:
+    dash = await I.dashboard(org_id, days, start=start, end=end)
     leaks = await I.leaks(org_id)
     reo = await I.reorder(org_id)
     org = await db.fetchrow("select name, name_ar, city, tax_number from organizations where id=$1", org_id)
     comp = await I.compliance(org_id, 90)
-    return {"org": org, "period_days": days, "dashboard": dash, "leaks": leaks[:6], "reorder": {"total": reo["total"], "lines": reo["lines"], "critical": reo["critical"],
+    return {"org": org, "period_days": dash["range"]["days"], "dashboard": dash, "leaks": leaks[:6], "reorder": {"total": reo["total"], "lines": reo["lines"], "critical": reo["critical"],
             "suppliers": [{"supplier": g["supplier"], "supplier_ar": g["supplier_ar"], "total": g["total"], "lines": len(g["lines"])} for g in reo["groups"][:6]]},
             "compliance": {"score": comp["score"], "issues": [{"en": i["en"], "ar": i["ar"], "count": i["count"]} for i in comp["issues"]]}}
 
 
 @router.get("/summary")
-async def summary(days: int = 7, ctx: Ctx = Depends(require("view_dashboard"))):
-    await db.audit(ctx.org_id, ctx.user.id, "report.viewed", "report", f"{days}d")
-    return await build_summary(ctx.org_id, max(7, min(days, 90)))
+async def summary(days: int = 7, start: dt.date | None = None, end: dt.date | None = None,
+                  ctx: Ctx = Depends(require("view_dashboard"))):
+    # نطاق صريح (start/end) يغلب days — نفس منطق لوحة التحكم: صاحب العمل
+    # بيسأل "شو صار بين ١ و١٥ أيلول؟" ومو لازم نجيبره على 7/30 يوم بس.
+    await db.audit(ctx.org_id, ctx.user.id, "report.viewed", "report",
+                   f"{start}..{end}" if start and end else f"{days}d")
+    return await build_summary(ctx.org_id, max(7, min(days, 90)), start, end)
 
 
 @router.post("/digest")
