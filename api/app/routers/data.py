@@ -7,6 +7,7 @@ import uuid
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
+import asyncpg
 import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel
@@ -998,6 +999,19 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                     continue
         skipped.append({"row": row_index, "reason": reason, "reason_ar": reason_ar, "data": snapshot})
     async with db.transaction() as c:
+        # One import per run at a time. The "already imported" check above reads the run before
+        # this transaction, so two requests (a second click, a retry after a timeout) both passed
+        # it and both wrote the file: a slow import on a big file made ten of them. The row lock
+        # is taken first, before any work, and the state is read again under it.
+        try:
+            locked = await c.fetchrow("select imported_at, reverted_at from cleaning_runs where id=$1 and org_id=$2 for update nowait",
+                                      run_id, ctx.org_id)
+        except asyncpg.exceptions.LockNotAvailableError:
+            raise HTTPException(409, {"code": "import_running",
+                                      "en": "This file is already being imported. Wait for it to finish, then refresh the page.",
+                                      "ar": "هالملف عم ينستورد هلأ. استنى لحد ما يخلص وبعدين حدّث الصفحة."}) from None
+        if locked and locked["imported_at"] and not locked["reverted_at"]:
+            raise HTTPException(409, "Already imported")
         # Keyed by place, so "فرع خلدا" in this file finds the existing "Khalda" branch
         # instead of creating a second one (cleaning/arabic.py: place_key).
         branches: dict[str, str] = {}
@@ -1105,6 +1119,43 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 stats.setdefault("suppliers_created", []).append(name)
             return suppliers[k]
 
+        # A new product used to cost one round trip, and every alias another: 350 products and
+        # their spellings made a 10,000-row file take minutes (each trip crosses to the database).
+        # Sales and purchases only need the products to exist when their lines are copied in, so
+        # for those the inserts are buffered and sent together (flush_products). A catalog import
+        # writes stock against each product as it goes, so it keeps the immediate insert.
+        defer_products = entity in ("sales", "purchases")
+        pending_products: list[tuple] = []
+        pending_aliases: list[tuple] = []
+        pending_categories: list[tuple] = []
+
+        async def flush_products():
+            if pending_products:
+                await c.copy_records_to_table("products", records=pending_products, columns=[
+                    "id", "org_id", "name", "sku", "barcode", "price", "cost", "upload_id", "category_id"])
+                pending_products.clear()
+            if pending_categories:
+                await c.executemany("update products set category_id=$2 where id=$1 and org_id=$3 and category_id is null",
+                                    pending_categories)
+                pending_categories.clear()
+            if pending_aliases:
+                await c.executemany("""insert into product_aliases(org_id,product_id,alias,source)
+                                       select $1,$2,$3,'import' where not exists
+                                       (select 1 from product_aliases where org_id=$1 and product_id=$2 and alias=$3)""",
+                                    pending_aliases)
+                pending_aliases.clear()
+
+        async def insert_product(name, sku, barcode, price, cost, cid):
+            if not defer_products:
+                return await c.fetchval(
+                    "insert into products(org_id,name,sku,barcode,price,cost,upload_id,category_id)"
+                    " values($1,$2,$3,$4,$5,$6,$7,$8) returning id",
+                    ctx.org_id, name, sku, barcode, price, cost, upload_id, cid)
+            new_id = uuid.uuid4()
+            pending_products.append((new_id, uuid.UUID(str(ctx.org_id)), name, sku, barcode, Decimal(str(price)),
+                                     Decimal(str(cost)), uuid.UUID(str(upload_id)), cid))
+            return new_id
+
         def find_product(name, barcode=None):
             if barcode and _valid_barcode(barcode):
                 matches = barcodes.get(re.sub(r"\D", "", barcode), [])
@@ -1120,16 +1171,22 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 pid_e = existing["id"]
                 if k != match_key(existing["name"]) and (pid_e, name) not in alias_done:
                     alias_done.add((pid_e, name))
-                    await c.execute("""insert into product_aliases(org_id,product_id,alias,source)
-                                       select $1,$2,$3,'import' where not exists
-                                       (select 1 from product_aliases where org_id=$1 and product_id=$2 and alias=$3)""",
-                                    ctx.org_id, pid_e, name)
+                    if defer_products:
+                        pending_aliases.append((ctx.org_id, pid_e, name))
+                    else:
+                        await c.execute("""insert into product_aliases(org_id,product_id,alias,source)
+                                           select $1,$2,$3,'import' where not exists
+                                           (select 1 from product_aliases where org_id=$1 and product_id=$2 and alias=$3)""",
+                                        ctx.org_id, pid_e, name)
                 if category and not existing.get("category_id"):
                     cid = await category_id(category)
                     if cid:
-                        await c.execute(
-                            "update products set category_id=$2 where id=$1 and org_id=$3 and category_id is null",
-                            pid_e, cid, ctx.org_id)
+                        if defer_products:
+                            pending_categories.append((pid_e, cid, ctx.org_id))
+                        else:
+                            await c.execute(
+                                "update products set category_id=$2 where id=$1 and org_id=$3 and category_id is null",
+                                pid_e, cid, ctx.org_id)
                         existing["category_id"] = cid
                 return pid_e, existing["cost"]
             if cost is None:
@@ -1140,10 +1197,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 # بالملف عمود تكلفة، حتى لو القيمة بس ناقصة بهالسطر.)
                 stored_barcode0 = re.sub(r"\D", "", barcode) if barcode and _valid_barcode(barcode) else None
                 cid0 = await category_id(category) if category else None
-                pid0 = await c.fetchval(
-                    "insert into products(org_id,name,sku,barcode,price,cost,upload_id,category_id)"
-                    " values($1,$2,$3,$4,$5,0,$6,$7) returning id",
-                    ctx.org_id, name, sku, stored_barcode0, price or 0, upload_id, cid0)
+                pid0 = await insert_product(name, sku, stored_barcode0, price or 0, 0, cid0)
                 product = {"id": pid0, "name": name, "cost": 0, "price": price,
                            "barcode": stored_barcode0, "sku": sku, "category_id": cid0}
                 names[k].append(product)
@@ -1160,8 +1214,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 )
             stored_barcode = re.sub(r"\D", "", barcode) if barcode and _valid_barcode(barcode) else None
             cid = await category_id(category) if category else None
-            pid = await c.fetchval("""insert into products(org_id,name,sku,barcode,price,cost,upload_id,category_id) values($1,$2,$3,$4,$5,$6,$7,$8) returning id""",
-                                   ctx.org_id, name, sku, stored_barcode, price or 0, cost, upload_id, cid)
+            pid = await insert_product(name, sku, stored_barcode, price or 0, cost, cid)
             product = {"id": pid, "name": name, "cost": cost, "price": price, "barcode": stored_barcode, "sku": sku, "category_id": cid}
             names[k].append(product)
             if stored_barcode:
@@ -1345,6 +1398,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 except SkippedRow as exc:
                     _skip(exc.row_index if exc.row_index is not None else ri0, r0, exc.reason, exc.reason_ar)
                     continue
+            await flush_products()
             if new_custs:
                 # Before the sales that point at them. upload_id: deleting the file removes them too.
                 await c.copy_records_to_table(
@@ -1433,6 +1487,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                  "received", g(r0, "notes")))
                 pitem_recs.extend((uuid.uuid4(), uuid.UUID(str(ctx.org_id)), hid, p, q, uc, lt) for p, q, uc, lt in items)
                 purchase_ids.append(str(hid))
+            await flush_products()
             if pur_recs:
                 await c.copy_records_to_table("purchases", records=pur_recs, columns=[
                     "id", "org_id", "branch_id", "supplier_id", "po_number", "ordered_at", "received_at", "total", "status", "notes"])
@@ -1545,6 +1600,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                     supplier_links)
             stats["old_costs"] = old_costs
             stats["old_prices"] = old_prices
+        await flush_products()  # nothing is left buffered whatever the file type
         learned = 0
         # Only merges the user approved become memory. Learning every merge that
         # wasn't rejected saved Idrak's own unreviewed guesses (a garlic sack →

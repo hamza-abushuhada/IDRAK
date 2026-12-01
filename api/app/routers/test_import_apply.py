@@ -126,9 +126,9 @@ class Sales(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(linked, {"1", "3"})
 
     async def test_new_product_without_cost_on_its_row_takes_its_other_rows_cost(self):
-        fries = [args for table, args in self.conn.inserts if table == "products" and args[1] == "Fries"]
+        fries = [p for p in self.conn.copies["products"] if p["name"] == "Fries"]
         self.assertEqual(len(fries), 1)
-        self.assertEqual(fries[0][5], Decimal("0.600"))  # (org, name, sku, barcode, price, cost, ...)
+        self.assertEqual(fries[0]["cost"], Decimal("0.600"))
 
 
 class Purchases(unittest.IsolatedAsyncioTestCase):
@@ -168,6 +168,101 @@ class Purchases(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.res["imported"]["purchases"], 2)
         saved = next(args for sql, args in self.conn.executed if "status='imported'" in sql)
         self.assertEqual(len(saved[1]["purchase_ids"]), 2)
+
+
+class Bulk(unittest.IsolatedAsyncioTestCase):
+    """A big file must not cost one database round trip per product or alias."""
+    H = ["Invoice No", "Date", "Item", "Qty", "Unit Price", "Cost"]
+    FIELDS = {"Invoice No": "invoice_number", "Date": "date", "Item": "product", "Qty": "quantity", "Unit Price": "unit_price",
+              "Cost": "cost"}
+
+    async def test_new_products_are_written_in_one_copy_not_one_insert_each(self):
+        rows = [[str(i), "2026-01-05", f"Item {i}", "1", "2.500", "1.000"] for i in range(1, 121)]
+        res, conn = await import_rows(self.H, rows, mapping_of(self.FIELDS), "sales")
+        self.assertEqual(len(conn.copies["products"]), 120)
+        self.assertEqual([t for t, _ in conn.inserts if t == "products"], [])
+        # every line points at a product that was written in that copy
+        ids = {p["id"] for p in conn.copies["products"]}
+        self.assertTrue(all(i["product_id"] in ids for i in conn.copies["sale_items"]))
+        self.assertEqual(res["imported"]["products_created"], 120)
+
+    async def test_products_exist_before_the_lines_that_use_them(self):
+        order = []
+
+        class Ordered(FakeConn):
+            async def copy_records_to_table(self, table, records, columns):
+                order.append(table)
+                await super().copy_records_to_table(table, records, columns)
+
+        conn = Ordered()
+        run_row = {"columns": self.H, "mapping": mapping_of(self.FIELDS), "entity": "sales", "stats": {"entity": "sales"},
+                   "imported_at": None, "reverted_at": None, "upload_id": str(uuid.uuid4()), "file_name": "f.csv",
+                   "batch_id": None, "score_before": {"score": 50}, "score_after": {"score": 90}}
+        fetchrow = mock.AsyncMock(side_effect=[run_row, None, {"raw_rows": [["1", "2026-01-05", "A", "1", "2.500", "1.000"]]}])
+        with mock.patch.object(data.db, "fetchrow", fetchrow), mock.patch.object(data.db, "fetch", mock.AsyncMock(return_value=[])), \
+                mock.patch.object(data.db, "execute", mock.AsyncMock()), mock.patch.object(data.db, "audit", mock.AsyncMock()), \
+                mock.patch.object(data.db, "cache_clear", lambda: None), mock.patch.object(data.db, "transaction", lambda: _Tx(conn)):
+            await data.apply_run("r1", CTX)
+        self.assertLess(order.index("products"), order.index("sale_items"))
+
+
+class OneImportAtATime(unittest.IsolatedAsyncioTestCase):
+    """A second click or a retry after a timeout must not write the file again."""
+    H = ["Invoice No", "Date", "Item", "Qty", "Unit Price", "Cost"]
+    FIELDS = {"Invoice No": "invoice_number", "Date": "date", "Item": "product", "Qty": "quantity", "Unit Price": "unit_price",
+              "Cost": "cost"}
+
+    async def _apply(self, conn):
+        run_row = {"columns": self.H, "mapping": mapping_of(self.FIELDS), "entity": "sales", "stats": {"entity": "sales"},
+                   "imported_at": None, "reverted_at": None, "upload_id": str(uuid.uuid4()), "file_name": "f.csv",
+                   "batch_id": None, "score_before": {"score": 50}, "score_after": {"score": 90}}
+        fetchrow = mock.AsyncMock(side_effect=[run_row, None, {"raw_rows": [["1", "2026-01-05", "A", "1", "2.500", "1.000"]]}])
+        with mock.patch.object(data.db, "fetchrow", fetchrow), mock.patch.object(data.db, "fetch", mock.AsyncMock(return_value=[])), \
+                mock.patch.object(data.db, "execute", mock.AsyncMock()), mock.patch.object(data.db, "audit", mock.AsyncMock()), \
+                mock.patch.object(data.db, "cache_clear", lambda: None), mock.patch.object(data.db, "transaction", lambda: _Tx(conn)):
+            return await data.apply_run("r1", CTX)
+
+    async def test_the_run_row_is_locked_before_any_work(self):
+        seen = []
+
+        class Locking(FakeConn):
+            async def fetchrow(self, sql, *args):
+                seen.append(sql)
+                return {"imported_at": None, "reverted_at": None}
+
+        conn = Locking()
+        await self._apply(conn)
+        self.assertIn("for update nowait", seen[0])
+        self.assertIn("cleaning_runs", seen[0])
+        self.assertEqual(conn.copies.get("sales") and len(conn.copies["sales"]), 1)
+
+    async def test_a_run_another_request_is_importing_is_refused_without_writing(self):
+        from fastapi import HTTPException
+        import asyncpg
+
+        class Busy(FakeConn):
+            async def fetchrow(self, sql, *args):
+                raise asyncpg.exceptions.LockNotAvailableError("busy")
+
+        conn = Busy()
+        with self.assertRaises(HTTPException) as cm:
+            await self._apply(conn)
+        self.assertEqual(cm.exception.status_code, 409)
+        self.assertEqual(cm.exception.detail["code"], "import_running")
+        self.assertEqual(conn.copies, {})
+
+    async def test_a_run_that_finished_while_waiting_is_not_imported_again(self):
+        from fastapi import HTTPException
+
+        class Done(FakeConn):
+            async def fetchrow(self, sql, *args):
+                return {"imported_at": "2026-12-01T19:57:09+00:00", "reverted_at": None}
+
+        conn = Done()
+        with self.assertRaises(HTTPException) as cm:
+            await self._apply(conn)
+        self.assertEqual(cm.exception.status_code, 409)
+        self.assertEqual(conn.copies, {})
 
 
 if __name__ == "__main__":
