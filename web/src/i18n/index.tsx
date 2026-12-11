@@ -37,19 +37,16 @@ export function translateRaw<T = unknown>(locale: Locale, ns: Namespace, key: st
 export function useTx() {
   const locale = useLocale();
   return useMemo(() => {
-    const tx = (en: string, ar: string) => (locale === "ar" ? ar : en);
-    tx.locale = locale;
-    tx.isAr = locale === "ar";
-    return tx;
+    return Object.assign((en: string, ar: string) => (locale === "ar" ? ar : en), { locale, isAr: locale === "ar" });
   }, [locale]);
 }
 
 export function useT(ns: Namespace = "common") {
   const locale = useLocale();
   return useMemo(() => {
-    const t = (key: string, vars?: Record<string, string | number>) => translate(locale, ns, key, vars);
-    t.raw = <T,>(key: string) => translateRaw<T>(locale, ns, key);
-    t.locale = locale;
-    return t;
+    return Object.assign((key: string, vars?: Record<string, string | number>) => translate(locale, ns, key, vars), {
+      raw: <T,>(key: string) => translateRaw<T>(locale, ns, key),
+      locale,
+    });
   }, [locale, ns]);
 }
