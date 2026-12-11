@@ -102,3 +102,58 @@ html[lang="ar"] body { font-family: var(--font-plex-ar), var(--font-plex), syste
   .no-print { display: none !important; }
   body { background: white; }
 }
+
+.idrak-md > * + * { margin-top: .7em; }
+.idrak-md strong { font-weight: 600; color: var(--color-ink); }
+.idrak-md em { font-style: normal; color: var(--color-terra-2); }
+.idrak-md h1, .idrak-md h2, .idrak-md h3, .idrak-md h4 { font-family: inherit !important; font-size: 15.5px; font-weight: 650; margin-top: 1.1em; color: var(--color-ink); }
+.idrak-md ul, .idrak-md ol { padding-inline-start: 1.25em; }
+.idrak-md ul { list-style: disc; }
+.idrak-md ul li::marker { color: var(--color-terra); }
+.idrak-md ol { list-style: decimal; }
+.idrak-md ol li::marker { color: var(--color-ink-3); font-family: var(--font-mono); font-size: .85em; }
+.idrak-md li + li { margin-top: .3em; }
+.idrak-md code { background: var(--color-sand); border-radius: 5px; padding: .05em .35em; font-size: .88em; font-family: var(--font-mono); direction: ltr; unicode-bidi: isolate; display: inline-block; }
+.idrak-md hr { border: 0; border-top: 1px dashed var(--color-line); }
+.idrak-md a { color: var(--color-terra); text-decoration: underline; text-underline-offset: 3px; }
+.idrak-md .idrak-table { overflow-x: auto; border: 1px solid var(--color-line); border-radius: 12px; background: #FFFCF7; }
+.idrak-md table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13.5px; }
+.idrak-md th, .idrak-md td { padding: 8px 12px; text-align: start; white-space: nowrap; border-bottom: 1px solid var(--color-line); }
+.idrak-md tr:last-child td { border-bottom: 0; }
+.idrak-md th { background: var(--color-paper-2); color: var(--color-ink-2); font-weight: 600; font-size: 12.5px; }
+.idrak-md td { font-variant-numeric: tabular-nums; }
+
+@keyframes idrak-rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+.idrak-rise { animation: idrak-rise .5s cubic-bezier(.2, .7, .2, 1) both; }
+
+@keyframes idrak-slide { from { transform: translateX(-100%); } to { transform: none; } }
+[dir="rtl"] .idrak-slide { animation-name: idrak-slide-rtl; }
+@keyframes idrak-slide-rtl { from { transform: translateX(100%); } to { transform: none; } }
+.idrak-slide { animation: idrak-slide .28s cubic-bezier(.2, .7, .2, 1) both; }
+
+@keyframes idrak-turn { to { transform: rotate(360deg); } }
+.idrak-spin { animation: idrak-turn .8s linear infinite; }
+
+@keyframes idrak-breathe { 0%, 100% { transform: scale(1); opacity: .55; } 50% { transform: scale(1.18); opacity: .9; } }
+.idrak-orb-halo { background: radial-gradient(circle, rgba(217, 154, 43, .55), rgba(194, 89, 58, 0) 70%); filter: blur(6px); animation: idrak-breathe 4s ease-in-out infinite; }
+.idrak-orb-ring { background: conic-gradient(from 0deg, #C2593A, #D99A2B, #F6E6C6, #C2593A); animation: idrak-turn 9s linear infinite; }
+.idrak-orb-core { background: radial-gradient(circle at 32% 28%, #E9A44A, #C2593A 58%, #8F3A22); box-shadow: inset 0 -3px 8px rgba(43, 33, 27, .25); }
+.idrak-orb.is-live .idrak-orb-ring { animation-duration: 1.4s; }
+.idrak-orb.is-live .idrak-orb-halo { animation-duration: 1.4s; }
+
+@keyframes idrak-shine { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+.idrak-shimmer {
+  background: linear-gradient(90deg, var(--color-ink-3) 0%, var(--color-ink-3) 35%, var(--color-terra) 50%, var(--color-ink-3) 65%, var(--color-ink-3) 100%);
+  background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: idrak-shine 2s linear infinite;
+}
+
+@keyframes idrak-dot { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
+.idrak-dots { display: inline-flex; gap: 3px; }
+.idrak-dots i { width: 5px; height: 5px; border-radius: 99px; background: var(--color-terra); animation: idrak-dot 1.2s ease-in-out infinite; }
+.idrak-dots i:nth-child(2) { animation-delay: .15s; }
+.idrak-dots i:nth-child(3) { animation-delay: .3s; }
+
+@media (prefers-reduced-motion: reduce) {
+  .idrak-rise, .idrak-slide, .idrak-orb-halo, .idrak-orb-ring, .idrak-shimmer, .idrak-dots i { animation: none !important; }
+  .idrak-shimmer { color: var(--color-ink-3); }
+}

@@ -18,9 +18,9 @@ class Settings:
     supabase_service_key = _env("SUPABASE_SERVICE_ROLE_KEY")
     supabase_jwt_secret = _env("SUPABASE_JWT_SECRET")
     supabase_ref = _env("SUPABASE_PROJECT_REF")
-    gemini_api_key = _env("GEMINI_API_KEY")
-    gemini_model = _env("GEMINI_MODEL", "gemini-3.5-flash")
-    gemini_fallback_model = _env("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite")
+    anthropic_api_key = _env("ANTHROPIC_API_KEY")
+    ai_model = _env("AI_MODEL", "claude-opus-5-5")
+    ai_fast_model = _env("AI_FAST_MODEL", "claude-haiku-5-5")
     resend_api_key = _env("RESEND_API_KEY")
     resend_from = _env("RESEND_FROM_EMAIL", "onboarding@resend.dev")
     # عنوان مستلم نموذج "اتصل بنا". الافتراضي example.com نطاق محجوز للتوثيق
