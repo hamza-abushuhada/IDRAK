@@ -668,7 +668,7 @@ async def main():
             day = now - dt.timedelta(days=i)
             for _ in range(RNG.randint(8, 30)):
                 it, ot = RNG.randint(1800, 9000), RNG.randint(150, 900)
-                ai.append((RNG.choice([org1, org1, org2]), owner1, settings.gemini_model, RNG.choice(["chat", "chat", "mapping", "insight"]), it, ot,
+                ai.append((RNG.choice([org1, org1, org2]), owner1, settings.ai_model, RNG.choice(["chat", "chat", "mapping", "insight"]), it, ot,
                            round(it * 0.30 / 1e6 + ot * 2.5 / 1e6, 5), day - dt.timedelta(minutes=RNG.randint(0, 900))))
         await conn.executemany("insert into ai_usage(org_id,user_id,model,kind,input_tokens,output_tokens,cost_usd,created_at) values($1,$2,$3,$4,$5,$6,$7,$8)", ai)
         print("Analyzing tables …")

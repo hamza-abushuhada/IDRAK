@@ -2,20 +2,25 @@ import json
 import logging
 import os
 
-from google import genai
-from google.genai import types
+import anthropic
 
 from .. import db
 from ..cleaning.fields import FIELDS
 from ..config import settings
 
 log = logging.getLogger("idrak.ai")
-_client: genai.Client | None = None
+_client: anthropic.AsyncAnthropic | None = None
 
-PRICE_IN, PRICE_OUT = 0.30, 2.50
+PRICES = {
+    "claude-opus-5-5": (4.00, 20.00),
+    "claude-sonnet-5-5": (2.00, 10.00),
+    "claude-haiku-5-5": (0.10, 0.50),
+    "claude-opus-4-8": (5.00, 25.00),
+}
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 # سقف تكلفة الذكاء الاصطناعي لكل مؤسسة في اليوم (توقيت عمّان، بالدولار). يمنع
-# عضواً واحداً من تضخيم فاتورة Gemini. مطبَّق عبر عدّاد ذرّي في جدول
+# عضواً واحداً من تضخيم فاتورة الذكاء الاصطناعي. مطبَّق عبر عدّاد ذرّي في جدول
 # ai_budget_day (migration 006): الحجز والفحص بجملة واحدة ذرّية فلا تتجاوز
 # الدفعات المتزامنة السقف. يصمد عبر نسخ Serverless. 0 = تعطيل الحدّ.
 try:
@@ -110,48 +115,63 @@ async def over_daily_budget(org_id) -> bool:
         return await _over_budget_legacy(org_id)
 
 
-def client() -> genai.Client:
+def client() -> anthropic.AsyncAnthropic:
     global _client
     if _client is None:
-        _client = genai.Client(api_key=settings.gemini_api_key)
+        _client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key, max_retries=3, timeout=120)
     return _client
+
+
+def cost_usd(model: str, usage) -> tuple[int, int, float]:
+    if not usage:
+        return 0, 0, 0.0
+    pin, pout = PRICES.get(model, PRICES["claude-opus-5-5"])
+    fresh = getattr(usage, "input_tokens", 0) or 0
+    written = getattr(usage, "cache_creation_input_tokens", 0) or 0
+    read = getattr(usage, "cache_read_input_tokens", 0) or 0
+    out = getattr(usage, "output_tokens", 0) or 0
+    cost = (fresh * pin + written * pin * 1.25 + read * pin * 0.05 + out * pout) / 1e6
+    return fresh + written + read, out, round(cost, 6)
 
 
 async def track(org_id, user_id, model, kind, usage) -> None:
     try:
-        it = (usage.prompt_token_count or 0) if usage else 0
-        ot = ((usage.candidates_token_count or 0) + (getattr(usage, "thoughts_token_count", 0) or 0)) if usage else 0
-        cost = round(it * PRICE_IN / 1e6 + ot * PRICE_OUT / 1e6, 6)
+        it, ot, cost = cost_usd(model, usage)
         await db.execute("insert into ai_usage(org_id,user_id,model,kind,input_tokens,output_tokens,cost_usd) values($1,$2,$3,$4,$5,$6,$7)",
                          org_id, user_id, model, kind, it, ot, cost)
         if cost and org_id:
-            # نُسجّل التكلفة الفعلية على العدّاد اليومي ذرّياً ليعكس الإنفاق الملتزم.
             await db.execute(
                 f"""insert into ai_budget_day(org_id, day, spent_usd) values($1, {_AMMAN_DAY}, $2)
                     on conflict (org_id, day) do update
                       set spent_usd = ai_budget_day.spent_usd + $2, updated_at = now()""",
                 org_id, cost)
     except Exception:
-        pass
+        log.warning("ai usage tracking failed", exc_info=True)
 
 
-async def generate_json(prompt: str, system: str, org_id=None, user_id=None, kind="json") -> dict | list | None:
-    if not settings.gemini_api_key:
+async def generate_json(prompt: str, system: str, schema: dict, org_id=None, user_id=None, kind="json",
+                        model: str | None = None, effort: str = "low", max_tokens: int = 8000) -> dict | list | None:
+    if not available():
         return None
-    for model in (settings.gemini_model, settings.gemini_fallback_model):
-        try:
-            r = await client().aio.models.generate_content(
-                model=model, contents=prompt,
-                config=types.GenerateContentConfig(system_instruction=system, response_mime_type="application/json", temperature=0.1))
-            await track(org_id, user_id, model, kind, r.usage_metadata)
-            return json.loads(r.text)
-        except Exception as e:
-            log.warning("gemini %s failed: %s", model, e)
-    return None
+    model = model or settings.ai_model
+    try:
+        r = await client().messages.create(
+            model=model, max_tokens=max_tokens, system=system,
+            messages=[{"role": "user", "content": prompt}],
+            output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}})
+        await track(org_id, user_id, model, kind, r.usage)
+        if r.stop_reason != "end_turn":
+            log.warning("claude %s json stopped: %s", model, r.stop_reason)
+            return None
+        text = next((b.text for b in r.content if b.type == "text"), None)
+        return json.loads(text) if text else None
+    except Exception as e:
+        log.warning("claude %s failed: %s", model, str(e)[:300])
+        return None
 
 
 def available() -> bool:
-    return bool(settings.gemini_api_key)
+    return bool(settings.anthropic_api_key)
 
 
 MAPPING_SYSTEM = f"""You are the referee for spreadsheet column mapping at Idrak, for Jordanian small businesses
@@ -161,7 +181,17 @@ Allowed fields: {", ".join(FIELDS)}. Use null when no field fits.
 "current_guess" is the rules' guess (null = none) and "value_check" says what the values look like. If the current guess is right, return it.
 Fields used in "already_mapped" are taken: never return them. Use each field at most once.
 confidence: 0.9 or more only when header and values clearly agree; 0.5 or less when unsure.
-Return JSON only: {{"columns": {{"<header>": {{"field": "<field or null>", "confidence": 0..1, "reason": "<at most 12 words, English>"}}}}}}"""
+Return "columns": one entry per judged header with "header", "field" (a field name, or null), "confidence" (0..1) and "reason" (at most 12 words, English)."""
+
+MAPPING_SCHEMA = {
+    "type": "object",
+    "properties": {"columns": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"header": {"type": "string"}, "field": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                       "confidence": {"type": "number"}, "reason": {"type": "string"}},
+        "required": ["header", "field", "confidence", "reason"], "additionalProperties": False}}},
+    "required": ["columns"], "additionalProperties": False,
+}
 
 
 async def map_columns(judge: dict[str, dict], decided: dict[str, str], org_id=None, user_id=None) -> dict | None:
@@ -172,7 +202,12 @@ async def map_columns(judge: dict[str, dict], decided: dict[str, str], org_id=No
     tracked like every other (track -> ai_usage + ai_budget_day).
     """
     prompt = json.dumps({"judge": judge, "already_mapped": decided}, ensure_ascii=False)
-    res = await generate_json(prompt, MAPPING_SYSTEM, org_id, user_id, "mapping")
-    if isinstance(res, dict) and isinstance(res.get("columns"), dict):
-        return res["columns"]
-    return None
+    res = await generate_json(prompt, MAPPING_SYSTEM, MAPPING_SCHEMA, org_id, user_id, "mapping")
+    if not isinstance(res, dict) or not isinstance(res.get("columns"), list):
+        return None
+    out = {}
+    for c in res["columns"]:
+        h = c.get("header")
+        if h in judge:
+            out[h] = {"field": c.get("field"), "confidence": c.get("confidence", 0), "reason": c.get("reason", "")}
+    return out

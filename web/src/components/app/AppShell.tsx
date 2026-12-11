@@ -11,17 +11,19 @@ import {
 } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { Logo } from "@/components/Logo";
-import { Kbd } from "@/components/ui";
 import { Loader2 } from "lucide-react";
 import { useSession } from "./session";
 import { useApiQuery, useApiMutation } from "@/lib/useApi";
 import { timeAgo } from "@/lib/format";
-import AssistantPanel from "@/components/assistant/AssistantPanel";
-import { useAssistant } from "@/components/assistant/store";
 
 type Item = { href: string; en: string; ar: string; icon: React.ComponentType<{ size?: number; className?: string }>; min?: "cashier" | "accountant" | "manager" | "owner" };
 const NAV: { en: string; ar: string; items: Item[] }[] = [
-  { en: "Overview", ar: "نظرة عامة", items: [{ href: "/app", en: "Dashboard", ar: "لوحة التحكم", icon: Gauge }] },
+  {
+    en: "Overview", ar: "نظرة عامة", items: [
+      { href: "/app", en: "Dashboard", ar: "لوحة التحكم", icon: Gauge },
+      { href: "/app/assistant", en: "Idrak AI", ar: "إدراك الذكي", icon: Sparkles },
+    ],
+  },
   {
     en: "Data", ar: "البيانات", items: [
       { href: "/app/data", en: "Data hub & cleaning", ar: "البيانات والتنظيف", icon: Database, min: "manager" },
@@ -69,17 +71,16 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const { me, org, role, switchOrg, signOut, loading } = useSession();
   const [mobileNav, setMobileNav] = useState(false);
-  const assistantOpen = useAssistant((s) => s.open);
-  const toggleAssistant = useAssistant((s) => s.toggle);
   const rel = pathname.replace(/^\/(ar|en)/, "") || "/";
+  const onAssistant = rel === "/app/assistant";
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); toggleAssistant(); }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); router.push(`/${locale}/app/assistant`); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [toggleAssistant]);
+  }, [router, locale]);
   const [pendingHref, setPendingHref] = useState<string | null>(null);
   useEffect(() => { setMobileNav(false); setPendingHref(null); }, [pathname]);
 
@@ -177,25 +178,26 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="no-print sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-line bg-paper/90 px-4 backdrop-blur sm:px-6">
           <button className="lg:hidden text-ink-2" onClick={() => setMobileNav(true)}><Menu size={20} /></button>
-          <button onClick={toggleAssistant} data-basira="ask-basira"
-            className="group flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-full border border-line bg-[#FFFCF7] px-4 text-start text-[13.5px] text-ink-3 hover:border-terra/40 sm:max-w-md">
-            <Sparkles size={15} className="text-terra" />
-            <span className="truncate">{tx("Ask Idrak about your business…", "اسأل إدراك عن شغلك…")}</span>
-            <span className="ms-auto hidden sm:block"><Kbd>Ctrl K</Kbd></span>
-          </button>
           <div className="ms-auto flex items-center gap-1.5">
+            {!onAssistant && (
+              <Link href={`/${locale}/app/assistant`} data-basira="ask-basira" title="Ctrl K"
+                className="group flex h-9 items-center gap-2 rounded-full bg-ink px-3.5 text-[13px] text-paper transition hover:bg-terra">
+                <Sparkles size={14} className="text-saffron transition group-hover:text-paper" />{tx("Idrak AI", "إدراك الذكي")}
+              </Link>
+            )}
             <button onClick={switchLang} className="flex h-9 items-center gap-1.5 rounded-full px-3 text-[13px] text-ink-2 hover:bg-sand" data-basira="language-switch">
               <Languages size={15} />{locale === "ar" ? "EN" : "عربي"}
             </button>
             <Notifications />
           </div>
         </header>
-        <div className="flex min-w-0 flex-1">
-          <main className={clsx("min-w-0 flex-1 px-4 py-6 sm:px-8 sm:py-8", assistantOpen && "xl:pe-6")}>
+        {onAssistant ? (
+          <main className="min-w-0 flex-1">{children}</main>
+        ) : (
+          <main className="min-w-0 flex-1 px-4 py-6 sm:px-8 sm:py-8">
             <div className="mx-auto max-w-[1280px]">{children}</div>
           </main>
-          <AssistantPanel />
-        </div>
+        )}
       </div>
     </div>
   );
