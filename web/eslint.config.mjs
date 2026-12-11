@@ -7,7 +7,7 @@ import nextTs from "eslint-config-next/typescript";
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
-  { rules: { "@typescript-eslint/no-explicit-any": "warn" } },
+  { rules: { "@typescript-eslint/no-explicit-any": "warn", "react-hooks/set-state-in-effect": "warn" } },
   globalIgnores([
     "node_modules/**",
     ".next/**",

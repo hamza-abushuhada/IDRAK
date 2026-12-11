@@ -1,6 +1,6 @@
 # IDRAK Connect: merchant-ready release (PR #43): production plan
 
-Status: **verified on Staging; NOT yet applied to production.**
+Status: **released to production.** Migration 014 was applied on 2026-11-27, and the Connect routes answer on api.idrak.online (checked 2026-12-12). Not confirmed yet: `CRON_SECRET` on the production API, and the Lab migration on the published Lab DB.
 
 ## What changes for users
 | Area | Production behavior after release | Gated? |
