@@ -1,21 +1,24 @@
 "use client";
-import { Suspense, useEffect, useMemo } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import { MapPin } from "lucide-react";
 import type { EChartsCoreOption } from "echarts/core";
 import { useLocale, useTx } from "@/i18n";
-import { useApiQuery } from "@/lib/useApi";
+import { useApiMutation, useApiQuery } from "@/lib/useApi";
 import { date } from "@/lib/format";
 import Chart, { axisStyle, PALETTE } from "@/components/app/Chart";
 import { AskIdrak, Delta, ErrorBox, Money, N, PageHeader, Section, useName } from "@/components/app/kit";
-import { Card, Empty, Skeleton } from "@/components/ui";
+import { useSession } from "@/components/app/session";
+import { Button, Card, Empty, Select, Skeleton } from "@/components/ui";
+import { toast } from "@/components/ui/toast";
 import { useQueryParams } from "@/components/workspace/common";
 
 type Branch = {
   id: string; name: string; name_ar: string | null; city: string | null; area: string | null; revenue30: number; tx30: number; prev30: number; disc30: number;
   staff: number; stock_value: number; basket: number; growth: number | null; margin: number | null;
 };
-type Resp = { items: Branch[]; trend: { name: string; w: string; rev: number }[] };
+type Unassigned = { id: string; stock_value: number; stock_items: number };
+type Resp = { items: Branch[]; trend: { name: string; w: string; rev: number }[]; unassigned?: Unassigned[] };
 
 export default function BranchesPage() {
   return <Suspense><Branches /></Suspense>;
@@ -72,6 +75,8 @@ function Branches() {
 
       {error ? <ErrorBox error={error} retry={refetch} /> : (
         <>
+          {data?.unassigned?.map((u) => <UnassignedStock key={u.id} stock={u} branches={data.items} />)}
+
           <div data-basira="branch-cards" className="mb-6 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {!data ? Array.from({ length: 3 }).map((_, i) => <Card key={i} className="p-5"><Skeleton className="h-5 w-32" /><Skeleton className="mt-4 h-8 w-40" /><Skeleton className="mt-5 h-16 w-full" /></Card>)
               : !data.items.length ? <Card className="md:col-span-2 xl:col-span-3"><Empty title={tx("No branches yet", "لسا ما في فروع")} body={tx("Add one from Settings.", "أضف فرع من الإعدادات.")} /></Card>
@@ -110,6 +115,40 @@ function Branches() {
         </>
       )}
     </div>
+  );
+}
+
+// Stock a product list brought in without saying which branch holds it: not a branch,
+// so no card. Only the owner knows where it really is.
+function UnassignedStock({ stock, branches }: { stock: Unassigned; branches: Branch[] }) {
+  const tx = useTx();
+  const name = useName();
+  const { can, refresh } = useSession();
+  const [into, setInto] = useState("");
+  const move = useApiMutation<{ into: string }>("POST", `/org/branches/${stock.id}/merge`, {
+    invalidate: ["/org", "/ws/branches", "/insights/dashboard"],
+    errorTitle: tx("Couldn't move the stock", "ما قدرنا ننقل المخزون"),
+    onSuccess: () => { toast(tx("Stock moved", "انتقل المخزون"), undefined, "ok"); refresh(); },
+  });
+  return (
+    <Card className="mb-4 p-5">
+      <h3 className="text-[15px] text-ink">{tx("Stock with no branch", "مخزون مش محدد لأي فرع")}</h3>
+      <p className="mt-1 text-[12.5px] text-ink-2">
+        <Money v={stock.stock_value} className="text-ink" /> · <N v={stock.stock_items} /> {tx("items. Your file didn't say which branch holds them.", "صنف. ملفك ما حدّد بأي فرع موجودين.")}
+      </p>
+      {can("owner") ? (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Select value={into} onChange={(e) => setInto(e.target.value)} className="h-9 min-w-[180px]">
+            <option value="">{tx("Choose the branch…", "اختار الفرع…")}</option>
+            {branches.map((b) => <option key={b.id} value={b.id}>{name(b.name, b.name_ar)}</option>)}
+          </Select>
+          <Button size="sm" disabled={!into} loading={move.isPending} onClick={() => move.mutate({ into })}>
+            {tx("Move all of it there", "انقله كله لهناك")}
+          </Button>
+          <span className="text-[12px] text-ink-3">{tx("This can't be undone.", "ما في تراجع بعدها.")}</span>
+        </div>
+      ) : <p className="mt-2 text-[12px] text-ink-3">{tx("The owner can assign it to a branch.", "المالك بيقدر يحدد فرعه.")}</p>}
+    </Card>
   );
 }
 

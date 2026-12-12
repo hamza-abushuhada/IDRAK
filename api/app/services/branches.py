@@ -10,6 +10,33 @@ def is_real(branch) -> bool:
     return branch["name"] not in (PLACEHOLDER[0], UNASSIGNED[0])
 
 
+def split_unassigned(rows):
+    """Branch rows -> (ones to show as branches, made-up ones to leave out).
+
+    A made-up branch is only left out next to a real one, and only if it never sold or
+    employed anybody: the stock on it is then reported on its own, not as a branch.
+    """
+    if not any(is_real(b) for b in rows):
+        return list(rows), []
+    hidden = [b for b in rows if not is_real(b) and not b["used"]]
+    return [b for b in rows if b not in hidden], hidden
+
+
+async def stock_homes(c, org_id: str) -> dict:
+    """product_id -> the real branch holding it, for products stocked in exactly one.
+
+    A later product list with no branch column then updates that stock instead of
+    counting it a second time in the unassigned bucket.
+    """
+    rows = await c.fetch("""select il.product_id, il.branch_id, b.name from inventory_levels il
+                            join branches b on b.id=il.branch_id where il.org_id=$1""", org_id)
+    homes: dict = {}
+    for r in rows:
+        if is_real(r):
+            homes.setdefault(str(r["product_id"]), []).append(r["branch_id"])
+    return {pid: found[0] for pid, found in homes.items() if len(found) == 1}
+
+
 async def stock_branch(c, org_id: str):
     """Where stock goes when the file names no branch. Never a guess between real branches."""
     rows = await c.fetch("select id, name, name_ar from branches where org_id=$1 order by created_at", org_id)

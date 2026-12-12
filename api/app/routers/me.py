@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from .. import db
-from ..services.branches import move_stock
+from ..services.branches import is_real, move_stock
 from ..auth import Ctx, User, current_user, org_ctx, require
 from ..config import settings
 from ..services import email
@@ -159,7 +159,8 @@ async def merge_branch(branch_id: str, body: MergeBranchIn, ctx: Ctx = Depends(r
         await move_stock(c, ctx.org_id, branch_id, body.into)
         await c.execute("delete from branches where id=$1 and org_id=$2", branch_id, ctx.org_id)
         # قواعد التنظيف: كل شكل استُخدم للمصدر يتحوّل لاسم الهدف.
-        aliases = {src["name"], src["name_ar"] or ""} - {""}
+        # A made-up branch is not a spelling of anything, so it teaches no rule.
+        aliases = {src["name"], src["name_ar"] or ""} - {""} if is_real(src) else set()
         for alias in aliases:
             await c.execute("""insert into cleaning_rules(org_id,column_kind,match_value,replace_value,created_by)
                                values($1,'branch',$2,$3,$4)

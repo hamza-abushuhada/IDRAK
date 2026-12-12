@@ -61,6 +61,30 @@ class StockWithoutABranch(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await B.stock_branch(Conn([KHALDA, ABDOUN]), "o"), "new")
 
 
+def card(branch, used=False, stock=0):
+    return {**branch, "used": used, "stock_items": stock}
+
+
+class Cards(unittest.TestCase):
+    def test_the_made_up_branch_is_not_a_card_next_to_real_ones(self):
+        for made_up in (MAIN, {"id": "u", "name": "Unassigned stock", "name_ar": "مخزون بدون فرع"}):
+            shown, hidden = B.split_unassigned([card(made_up, stock=3), card(KHALDA)])
+            self.assertEqual([b["id"] for b in shown], ["k"])
+            self.assertEqual(hidden[0]["stock_items"], 3)
+
+    def test_it_stays_when_alone_or_when_it_has_history(self):
+        for rows in ([card(MAIN, stock=3)], [card(MAIN, used=True), card(KHALDA)]):
+            self.assertEqual(B.split_unassigned(rows), (rows, []))
+
+
+class Homes(unittest.IsolatedAsyncioTestCase):
+    async def test_only_a_product_in_exactly_one_real_branch_has_a_home(self):
+        def level(product, branch, name="خلدا"):
+            return {"product_id": product, "branch_id": branch, "name": name}
+        c = Conn([level("p1", "k"), level("p2", "k"), level("p2", "a"), level("p3", "main", "Main branch")])
+        self.assertEqual(await B.stock_homes(c, "o"), {"p1": "k"})
+
+
 class Weibdeh(unittest.TestCase):
     def test_both_languages_are_one_branch(self):
         self.assertEqual(place_key("Al-Weibdeh"), place_key("اللويبدة"))
