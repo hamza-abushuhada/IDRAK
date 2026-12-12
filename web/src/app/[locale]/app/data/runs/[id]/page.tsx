@@ -12,6 +12,7 @@ import { AskIdrak, ErrorBox, PageHeader, Section } from "@/components/app/kit";
 import { Badge, Button, Card, Input, Skeleton, Tabs } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import HealthGauge from "@/components/data/HealthGauge";
+import BatchNav from "@/components/data/BatchNav";
 import { useSession } from "@/components/app/session";
 
 type Score = { score: number; dimensions: Record<string, number> };
@@ -24,7 +25,7 @@ type Run = {
     branches_created?: string[];
     returns?: { lines: number; invoices: number; value: number; imported?: boolean } };
   rule_status: Record<string, { proposed: number; approved: number; rejected: number }>; totals: { proposed: number; approved: number; rejected: number };
-  imported_at: string | null; reverted_at: string | null;
+  imported_at: string | null; reverted_at: string | null; batch_id: string | null;
 };
 type Cell = { v: string; change: { id: string; new_value: string; rule: string; status: string; confidence: number } | null; flag: string | null };
 type Grid = { columns: string[]; total: number; rows: { i: number; cells: Cell[]; row_change: { rule: string; new_value: string; status: string } | null }[] };
@@ -116,6 +117,8 @@ export default function RunPage() {
               : <Button size="lg" onClick={apply} loading={busy === "apply"} data-basira="apply-button" disabled={!can("manager")}><CheckCheck size={16} />{tx("Apply & import", "طبّق واستورد")}</Button>}
           </>
         )} />
+
+      {r && <BatchNav batchId={r.batch_id} uploadId={r.upload_id} done={imported} />}
 
       <Card data-basira="health-score" className="grain overflow-hidden">
         <div className="grid gap-6 p-6 lg:grid-cols-[auto_1fr_auto] lg:items-center">

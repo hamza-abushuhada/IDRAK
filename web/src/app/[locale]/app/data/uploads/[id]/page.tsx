@@ -10,6 +10,7 @@ import { useApiQuery } from "@/lib/useApi";
 import { ErrorBox, PageHeader, Section } from "@/components/app/kit";
 import { Badge, Button, Select, Skeleton } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
+import BatchNav from "@/components/data/BatchNav";
 
 // ما يقوله شكل القيم عن العمود (api/app/cleaning/profile.py).
 type Evidence = { type: "mismatch" | "discovered" | "line_total"; kind: string; share: number };
@@ -46,6 +47,7 @@ type EntityCheck = {
   confirmed_via?: string | null;
 };
 type Upload = {
+  batch_id: string | null; status: string;
   id: string; file_name: string; entity: string; row_count: number; column_count: number; columns: string[];
   // source: rules | shared (اسم أكّدته ≥3 شركات) | values | ai | memory | user.
   // via "file": الربط رجع من آخر ملف للشركة بنفس الأعمدة (بصمة الملف).
@@ -254,6 +256,8 @@ export default function MappingPage() {
           title={entityPending ? tx("Confirm the file type first", "أكّد نوع الملف أولاً")
             : pending.length ? tx("Check the yellow columns first", "راجع الأعمدة الصفراء أولاً") : undefined}>
           <Wand2 size={16} />{tx("Clean with Idrak", "نظّف بإدراك")}</Button>} />
+
+      {u?.batch_id && <BatchNav batchId={u.batch_id} uploadId={id} done={u.status === "imported"} />}
 
       {u && sc && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border border-line bg-paper px-5 py-3.5"

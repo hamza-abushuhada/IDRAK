@@ -5,15 +5,15 @@ import { useLocale, useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
 import { PageHeader, Section } from "@/components/app/kit";
 import { Badge, Button, Skeleton } from "@/components/ui";
+import { batchFileHref, inImportOrder, type BatchFile } from "@/components/data/BatchNav";
 
 type Contract = { currency: string };
-type Upload = { id: string; file_name: string; entity: string; row_count: number; status: string };
 type Report = {
   rows: number; relationships: { sales_products: number; catalog_products: number; exact_product_matches: number; unmatched_products: number; sales_customer_phones: number; customer_phone_matches: number };
   recommended_order: string[];
   warnings: { code: string; count: number }[];
 };
-type Batch = { id: string; status: string; contract: Contract; link_report: Report; uploads: Upload[]; created_at: string };
+type Batch = { id: string; status: string; contract: Contract; link_report: Report; uploads: BatchFile[]; created_at: string };
 
 const ENTITY: Record<string, [string, string]> = {
   sales: ["Sales", "مبيعات"], products: ["Products & inventory", "أصناف ومخزون"], customers: ["Customers", "زبائن"],
@@ -37,7 +37,7 @@ export default function BatchPage() {
       <Section title={tx("Files", "الملفات")} bodyClass="p-0">
         {!b ? <div className="p-5"><Skeleton className="h-48" /></div> : (
           <div className="divide-y divide-line">
-            {[...b.uploads].sort((a, z) => b.link_report.recommended_order.indexOf(a.id) - b.link_report.recommended_order.indexOf(z.id)).map((upload, index) => {
+            {inImportOrder(b.uploads, b.link_report.recommended_order).map((upload, index) => {
               const label = ENTITY[upload.entity] || ENTITY.unknown;
               return (
                 <div key={upload.id} className="flex items-center gap-3 px-5 py-4">
@@ -47,7 +47,11 @@ export default function BatchPage() {
                     <p className="mt-0.5 text-[12.5px] text-ink-3"><span className="num">{upload.row_count.toLocaleString()}</span> {tx("rows", "صف")}</p>
                   </div>
                   <Badge tone={upload.entity === "unknown" ? "saffron" : "sky"}>{tx(label[0], label[1])}</Badge>
-                  <Button size="sm" variant="secondary" href={`/${locale}/app/data/uploads/${upload.id}`}>{tx("Review", "راجع")}{arrow}</Button>
+                  {upload.status === "imported" && <Badge tone="olive">{tx("Imported", "انستورد")}</Badge>}
+                  {upload.status === "cleaned" && <Badge tone="saffron">{tx("Waiting to apply", "بانتظار التطبيق")}</Badge>}
+                  <Button size="sm" variant={upload.status === "imported" ? "ghost" : "secondary"} href={batchFileHref(locale, upload)}>
+                    {upload.status === "imported" ? tx("View", "اعرض") : upload.status === "cleaned" ? tx("Continue", "كمّل") : tx("Review", "راجع")}{arrow}
+                  </Button>
                 </div>
               );
             })}
