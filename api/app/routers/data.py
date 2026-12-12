@@ -24,6 +24,7 @@ from ..cleaning.fields import (ENTITIES, ENTITY_KEY, ENTITY_LABELS, FIELDS, LABE
                                entity_state, field_signature, kind_of, remembered_entity)
 from ..cleaning.io import MAX_BYTES, MAX_ROWS, TooLarge, TooManyRows, gunzip, read_table
 from ..services import ai
+from ..services import branches as branch_upkeep
 
 router = APIRouter(prefix="/data", tags=["data"])
 log = logging.getLogger(__name__)
@@ -1525,8 +1526,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                     bid = await branch_id(bname)
                 else:
                     if not main_branch:
-                        main_branch.append(await c.fetchval(
-                            "select id from branches where org_id=$1 order by created_at limit 1", ctx.org_id))
+                        main_branch.append(await branch_upkeep.stock_branch(c, ctx.org_id))
                     bid = main_branch[0]
                 if not bid:
                     return
@@ -1614,6 +1614,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
         # نُخزّن الصفوف المتخطّاة في stats حتى يقدر المستخدم ينزّلها كـ CSV.
         # قد تكون كبيرة، فنقصّها على 500 سبب مع عدّاد كلّي.
         skipped_blob = {"count": len(skipped), "items": skipped[:500]}
+        await branch_upkeep.retire_placeholder(c, ctx.org_id)
         await c.execute("update cleaning_runs set status='imported', imported_at=now(), reverted_at=null, stats = stats || $2 where id=$1",
                         run_id, {"import": {k: v for k, v in stats.items() if k not in _PRIVATE_STATS}, "learned_rules": learned, "old_costs": stats.get("old_costs", []), "old_prices": stats.get("old_prices", []), "purchase_ids": stats.get("purchase_ids", []),
                                  "suppliers_created": stats.get("suppliers_created", []),

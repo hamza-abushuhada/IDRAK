@@ -165,6 +165,7 @@ JORDAN_AREAS = {
     "University Street": ["university street", "university st", "uni street", "شارع الجامعة", "الجامعة"],
     "Mahatta": ["mahatta", "al mahatta", "المحطة"],
     "Tabarbour": ["tabarbour", "tabarbor", "طبربور"],
+    "Weibdeh": ["weibdeh", "al weibdeh", "luweibdeh", "al luweibdeh", "اللويبدة", "اللويبده", "لويبدة"],
 }
 # Words that say "this is a branch", not which one.
 _BRANCH_WORDS = {"فرع", "branch", "br", "شارع", "street", "st", "str"}

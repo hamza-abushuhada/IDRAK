@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from .. import db
+from ..services.branches import move_stock
 from ..auth import Ctx, User, current_user, org_ctx, require
 from ..config import settings
 from ..services import email
@@ -154,6 +155,8 @@ async def merge_branch(branch_id: str, body: MergeBranchIn, ctx: Ctx = Depends(r
                                            and t.metric=g.metric and t.period_month=g.period_month)""",
                         branch_id, body.into, ctx.org_id)
         moved_goals = await c.execute("update goals set branch_id=$2 where branch_id=$1 and org_id=$3", branch_id, body.into, ctx.org_id)
+        await c.execute("update purchases set branch_id=$2 where branch_id=$1 and org_id=$3", branch_id, body.into, ctx.org_id)
+        await move_stock(c, ctx.org_id, branch_id, body.into)
         await c.execute("delete from branches where id=$1 and org_id=$2", branch_id, ctx.org_id)
         # قواعد التنظيف: كل شكل استُخدم للمصدر يتحوّل لاسم الهدف.
         aliases = {src["name"], src["name_ar"] or ""} - {""}
@@ -187,7 +190,10 @@ async def delete_branch(branch_id: str, ctx: Ctx = Depends(require("manage_org")
         raise HTTPException(404, "Branch not found")
     used = await db.fetchrow("""select (select count(*) from sales where branch_id=$1) sales,
                                        (select count(*) from employees where branch_id=$1) employees,
-                                       (select count(*) from goals where branch_id=$1) goals""", branch_id)
+                                       (select count(*) from goals where branch_id=$1) goals,
+                                       (select count(*) from inventory_levels where branch_id=$1 and quantity<>0) stock""", branch_id)
+    if used["stock"]:
+        raise HTTPException(409, f"This branch still holds stock for {used['stock']} items. Merge it into another branch instead.")
     if used["sales"] or used["employees"] or used["goals"]:
         raise HTTPException(409, f"This branch still has {used['sales']} sales, {used['employees']} employees "
                                  f"and {used['goals']} goals. Merge it into another branch instead.")
