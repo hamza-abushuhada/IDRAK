@@ -452,7 +452,8 @@ async def get_batch(batch_id: str, ctx: Ctx = Depends(require("view_dashboard"))
     batch = await db.fetchrow("select * from import_batches where id=$1 and org_id=$2", batch_id, ctx.org_id)
     if not batch:
         raise HTTPException(404, "Import batch not found")
-    batch["uploads"] = await db.fetch("""select id,file_name,entity,row_count,status,health_before,health_after
+    batch["uploads"] = await db.fetch("""select id,file_name,entity,row_count,status,health_before,health_after,
+                                           (select id from cleaning_runs r where r.upload_id=uploads.id order by started_at desc limit 1) last_run_id
                                          from uploads where batch_id=$1 and org_id=$2 order by created_at""", batch_id, ctx.org_id)
     return batch
 
@@ -637,7 +638,7 @@ _HIDDEN_STATS = ("blocking_all",)
 
 @router.get("/runs/{run_id}")
 async def get_run(run_id: str, ctx: Ctx = Depends(require("view_dashboard"))):
-    r = await db.fetchrow("""select r.*, u.file_name, u.columns, u.mapping, u.row_count, u.entity from cleaning_runs r join uploads u on u.id=r.upload_id
+    r = await db.fetchrow("""select r.*, u.file_name, u.columns, u.mapping, u.row_count, u.entity, u.batch_id from cleaning_runs r join uploads u on u.id=r.upload_id
                              where r.id=$1 and r.org_id=$2""", run_id, ctx.org_id)
     if not r:
         raise HTTPException(404, "Run not found")
