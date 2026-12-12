@@ -1508,6 +1508,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
             old_costs, old_prices = [], []
             supplier_links: list[tuple] = []
             main_branch: list = []  # cached on first use
+            homes: list = []  # same
 
             async def save_stock(r, pid):
                 """A product list's stock, reorder level and expiry (menu / inventory exports).
@@ -1525,9 +1526,13 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 if bname:
                     bid = await branch_id(bname)
                 else:
-                    if not main_branch:
-                        main_branch.append(await branch_upkeep.stock_branch(c, ctx.org_id))
-                    bid = main_branch[0]
+                    if not homes:
+                        homes.append(await branch_upkeep.stock_homes(c, ctx.org_id))
+                    bid = homes[0].get(str(pid))
+                    if not bid:
+                        if not main_branch:
+                            main_branch.append(await branch_upkeep.stock_branch(c, ctx.org_id))
+                        bid = main_branch[0]
                 if not bid:
                     return
                 await c.execute("""insert into inventory_levels(org_id,branch_id,product_id,quantity) values($1,$2,$3,$4)

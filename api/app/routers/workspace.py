@@ -7,6 +7,7 @@ from .. import db
 from ..auth import Ctx, require
 from ..services import insights as I
 from ..services import salesnet as N
+from ..services.branches import split_unassigned
 
 router = APIRouter(prefix="/ws", tags=["workspace"])
 
@@ -190,9 +191,12 @@ async def branches(ctx: Ctx = Depends(require("view_sales"))):
           coalesce(sum(s.total*{N.SIGN}) filter (where amman_date(s.sold_at) between $2::date - 60 and $2::date - 31),0) prev30,
           coalesce(sum(s.discount) filter (where s.status='completed' and amman_date(s.sold_at) > $2::date - 30),0) disc30,
           (select count(*) from employees e where e.branch_id=b.id) staff,
-          (select coalesce(sum(il.quantity*p.cost),0) from inventory_levels il join products p on p.id=il.product_id where il.branch_id=b.id) stock_value
+          (select coalesce(sum(il.quantity*p.cost),0) from inventory_levels il join products p on p.id=il.product_id where il.branch_id=b.id) stock_value,
+          (select count(*) from inventory_levels il where il.branch_id=b.id and il.quantity<>0) stock_items,
+          (exists(select 1 from sales x where x.branch_id=b.id) or exists(select 1 from employees e where e.branch_id=b.id)) used
         from branches b left join sales s on s.branch_id=b.id and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 60
         where b.org_id=$1 group by b.id order by revenue30 desc""", ctx.org_id, end)
+    rows, hidden = split_unassigned(rows)
     for r in rows:
         r["basket"] = round(r["revenue30"] / r["tx30"], 3) if r["tx30"] else 0
         r["growth"] = round(100 * (r["revenue30"] - r["prev30"]) / r["prev30"], 1) if r["prev30"] else None
@@ -200,7 +204,9 @@ async def branches(ctx: Ctx = Depends(require("view_sales"))):
             join sales s on s.id=si.sale_id where s.branch_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 30""", r["id"], end)
     trend = await db.fetch(f"""select b.name, date_trunc('week', amman_date(s.sold_at))::date w, sum(s.total*{N.SIGN}) rev from sales s join branches b on b.id=s.branch_id
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 120 group by 1,2 order by 2""", ctx.org_id, end)
-    return {"items": rows, "trend": trend}
+    unassigned = [{"id": b["id"], "stock_value": b["stock_value"], "stock_items": b["stock_items"]}
+                  for b in hidden if b["stock_items"]]
+    return {"items": rows, "trend": trend, "unassigned": unassigned}
 
 
 @router.get("/purchases")
