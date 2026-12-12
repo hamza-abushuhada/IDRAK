@@ -1,0 +1,43 @@
+"""Every "in N days" and "next 30 days" is counted from today, not from the last uploaded sale."""
+import datetime as dt
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from app import db
+from app.services import insights as I
+
+TODAY = dt.date(2026, 12, 12)
+LAST_SALE = dt.date(2026, 11, 30)
+
+
+async def forecast(today=TODAY, horizon=90):
+    db.cache_clear()
+    rows = [{"d": (LAST_SALE - dt.timedelta(days=i)).isoformat(), "q": 10, "rev": 50} for i in range(60)]
+    with patch.object(I, "today", return_value=today), patch.object(I, "data_end", new=AsyncMock(return_value=LAST_SALE)), \
+            patch.object(db, "fetch", new=AsyncMock(return_value=rows)):
+        return await I.forecast("org-dates", horizon=horizon)
+
+
+class ForecastDates(unittest.IsolatedAsyncioTestCase):
+    async def test_countdowns_start_today(self):
+        r = await forecast()
+        days = {e["d"]: e["in_days"] for e in r["events"]}
+        self.assertEqual(days["2026-12-25"], 13)
+        self.assertEqual(days["2027-02-08"], 58)
+        self.assertEqual(r["ramadan_in_days"], 58)
+
+    async def test_next_30_days_are_in_the_future_and_the_gap_is_not_skipped(self):
+        r = await forecast()
+        self.assertEqual(r["forecast"][0]["d"], "2026-12-01")
+        self.assertEqual(r["forecast"][-1]["d"], (TODAY + dt.timedelta(days=90)).isoformat())
+        ahead = [x["q"] for x in r["forecast"] if x["d"] > "2026-12-12"][:30]
+        self.assertAlmostEqual(r["next30_qty"], sum(ahead), 0)
+        self.assertEqual((r["today"], r["data_end"]), ("2026-12-12", "2026-11-30"))
+
+    async def test_ramadan_is_now_while_it_lasts(self):
+        self.assertEqual(I.ramadan_in_days(dt.date(2027, 2, 20)), 0)
+        self.assertEqual(I.ramadan_in_days(dt.date(2027, 3, 10)), 324)
+
+
+if __name__ == "__main__":
+    unittest.main()

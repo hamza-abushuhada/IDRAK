@@ -54,7 +54,7 @@ function ReorderScreen() {
               <Card className="relative overflow-hidden px-5 py-4">
                 <span className="absolute inset-y-0 start-0 w-1 bg-saffron" />
                 <p className="flex items-center gap-1.5 text-[12.5px] text-ink-3"><Moon size={13} className="text-saffron" />{tx("Ramadan", "رمضان")}</p>
-                <p className="mt-1.5 font-serif text-[26px] leading-none text-ink">{d.ramadan_in_days < 999 ? <>{tx("in ", "بعد ")}<span className="num">{d.ramadan_in_days}</span>{tx(" days", " يوم")}</> : "—"}</p>
+                <p className="mt-1.5 font-serif text-[26px] leading-none text-ink">{d.ramadan_in_days === 0 ? tx("Now", "هلأ") : d.ramadan_in_days < 999 ? <>{tx("in ", "بعد ")}<span className="num">{d.ramadan_in_days}</span>{tx(" days", " يوم")}</> : "—"}</p>
                 <p className="mt-1.5 text-[12px] text-ink-3">{d.ramadan_in_days <= 45 ? tx("Order Ramadan items early this round", "اطلب أصناف رمضان بكير هالمرة") : tx("Normal ordering for now", "طلب عادي هلأ")}</p>
               </Card>
             </>)}

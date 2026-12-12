@@ -206,7 +206,7 @@ export default function ProductDetail() {
 
         <Section id="product-forecast" className="lg:col-span-2" title={tx("Demand forecast — next 60 days", "توقّع الطلب — 60 يوم الجاية")}
           subtitle={p.forecast?.ramadan_in_days !== null && p.forecast?.ramadan_in_days !== undefined && p.forecast.ramadan_in_days <= 120
-            ? tx(`Ramadan starts in ${p.forecast.ramadan_in_days} days${p.forecast.uplift_ramadan ? ` · usually ×${p.forecast.uplift_ramadan.toFixed(2)} demand` : ""}`,
+            ? p.forecast.ramadan_in_days === 0 ? tx("Ramadan is on now", "إحنا برمضان هلأ") : tx(`Ramadan starts in ${p.forecast.ramadan_in_days} days${p.forecast.uplift_ramadan ? ` · usually ×${p.forecast.uplift_ramadan.toFixed(2)} demand` : ""}`,
               `رمضان بعد ${p.forecast.ramadan_in_days} يوم${p.forecast.uplift_ramadan ? ` · الطلب عادة ×${p.forecast.uplift_ramadan.toFixed(2)}` : ""}`)
             : tx("Shaded band = likely range.", "المنطقة المظلّلة = المدى المتوقّع.")}>
           {forecastOpt ? <Chart option={forecastOpt} height={270} /> : <Empty title={tx("Not enough history to forecast", "التاريخ مش كافي للتوقّع")} body={tx("We need a few weeks of sales for this product.", "بدنا كم أسبوع مبيعات لهالصنف.")} />}

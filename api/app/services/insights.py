@@ -25,6 +25,11 @@ def in_ramadan(d: dt.date) -> bool:
     return any(a <= d <= b for a, b in RAMADAN)
 
 
+def ramadan_in_days(t: dt.date) -> int | None:
+    """Days until Ramadan starts, 0 while it lasts."""
+    return next((max(0, (a - t).days) for a, b in RAMADAN if b >= t), None)
+
+
 def today() -> dt.date:
     return (dt.datetime.now(dt.timezone(dt.timedelta(hours=3)))).date()
 
@@ -376,8 +381,11 @@ async def forecast(org_id: str, product_id: str | None = None, category_id: str 
     uplift = (statistics.mean(ram) / statistics.mean(pre)) if ram and pre and statistics.mean(pre) > 0 else 1.0
     resid = [v - base * wf.get(d.weekday(), 1) for d, v in normal[-56:]]
     sd = statistics.pstdev(resid) if len(resid) > 2 else base * 0.3
+    # The model learns up to the last day with sales; the calendar runs from today, so an
+    # old import doesn't shift "in N days" or count past days as "the next 30".
+    now = max(today(), end)
     fc = []
-    for i in range(1, horizon + 1):
+    for i in range(1, (now - end).days + horizon + 1):
         d = end + dt.timedelta(days=i)
         f = base * wf.get(d.weekday(), 1) * ((mf.get(d.month, cur_mf) / cur_mf) if len(mo) >= 10 else 1)
         if in_ramadan(d):
@@ -386,11 +394,11 @@ async def forecast(org_id: str, product_id: str | None = None, category_id: str 
         band = 1.28 * sd * math.sqrt(1 + i / 30)
         fc.append({"d": d.isoformat(), "q": round(f, 2), "low": round(max(0, f - band), 2), "high": round(f + band, 2), "ramadan": in_ramadan(d)})
     actual = [{"d": d.isoformat(), "q": v, "ramadan": in_ramadan(d)} for d, v in zip(days[-120:], q[-120:])]
-    next30 = sum(x["q"] for x in fc[:30])
-    events = [{"d": e[0].isoformat(), "en": e[1], "ar": e[2], "in_days": (e[0] - end).days} for e in EVENTS if 0 < (e[0] - end).days <= horizon]
+    next30 = sum(x["q"] for x in [x for x in fc if x["d"] > now.isoformat()][:30])
+    events = [{"d": e[0].isoformat(), "en": e[1], "ar": e[2], "in_days": (e[0] - now).days} for e in EVENTS if 0 <= (e[0] - now).days <= horizon]
     return {"actual": actual, "forecast": fc, "uplift_ramadan": round(uplift, 2), "avg_daily": round(base, 2), "next30_qty": round(next30, 1),
             "next30_revenue": round(next30 * price, 2), "unit_price": round(price, 3), "events": events,
-            "ramadan_in_days": next(((a - end).days for a, b in RAMADAN if a > end), None)}
+            "ramadan_in_days": ramadan_in_days(now), "today": now.isoformat(), "data_end": end.isoformat()}
 
 
 @db.cached(900)
@@ -424,7 +432,8 @@ async def reorder(org_id: str, cover_days: int = 14, branch_id: str | None = Non
         left join v on v.product_id=il.product_id and v.branch_id=il.branch_id
         left join onorder o on o.product_id=il.product_id and o.branch_id=il.branch_id
         where il.org_id=$1 and p.is_active {bf}""", *args)
-    end_ram = next(((a - end).days for a, b in RAMADAN if a > end), 999)
+    end_ram = ramadan_in_days(today())
+    end_ram = 999 if end_ram is None else end_ram
     lines = []
     for r in rows:
         daily = r["daily"]

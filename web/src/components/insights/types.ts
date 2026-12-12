@@ -29,6 +29,7 @@ export type Forecast = {
   uplift_ramadan: number; avg_daily: number; next30_qty: number; next30_revenue: number; unit_price: number;
   events: { d: string; en: string; ar: string; in_days: number }[];
   ramadan_in_days: number | null;
+  today: string; data_end: string;
   ramadan_movers: { id: string; name: string; name_ar: string | null; ram_daily: number; base_daily: number; uplift: number }[];
   products: Named[];
   categories: Named[];

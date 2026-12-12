@@ -45,8 +45,8 @@ function ForecastScreen() {
       <PageHeader
         eyebrow={tx("Demand forecast", "توقّع الطلب")}
         title={tx("How much will you sell?", "قدّيش رح تبيع؟")}
-        subtitle={tx("Daily units for the coming weeks, with Ramadan, Eid and holidays built in — so you buy the right amount, not too much.",
-          "الكميات اليومية للأسابيع الجاية، محسوب فيها رمضان والعيد والعطل — عشان تشتري الكمية الصح، مش زيادة.")}
+        subtitle={tx("Daily units for the coming weeks, based on your weekdays and Ramadan. Eid and holidays are marked for you — so you buy the right amount, not too much.",
+          "الكميات اليومية للأسابيع الجاية، حسب أيام الأسبوع ورمضان. العيد والعطل معلّمين إلك — عشان تشتري الكمية الصح، مش زيادة.")}
         actions={<AskIdrak q={tx(`What should I stock up on before Ramadan, and how much more of ${scopeName} will I need?`, `شو لازم أخزّن قبل رمضان، وقدّيش رح أحتاج زيادة من ${scopeName}؟`)} />}
       />
 
@@ -72,6 +72,13 @@ function ForecastScreen() {
         {q.isFetching && d && <span className="text-[12px] text-ink-3">{tx("Updating…", "عم نحدّث…")}</span>}
       </div>
 
+      {d && daysBetween(d.data_end, d.today) > 1 && (
+        <p className="mb-4 rounded-lg border border-saffron/50 bg-saffron/10 px-4 py-2.5 text-[13px] text-ink">
+          {tx(`Your latest sales are from ${date(d.data_end, locale)}, ${daysBetween(d.data_end, d.today)} days ago. Upload newer sales for a more accurate forecast.`,
+            `آخر مبيعات عندك بتاريخ ${date(d.data_end, locale)}، يعني قبل ${daysBetween(d.data_end, d.today)} يوم. ارفع المبيعات الأحدث ليصير التوقع أدق.`)}
+        </p>
+      )}
+
       {q.error ? <ErrorBox error={q.error} retry={() => q.refetch()} /> : (
         <>
           <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
@@ -79,7 +86,7 @@ function ForecastScreen() {
               <RamadanCard d={d} />
               <Stat label={tx("Expected next 30 days", "المتوقع بالـ 30 يوم الجاية")} value={<N v={d.next30_qty} />} hint={tx("units", "قطعة")} tone="terra" />
               <Stat label={tx("Revenue next 30 days", "مبيعات الـ 30 يوم الجاية")} value={<Money v={d.next30_revenue} compact />} hint={tx(`at ~${num(d.unit_price, 3)} JD / unit`, `على متوسط ${num(d.unit_price, 3)} د.أ للقطعة`)} />
-              <Stat label={tx("Normal day today", "اليوم العادي هلأ")} value={<N v={d.avg_daily} d={1} />} hint={tx("units / day (last 4 weeks)", "قطعة باليوم (آخر 4 أسابيع)")} />
+              <Stat label={tx("Normal day today", "اليوم العادي هلأ")} value={<N v={d.avg_daily} d={1} />} hint={tx("units / day (last 4 weeks of your data)", "قطعة باليوم (آخر 4 أسابيع من بياناتك)")} />
             </>)}
           </div>
 
@@ -107,8 +114,8 @@ function ForecastScreen() {
                   {d.events.map((e) => (
                     <li key={e.d} className="flex items-center gap-3">
                       <span className="grid w-14 shrink-0 place-items-center rounded-lg border border-line bg-paper py-1.5 text-center">
-                        <span className="num block font-serif text-[18px] leading-none text-ink">{e.in_days}</span>
-                        <span className="block text-[10.5px] text-ink-3">{tx("days", "يوم")}</span>
+                        <span className="num block font-serif text-[18px] leading-none text-ink">{e.in_days || "•"}</span>
+                        <span className="block text-[10.5px] text-ink-3">{e.in_days ? tx("days", "يوم") : tx("today", "اليوم")}</span>
                       </span>
                       <span className="min-w-0">
                         <span className="block text-[13.5px] text-ink">{tx(e.en, e.ar)}</span>
@@ -125,6 +132,8 @@ function ForecastScreen() {
     </div>
   );
 }
+
+const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000);
 
 function RamadanCard({ d }: { d: Forecast }) {
   const tx = useTx();
@@ -166,6 +175,7 @@ function ForecastChart({ d }: { d: Forecast }) {
       }
     });
     const eventLines = d.events.filter((e) => days.includes(e.d)).map((e) => ({ xAxis: e.d, label: { formatter: tx(e.en, e.ar) } }));
+    if (days.includes(d.today)) eventLines.unshift({ xAxis: d.today, label: { formatter: tx("Today", "اليوم") } });
     const fmt = (v: string) => date(v, locale, { day: "numeric", month: "short" });
     return {
       legend: { top: 0, data: [tx("Sold", "المباع"), tx("Forecast", "المتوقع"), tx("Likely range", "المدى المحتمل")] },

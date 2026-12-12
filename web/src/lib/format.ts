@@ -31,7 +31,9 @@ export function delta(v: number | null | undefined) {
 export function date(v: string | Date | null | undefined, locale: Loc = "en", opts: Intl.DateTimeFormatOptions = { day: "numeric", month: "short", year: "numeric" }) {
   if (!v) return "—";
   const d = typeof v === "string" ? new Date(v) : v;
-  return new Intl.DateTimeFormat(locale === "ar" ? "ar-JO-u-nu-latn" : "en-GB", opts).format(d);
+  // "2026-12-25" is a calendar day, not an instant: without UTC it shows as the 24th west of Greenwich.
+  const zone = typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? { timeZone: "UTC" } : {};
+  return new Intl.DateTimeFormat(locale === "ar" ? "ar-JO-u-nu-latn" : "en-GB", { ...opts, ...zone }).format(d);
 }
 
 export function dateTime(v: string | Date | null | undefined, locale: Loc = "en") {

@@ -265,11 +265,12 @@ async def run_tool(name: str, args: dict, org_id: str, locale: str, emit) -> dic
                 pid, pname = f[0]["id"], f[0]["name"]
         fc = await I.forecast(org_id, product_id=pid, horizon=int(args.get("horizon_days") or 60))
         weekly = []
-        for i in range(0, len(fc["forecast"]), 7):
-            chunk = fc["forecast"][i:i + 7]
+        ahead = [x for x in fc["forecast"] if x["d"] > fc["today"]]
+        for i in range(0, len(ahead), 7):
+            chunk = ahead[i:i + 7]
             weekly.append({"week_start": chunk[0]["d"], "qty": round(sum(x["q"] for x in chunk), 1)})
         return {"product": pname or "whole shop", "product_id": pid, "avg_daily_now": fc["avg_daily"], "next30_qty": fc["next30_qty"], "next30_revenue_jd": fc["next30_revenue"],
-                "ramadan_uplift_x": fc["uplift_ramadan"], "ramadan_in_days": fc["ramadan_in_days"], "weekly": weekly[:12], "events": fc["events"]}
+                "ramadan_uplift_x": fc["uplift_ramadan"], "ramadan_in_days": fc["ramadan_in_days"], "sales_data_until": fc["data_end"], "weekly": weekly[:12], "events": fc["events"]}
     if name == "reorder_suggestions":
         r = await I.reorder(org_id)
         groups = r["groups"]
