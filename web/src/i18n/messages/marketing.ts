@@ -206,7 +206,7 @@ const en = {
       {
         key: "customers",
         name: "Customers",
-        body: "RFM segments, win-back lists, basket analysis — what sells with what — a what-if price simulator and a cash-flow projection.",
+        body: "RFM segments, win-back lists, basket analysis — what sells with what — and a what-if price simulator.",
         points: ["Segments & win-back", "Basket analysis", "What-if pricing"],
       },
       {
@@ -604,7 +604,7 @@ const en = {
           { label: "Idrak Assistant", values: [false, true, true] },
           { label: "Ramadan-aware forecast & reorder planner", values: [false, true, true] },
           { label: "Customer segments, win-back & basket analysis", values: [false, true, true] },
-          { label: "What-if price simulator & cash-flow projection", values: [false, true, true] },
+          { label: "What-if price simulator", values: [false, true, true] },
         ],
       },
       {
@@ -1418,7 +1418,7 @@ const ar: typeof en = {
           { label: "مساعد إدراك", values: [false, true, true] },
           { label: "توقّع ومخطّط طلبيات بيحسب حساب رمضان", values: [false, true, true] },
           { label: "شرائح الزبائن وترجيعهم وتحليل السلة", values: [false, true, true] },
-          { label: "محاكي الأسعار وتوقّع التدفق النقدي", values: [false, true, true] },
+          { label: "محاكي الأسعار", values: [false, true, true] },
         ],
       },
       {

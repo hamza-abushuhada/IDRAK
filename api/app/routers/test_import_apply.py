@@ -76,8 +76,8 @@ async def import_rows(headers, rows, mapping, entity):
     run_row = {"columns": headers, "mapping": mapping, "entity": entity, "stats": {"entity": entity},
                "imported_at": None, "reverted_at": None, "upload_id": str(uuid.uuid4()), "file_name": "f.csv",
                "batch_id": None, "score_before": {"score": 50}, "score_after": {"score": 90}}
-    # Order matches apply_run: the run row, then the org's tax settings, then the raw rows.
-    fetchrow = mock.AsyncMock(side_effect=[run_row, None, {"raw_rows": rows}])
+    # Order matches apply_run: the run row, then the raw rows.
+    fetchrow = mock.AsyncMock(side_effect=[run_row, {"raw_rows": rows}])
     with mock.patch.object(data.db, "fetchrow", fetchrow), \
             mock.patch.object(data.db, "fetch", mock.AsyncMock(return_value=[])), \
             mock.patch.object(data.db, "execute", mock.AsyncMock()), \
@@ -198,7 +198,7 @@ class Bulk(unittest.IsolatedAsyncioTestCase):
         run_row = {"columns": self.H, "mapping": mapping_of(self.FIELDS), "entity": "sales", "stats": {"entity": "sales"},
                    "imported_at": None, "reverted_at": None, "upload_id": str(uuid.uuid4()), "file_name": "f.csv",
                    "batch_id": None, "score_before": {"score": 50}, "score_after": {"score": 90}}
-        fetchrow = mock.AsyncMock(side_effect=[run_row, None, {"raw_rows": [["1", "2026-01-05", "A", "1", "2.500", "1.000"]]}])
+        fetchrow = mock.AsyncMock(side_effect=[run_row, {"raw_rows": [["1", "2026-01-05", "A", "1", "2.500", "1.000"]]}])
         with mock.patch.object(data.db, "fetchrow", fetchrow), mock.patch.object(data.db, "fetch", mock.AsyncMock(return_value=[])), \
                 mock.patch.object(data.db, "execute", mock.AsyncMock()), mock.patch.object(data.db, "audit", mock.AsyncMock()), \
                 mock.patch.object(data.db, "cache_clear", lambda: None), mock.patch.object(data.db, "transaction", lambda: _Tx(conn)):
@@ -216,7 +216,7 @@ class OneImportAtATime(unittest.IsolatedAsyncioTestCase):
         run_row = {"columns": self.H, "mapping": mapping_of(self.FIELDS), "entity": "sales", "stats": {"entity": "sales"},
                    "imported_at": None, "reverted_at": None, "upload_id": str(uuid.uuid4()), "file_name": "f.csv",
                    "batch_id": None, "score_before": {"score": 50}, "score_after": {"score": 90}}
-        fetchrow = mock.AsyncMock(side_effect=[run_row, None, {"raw_rows": [["1", "2026-01-05", "A", "1", "2.500", "1.000"]]}])
+        fetchrow = mock.AsyncMock(side_effect=[run_row, {"raw_rows": [["1", "2026-01-05", "A", "1", "2.500", "1.000"]]}])
         with mock.patch.object(data.db, "fetchrow", fetchrow), mock.patch.object(data.db, "fetch", mock.AsyncMock(return_value=[])), \
                 mock.patch.object(data.db, "execute", mock.AsyncMock()), mock.patch.object(data.db, "audit", mock.AsyncMock()), \
                 mock.patch.object(data.db, "cache_clear", lambda: None), mock.patch.object(data.db, "transaction", lambda: _Tx(conn)):

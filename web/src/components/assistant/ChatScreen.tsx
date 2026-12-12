@@ -40,7 +40,7 @@ const SCREENS: Record<string, [string, string]> = {
   "/app/employees": ["Employees", "الموظفين"], "/app/branches": ["Branches", "الفروع"], "/app/insights/leaks": ["Money leaks", "وين عم تخسر"],
   "/app/insights/forecast": ["Forecast", "توقّع الطلب"], "/app/insights/reorder": ["Reorder planner", "مخطط الطلبيات"],
   "/app/insights/customers": ["Customer insights", "تحليل الزبائن"], "/app/insights/basket": ["Bought together", "بينباعوا مع بعض"],
-  "/app/insights/simulator": ["Price simulator", "محاكي الأسعار"], "/app/insights/cashflow": ["Cash flow", "التدفق النقدي"],
+  "/app/insights/simulator": ["Price simulator", "محاكي الأسعار"],
   "/app/goals": ["Goals", "الأهداف"], "/app/alerts": ["Alerts", "التنبيهات"], "/app/compliance": ["E-invoice readiness", "جاهزية الفوترة"],
   "/app/reports": ["Reports", "التقارير"], "/app/settings": ["Settings", "الإعدادات"], "/app/settings/team": ["Team", "الفريق"],
   "/app/settings/billing": ["Billing", "الاشتراك"], "/app/settings/audit": ["Audit log", "سجل التدقيق"],

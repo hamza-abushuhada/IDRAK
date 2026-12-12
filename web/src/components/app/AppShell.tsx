@@ -7,7 +7,7 @@ import clsx from "clsx";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   BarChart3, Bell, Building2, Calculator, ChevronDown, ClipboardCheck, Coins, Database, FileText, Gauge, Goal, LineChart, LogOut, Menu, PackageSearch,
-  Receipt, Settings, ShieldCheck, ShoppingBasket, Sparkles, Store, Truck, UserRound, Users, Wallet, X, Siren, Crown, Languages, PlugZap,
+  Receipt, Settings, ShieldCheck, ShoppingBasket, Sparkles, Store, Truck, UserRound, Users, X, Siren, Crown, Languages, PlugZap,
 } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { Logo } from "@/components/Logo";
@@ -48,7 +48,6 @@ const NAV: { en: string; ar: string; items: Item[] }[] = [
       { href: "/app/insights/customers", en: "Customer insights", ar: "تحليل الزبائن", icon: BarChart3 },
       { href: "/app/insights/basket", en: "Bought together", ar: "بيننباعوا مع بعض", icon: Coins },
       { href: "/app/insights/simulator", en: "Price simulator", ar: "محاكي الأسعار", icon: Calculator },
-      { href: "/app/insights/cashflow", en: "Cash flow", ar: "التدفق النقدي", icon: Wallet, min: "accountant" },
       { href: "/app/goals", en: "Goals", ar: "الأهداف", icon: Goal },
       { href: "/app/alerts", en: "Alerts", ar: "التنبيهات", icon: Bell },
     ],

@@ -870,7 +870,6 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                where r.id=$1 and r.org_id=$2""", run_id, ctx.org_id)
     if not run:
         raise HTTPException(404)
-    org_tax = await db.fetchrow("select tax_mode, tax_rate from organizations where id=$1", ctx.org_id)
     if run["imported_at"] and not run["reverted_at"]:
         raise HTTPException(409, "Already imported")
     # نفس حارس clean: تشغيلات قديمة (قبل هذا الحارس) أو ربط تغيّر بعد التنظيف.
@@ -1369,25 +1368,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                     sid = uuid.uuid4()
                     # لو الملف يحمل نسباً، مجموع خصومات البنود هو خصم الفاتورة.
                     discount = disc_lines if has_pct else (_money(g(r0, "discount") or 0) or Decimal("0"))
-                    tax_mode = (org_tax["tax_mode"] if org_tax else None) or "none"
-                    rate = Decimal(str((org_tax["tax_rate"] if org_tax else None) or 0)) / Decimal("100")
-                    if tax_mode == "from_file":
-                        tax = _money(g(r0, "tax"))
-                        if tax is None:
-                            raise SkippedRow(f"Invoice {inv} is missing its tax value",
-                                             f"الفاتورة {inv} ينقصها قيمة الضريبة", ri0)
-                        net_subtotal, total = subtotal, subtotal - discount + tax
-                    elif tax_mode == "excluded":
-                        net_subtotal = subtotal
-                        tax = ((subtotal - discount) * rate).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
-                        total = subtotal - discount + tax
-                    elif tax_mode == "included":
-                        gross = subtotal - discount
-                        tax = (gross - gross / (Decimal("1") + rate)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP) if rate else Decimal("0")
-                        net_subtotal = gross - tax + discount
-                        total = gross
-                    else:
-                        net_subtotal, tax, total = subtotal, Decimal("0"), subtotal - discount
+                    net_subtotal, tax, total = subtotal, Decimal("0"), subtotal - discount
                     sale_recs.append((sid, uuid.UUID(str(ctx.org_id)), br, emp, cust, inv, sold, net_subtotal, discount, tax,
                                       total, pm, "completed", upload_id))
                     item_recs.extend(_line_recs(sid, items))
@@ -1419,7 +1400,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                     stats["attributes"] = {"lines": sum(1 for a in attr_recs if a[0] == "item"),
                                            "keys": sorted({k for a in attr_recs for k in json.loads(a[2])})}
         elif entity == "purchases":
-            # Supplier invoices become purchases: the suppliers page, cash flow and cost
+            # Supplier invoices become purchases: the suppliers page, and cost
             # trends read them. They used to be read as a price list that only touched
             # item costs, so 2,500 purchase lines left the suppliers page empty.
             pur_recs, pitem_recs, purchase_ids, old_costs = [], [], [], []
