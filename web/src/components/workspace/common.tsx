@@ -130,7 +130,7 @@ export function KV({ k, v, className }: { k: React.ReactNode; v: React.ReactNode
 export const ROLES: { v: Role; en: string; ar: string; descEn: string; descAr: string }[] = [
   { v: "owner", en: "Owner", ar: "المالك", descEn: "Everything, including billing, business settings and the team.", descAr: "كل إشي، ومعه الاشتراك وإعدادات المشروع والفريق." },
   { v: "manager", en: "Manager", ar: "مدير", descEn: "Upload & clean data, edit prices and stock, send supplier orders, see the audit log.", descAr: "يرفع وينظّف البيانات، يعدّل الأسعار والمخزون، يبعث طلبيات للموردين، ويشوف سجل النشاط." },
-  { v: "accountant", en: "Accountant", ar: "محاسب", descEn: "Read everything plus cash flow, finance and e-invoice readiness.", descAr: "يشوف كل إشي ومعه التدفق النقدي والمالية وجاهزية الفوترة." },
+  { v: "accountant", en: "Accountant", ar: "محاسب", descEn: "Read everything plus finance and e-invoice readiness.", descAr: "يشوف كل إشي ومعه المالية وجاهزية الفوترة." },
   { v: "cashier", en: "Cashier", ar: "كاشير", descEn: "Dashboard, sales, products and customers — read only.", descAr: "لوحة التحكم والمبيعات والأصناف والزبائن — قراءة بس." },
 ];
 

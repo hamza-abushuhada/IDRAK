@@ -156,11 +156,6 @@ async def simulate(s: SimIn, ctx: Ctx = Depends(require("view_dashboard"))):
     return await I.simulate(ctx.org_id, s.product_ids, s.category_id, s.price_pct, s.cost_pct, s.discount_pct, s.elasticity)
 
 
-@router.get("/insights/cashflow")
-async def cashflow(weeks: int = 8, opening: float | None = None, ctx: Ctx = Depends(require("view_finance"))):
-    return await I.cashflow(ctx.org_id, max(4, min(weeks, 16)), opening)
-
-
 @router.get("/compliance")
 async def compliance(days: int = 90, ctx: Ctx = Depends(require("view_finance"))):
     return await I.compliance(ctx.org_id, max(7, min(days, 365)))

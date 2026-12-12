@@ -605,35 +605,6 @@ async def simulate(org_id: str, product_ids: list[str] | None, category_id: str 
 
 
 @db.cached(300)
-async def cashflow(org_id: str, weeks: int = 8, opening: float | None = None) -> dict:
-    end = await data_end(org_id)
-    org = await db.fetchrow("select opening_cash from organizations where id=$1", org_id)
-    weekly = await db.fetch(f"""select date_trunc('week', amman_date(s.sold_at))::date w, sum(s.total*{N.SIGN}) rev from sales s
-        where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 56 group by 1 order by 1""", org_id, end)
-    avg_week = statistics.mean([w["rev"] for w in weekly[1:-1]]) if len(weekly) > 3 else (weekly[0]["rev"] if weekly else 0)
-    cogs_ratio = await db.fetchval(f"""select sum(si.unit_cost*si.quantity*{N.SIGN})/nullif(sum(si.line_total*{N.SIGN}),0) from sale_items si join sales s on s.id=si.sale_id
-        where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 56""", org_id, end) or 0.75
-    payroll = await db.fetchval("select coalesce(sum(monthly_salary),0) from employees where org_id=$1 and is_active", org_id)
-    dues = await db.fetch("""select pu.received_at::date + su.payment_terms_days due, sum(pu.total) amt from purchases pu join suppliers su on su.id=pu.supplier_id
-        where pu.org_id=$1 and pu.status='received' and pu.received_at::date + su.payment_terms_days > $2 group by 1""", org_id, end)
-    bal = opening if opening is not None else org["opening_cash"]
-    out = []
-    for i in range(weeks):
-        ws, we = end + dt.timedelta(days=1 + 7 * i), end + dt.timedelta(days=7 * (i + 1))
-        inflow = avg_week * (1.12 if any(in_ramadan(ws + dt.timedelta(days=k)) for k in range(7)) else 1)
-        sup = sum(d["amt"] for d in dues if ws.isoformat() <= d["due"] <= we.isoformat())
-        future_purchases = avg_week * cogs_ratio * (1 if i >= 4 else 0.35 * i / 4)
-        month_start = any((ws + dt.timedelta(days=k)).day == 1 for k in range(7))
-        sal = payroll if month_start else 0
-        outflow = sup + future_purchases + sal
-        bal += inflow - outflow
-        out.append({"week_start": ws.isoformat(), "inflow": _r(inflow, 2), "supplier_payments": _r(sup + future_purchases, 2), "salaries": _r(sal, 2),
-                    "outflow": _r(outflow, 2), "net": _r(inflow - outflow, 2), "balance": _r(bal, 2)})
-    low = min(out, key=lambda x: x["balance"]) if out else None
-    return {"weeks": out, "opening": _r(opening if opening is not None else org["opening_cash"], 2), "lowest": low, "payroll": _r(payroll, 2)}
-
-
-@db.cached(300)
 async def compliance(org_id: str, days: int = 90) -> dict:
     end = await data_end(org_id)
     org = await db.fetchrow("select tax_number, name from organizations where id=$1", org_id)

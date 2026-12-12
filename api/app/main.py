@@ -26,7 +26,7 @@ async def lifespan(app: FastAPI):
             for (oid,) in [tuple(r.values()) for r in await db.fetch("select id from organizations where slug in ('al-nashama','al-shifa')")]:
                 await I.dashboard(oid, 30, None)
                 await asyncio.gather(I.leaks(oid), I.reorder(oid, 14, None), I.rfm(oid), I.compliance(oid, 90), I.employees_perf(oid, 30))
-                await asyncio.gather(I.forecast(oid, None, None, 90, None), I.basket(oid, 60), I.cashflow(oid, 8, None), I.ramadan_movers(oid))
+                await asyncio.gather(I.forecast(oid, None, None, 90, None), I.basket(oid, 60), I.ramadan_movers(oid))
         except Exception as e:
             print("warm-up failed:", e)
     async def auto_sync_loop():

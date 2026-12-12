@@ -1,5 +1,5 @@
 export type Branch = { id: string; name: string; name_ar: string | null };
-export type OrgDetail = { id: string; name: string; name_ar: string | null; tax_number: string | null; opening_cash: number; monthly_rent: number; branches: Branch[]; data_range?: { first_day: string | null; last_day: string | null } };
+export type OrgDetail = { id: string; name: string; name_ar: string | null; tax_number: string | null; monthly_rent: number; branches: Branch[]; data_range?: { first_day: string | null; last_day: string | null } };
 
 export type Kpis = { revenue: number; gross_sales?: number; gross_profit?: number; returns_profit?: number; tx: number; discounts: number; voids: number; returns?: number; returns_value?: number; customers: number; profit: number; units: number; basket: number; margin: number; units_per_tx: number };
 export type Deltas = Partial<Record<"revenue" | "profit" | "tx" | "basket" | "margin" | "customers" | "discounts", number | null>>;
@@ -57,9 +57,6 @@ export type Pair = { a_name: string; a_name_ar: string | null; b_name: string; b
 
 export type SimSide = { qty: number; revenue: number; profit: number; margin: number };
 export type SimResult = { baseline: SimSide; scenario: SimSide; elasticity: number; period_days: number };
-
-export type CashWeek = { week_start: string; inflow: number; supplier_payments: number; salaries: number; outflow: number; net: number; balance: number };
-export type Cashflow = { weeks: CashWeek[]; opening: number; lowest: CashWeek | null; payroll: number };
 
 export type Goal = { id: string; branch_id: string; branch: string | null; branch_ar: string | null; metric: string; period_month: string; target: number; actual: number };
 
