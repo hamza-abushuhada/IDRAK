@@ -59,15 +59,23 @@ async def sale(sale_id: str, ctx: Ctx = Depends(require("view_sales"))):
 async def products(q: str | None = None, category_id: str | None = None, filter: str | None = None, ctx: Ctx = Depends(require("view_sales"))):
     end = await I.window_end(ctx.org_id)
     rows = await db.fetch(f"""
-        with sold as (select si.product_id, sum(si.quantity*{N.SIGN}) q30, sum(si.line_total*{N.SIGN}) rev30,
-                             sum((si.line_total - si.unit_cost*si.quantity)*{N.SIGN}) gp30
-                      from sale_items si join sales s on s.id=si.sale_id where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 30 group by 1),
+        with sold as (select si.product_id, sum(si.quantity*{N.SIGN}) q30, sum({N.NET_LINE}*{N.SIGN}) rev30,
+                             sum({N.LINE_PROFIT}*{N.SIGN}) gp30
+                      from sale_items si join sales s on s.id=si.sale_id
+                      join {N.line_gross()} lg on lg.sale_id=si.sale_id
+                      where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 30 group by 1),
              st as (select product_id, sum(quantity) stock from inventory_levels where org_id=$1 group by 1),
              ex as (select product_id, min(expiry_date) next_expiry from inventory_batches where org_id=$1 and quantity > 0 group by 1)
         select p.id, p.sku, p.barcode, p.name, p.name_ar, p.brand, p.size, p.cost, p.price, p.tax_rate, p.reorder_level, p.is_perishable, p.is_active,
                c.id category_id, c.name category, c.name_ar category_ar, su.name supplier, su.name_ar supplier_ar,
                coalesce(st.stock,0) stock, st.product_id is not null stock_known, coalesce(sold.q30,0) sold30, coalesce(sold.rev30,0) revenue30, coalesce(sold.gp30,0) profit30, ex.next_expiry,
-               case when p.price > 0 then round((p.price - p.cost)/p.price*100, 1) end margin
+               -- الهامش المحقّق أولاً (salesnet.realised_margin_pct): ربح وإيراد
+               -- البيع الفعليّين بعد A1/A2. هامش الكتالوج بديل للأصناف اللي ما
+               -- باعت بالنافذة — سعر اليوم وكلفة اليوم، فما بيوصف بيعة صارت،
+               -- ومشان هيك margin_realised بتقول أي واحد رجع.
+               case when coalesce(sold.rev30,0) > 0 then round(sold.gp30/sold.rev30*100, 1)
+                    when p.price > 0 then round((p.price - p.cost)/p.price*100, 1) end margin,
+               coalesce(sold.rev30,0) > 0 margin_realised
         from products p left join categories c on c.id=p.category_id left join suppliers su on su.id=p.supplier_id
         left join sold on sold.product_id=p.id left join st on st.product_id=p.id left join ex on ex.product_id=p.id
         where p.org_id=$1 order by revenue30 desc""", ctx.org_id, end)
@@ -200,8 +208,9 @@ async def branches(ctx: Ctx = Depends(require("view_sales"))):
     for r in rows:
         r["basket"] = round(r["revenue30"] / r["tx30"], 3) if r["tx30"] else 0
         r["growth"] = round(100 * (r["revenue30"] - r["prev30"]) / r["prev30"], 1) if r["prev30"] else None
-        r["margin"] = await db.fetchval(f"""select round(sum((si.line_total - si.unit_cost*si.quantity)*{N.SIGN})/nullif(sum(si.line_total*{N.SIGN}),0)*100,1) from sale_items si
-            join sales s on s.id=si.sale_id where s.branch_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 30""", r["id"], end)
+        r["margin"] = await db.fetchval(f"""select round(sum({N.LINE_PROFIT}*{N.SIGN})/nullif(sum({N.NET_LINE}*{N.SIGN}),0)*100,1) from sale_items si
+            join sales s on s.id=si.sale_id join {N.line_gross("$3")} lg on lg.sale_id=si.sale_id
+            where s.branch_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 30""", r["id"], end, ctx.org_id)
     trend = await db.fetch(f"""select b.name, date_trunc('week', amman_date(s.sold_at))::date w, sum(s.total*{N.SIGN}) rev from sales s join branches b on b.id=s.branch_id
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 120 group by 1,2 order by 2""", ctx.org_id, end)
     unassigned = [{"id": b["id"], "stock_value": b["stock_value"], "stock_items": b["stock_items"]}

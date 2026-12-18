@@ -1,0 +1,30 @@
+Captured 2026-12-18, org semifinal, all figures read from the live UI.
+
+A) "LOW STOCK" - same condition, three answers
+   Products & stock -> Low stock filter ............ 0
+   Alerts rule "Items at or below reorder level" ... "Now: 50"
+   Reorder planner ................................. 40 items to order, 8 critical
+       e.g. جبنة بيضاء 500 غ - الواحة | عمان - وسط البلد | in stock 0 | Critical
+
+B) "LAST 30 DAYS" - four different revenues
+   Dashboard ......... gross JD 28,208 / net JD 27.9K   [window 19 Nov -> 16 Dec]
+   Branches .......... JD 27,861 (sum of 4 branches)    [same window]
+   Employees ......... JD 30.1K                          [window 17 Nov -> 16 Dec]
+   Forecast .......... JD 30.1K                          [same as Employees]
+   Price simulator ... JD 29,943                         [a third variant]
+   INDEPENDENT: 19 Nov -> 16 Dec = 28,207.955 ; 17 Nov -> 16 Dec = 30,113.577
+   Both IDRAK figures are right for their own window; the label is identical.
+
+C) TRANSACTION COUNT, same "last 30 days"
+   Branches .... 341 + 356 + 368 + 327 = 1,392
+   Employees ... sum of 20 cashiers     = 1,491
+   Difference: 99 transactions.
+
+D) GROSS PROFIT - two formulas
+   Invoice drawer .... ignores the line discount (SALE-009759: 9.341, correct 6.166)
+   Dashboard ......... subtracts discounts, but is 437.890 JOD short of the correct total
+
+E) "TODAY"
+   Customers ... "today = 16 Dec 2026" (last data date)
+   Reports ..... "Prepared by Idrak on 18 Dec 2026" (real date)
+   Goals ....... "14 days left" in December (matches neither 13 nor 15)

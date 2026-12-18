@@ -3,6 +3,9 @@ export type ProductRow = {
   cost: number; price: number; tax_rate: number; reorder_level: number; is_perishable: boolean; category_id: string | null; category: string | null; category_ar: string | null;
   supplier: string | null; supplier_ar: string | null; stock: number; stock_known?: boolean; sold30: number; revenue30: number; profit30: number;
   next_expiry: string | null; margin: number | null;
+  // true: margin measured from this window's sales. false: the price list's
+  // planned margin, because the product didn't sell (api/app/routers/workspace.py).
+  margin_realised?: boolean;
 };
 
 export const daysUntil = (d: string | null) => (d ? Math.ceil((new Date(d).getTime() - Date.now()) / 86400000) : null);

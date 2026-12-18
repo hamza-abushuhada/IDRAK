@@ -1,0 +1,44 @@
+ord,metric,val
+1,organizations in the database,14
+2,organizations with file-imported sales,4
+3,organizations with POS sales,1
+4,organizations with both,1
+10,sales rows total,142128
+11,sales from file imports,35036
+12,sales from POS,43
+13,sale_items total,372827
+14,sale_items from file imports,87920
+20,import_batches total,1
+21,import_batches imported,0
+22,uploads total,27
+23,sales uploads,16
+24,"sales uploads live (imported, not reverted)",12
+25,sales uploads WITH raw rows kept,15
+26,sales uploads WITHOUT raw rows (unrepairable),1
+27,sales uploads whose mapping carries cost/profit,9
+28,cleaning_runs imported and not reverted,18
+29,cleaning_runs reverted,1
+40,file lines whose upload maps a cost,77768
+41,file lines unit_cost = products.cost,86540
+42,file lines unit_cost <> products.cost,1380
+43,file lines with unit_cost = 0,350
+44,file lines with unit_cost < 0,0
+45,products whose cost a run overwrote (old_costs recorded),1176
+50,"COGS now, file sales (completed)",439699.486
+51,"COGS now, file sales (returned)",4003.161
+52,"net revenue, file sales (completed)",1375827.428
+53,"net revenue, file sales (returned)",5318.638
+54,"tax recorded, all sales",57523.971
+60,"duplicate (upload, invoice, status) groups",8
+61,extra rows from those duplicates,8
+62,invoice_numbers repeated across uploads in one org,0
+70,customers total,2860
+71,customers created by an upload,2230
+72,file sales WITH a customer,30911
+73,file sales WITHOUT a customer,4125
+74,POS sales WITHOUT a customer,43
+75,sale_items with NO product (orphaned),0
+76,sales with NO branch,20
+77,sales with NO employee,24
+78,"sales whose upload row is gone (upload_id null, not POS)",107049
+80,invoices repeating a product (ambiguous),0
