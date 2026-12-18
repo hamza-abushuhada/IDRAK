@@ -18,6 +18,12 @@
 
 -- The backup lives in its own schema, outside PostgREST's reach, with RLS on and
 -- no policy, so no ordinary user and no API role can read it.
+-- ONE EXPLICIT TRANSACTION. The schema, the tables, the grants, the backup, the
+-- update and every check live inside it, so an abort leaves nothing at all
+-- behind -- not even an empty table. If the editor ever reports "current
+-- transaction is aborted", run `rollback;` once on its own and nothing is kept.
+begin;
+
 create schema if not exists repair_a2;
 revoke all on schema repair_a2 from public;
 
@@ -295,3 +301,6 @@ begin
     end if;
 end
 $repair$;
+
+-- Reached only when every row still carried exactly its repaired cost.
+commit;

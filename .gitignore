@@ -28,3 +28,6 @@ web/AGENTS.md
 
 # Alternate Next.js distDir outputs (NEXT_DIST_DIR=.next-*)
 .next-*/
+
+# QA repair scripts carrying the semifinal organization UUID — never published
+qa/2026-12-18-semifinal-dataset/repair/local/
