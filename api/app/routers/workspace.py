@@ -69,7 +69,13 @@ async def products(q: str | None = None, category_id: str | None = None, filter:
         select p.id, p.sku, p.barcode, p.name, p.name_ar, p.brand, p.size, p.cost, p.price, p.tax_rate, p.reorder_level, p.is_perishable, p.is_active,
                c.id category_id, c.name category, c.name_ar category_ar, su.name supplier, su.name_ar supplier_ar,
                coalesce(st.stock,0) stock, st.product_id is not null stock_known, coalesce(sold.q30,0) sold30, coalesce(sold.rev30,0) revenue30, coalesce(sold.gp30,0) profit30, ex.next_expiry,
-               case when p.price > 0 then round((p.price - p.cost)/p.price*100, 1) end margin
+               -- الهامش المحقّق أولاً (salesnet.realised_margin_pct): ربح وإيراد
+               -- البيع الفعليّين بعد A1/A2. هامش الكتالوج بديل للأصناف اللي ما
+               -- باعت بالنافذة — سعر اليوم وكلفة اليوم، فما بيوصف بيعة صارت،
+               -- ومشان هيك margin_realised بتقول أي واحد رجع.
+               case when coalesce(sold.rev30,0) > 0 then round(sold.gp30/sold.rev30*100, 1)
+                    when p.price > 0 then round((p.price - p.cost)/p.price*100, 1) end margin,
+               coalesce(sold.rev30,0) > 0 margin_realised
         from products p left join categories c on c.id=p.category_id left join suppliers su on su.id=p.supplier_id
         left join sold on sold.product_id=p.id left join st on st.product_id=p.id left join ex on ex.product_id=p.id
         where p.org_id=$1 order by revenue30 desc""", ctx.org_id, end)

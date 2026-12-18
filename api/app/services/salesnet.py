@@ -126,5 +126,32 @@ def line_net_revenue(line_total, subtotal, discount, sale_line_gross, places: in
     return _q3(share) if places == 3 else share
 
 
+def realised_margin_pct(profit, revenue):
+    """الهامش المحقّق: من ربح وإيراد البيع الفعليّين، لا من أسعار الكتالوج.
+
+    None لمّا ما في إيراد صافي موجب بالنافذة — صنف ما باع ما إله هامش محقّق،
+    وصفر مش جواب: إحكِ "ما في" وخلّي اللي فوقك يرجع لسعر الكتالوج. الإيراد
+    السالب (مرتجعات أكلت البيع) نفس الإشي: ما بتحمل نسبة.
+    """
+    rev = Decimal(str(revenue if revenue is not None else 0))
+    if rev <= 0:
+        return None
+    pf = Decimal(str(profit if profit is not None else 0))
+    return (pf / rev * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+
+
+def catalogue_margin_pct(price, cost):
+    """هامش مخطَّط من الكتالوج: سعر اليوم وكلفة اليوم.
+
+    ما بيوصف أي بيعة صارت — كلفة الصنف بيعيد الاستيراد كتابتها كل ما ملف
+    مشتريات ينزل. صالح فقط كبديل لصنف ما باع بعد، ولازم يتعلّم إنه بديل.
+    """
+    p = Decimal(str(price if price is not None else 0))
+    if p <= 0:
+        return None
+    c = Decimal(str(cost if cost is not None else 0))
+    return ((p - c) / p * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+
+
 def _q3(x: "Decimal") -> "Decimal":
     return x.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)

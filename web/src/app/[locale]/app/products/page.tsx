@@ -76,7 +76,14 @@ function Products() {
           {tx("Check cost", "راجع الكلفة")}
         </span>
       ) : (
-        <span className={`num ${p.margin === null ? "text-ink-3" : p.margin < 0 ? "font-medium text-danger" : p.margin < 10 ? "text-[#8a5d0e]" : "text-olive"}`}>{p.margin === null ? "—" : `${p.margin}%`}</span>
+        <span className={`num ${p.margin === null ? "text-ink-3" : p.margin < 0 ? "font-medium text-danger" : p.margin < 10 ? "text-[#8a5d0e]" : "text-olive"}`}
+          title={p.margin === null ? undefined : p.margin_realised === false
+            ? tx("From the price list: this product didn't sell in the last 30 days, so there is no earned margin yet.",
+                 "من قائمة الأسعار: هالصنف ما باع آخر 30 يوم، فما في هامش محقّق بعد.")
+            : tx("Earned in the last 30 days: this product's own profit over its own revenue.",
+                 "محقّق آخر 30 يوم: ربح هالصنف على إيراده هو.")}>
+          {p.margin === null ? "—" : `${p.margin}%`}{p.margin !== null && p.margin_realised === false && <span className="ms-0.5 text-ink-3">*</span>}
+        </span>
       ),
     },
     { key: "next_expiry", label: tx("Next expiry", "أقرب انتهاء"), render: (p) => p.next_expiry ? <span className="num whitespace-nowrap">{date(p.next_expiry, locale)}</span> : <span className="text-ink-3">—</span> },
