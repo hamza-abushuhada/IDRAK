@@ -1189,7 +1189,15 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                 "update products set category_id=$2 where id=$1 and org_id=$3 and category_id is null",
                                 pid_e, cid, ctx.org_id)
                         existing["category_id"] = cid
-                return pid_e, existing["cost"]
+                # التكلفة المكتوبة بالسطر هي كلفة البضاعة بهالبيعة بالذات.
+                # تكلفة الصنف هي كلفة اليوم، ولمّا نرجّعها منعيد تسعير التاريخ
+                # كله كل ما ملف مشتريات يحرّكها — فالسطر أولاً، والصنف احتياط.
+                own = _money(cost) if cost is not None else None
+                if own is None or own < 0:
+                    if cost is not None:
+                        stats["cost_unreadable"] = stats.get("cost_unreadable", 0) + 1
+                    return pid_e, existing["cost"]
+                return pid_e, own
             if cost is None:
                 cost = file_costs.get(k)  # the same product's cost on its other rows
             if cost is None:
