@@ -39,6 +39,25 @@ def today() -> dt.date:
 ACTIVE_DAYS = 90
 
 
+# "بضاعة مفقودة" (shrinkage) في كاشف التسريب: مُطفأ، ولا يُعرض لأي تاجر.
+#
+# المعادلة تقارن (كل المستلم − كل المباع) بـ inventory_levels، وهي لقطة جرد
+# واحدة. ثلاثة أمور تجعل الناتج بلا معنى على بيانات مستوردة:
+#   • ملف المخزون هو الرصيد الافتتاحي نفسه، والمعادلة تفترضه صفراً — فكل قطعة
+#     كان التاجر يملكها أصلاً تُحتسب مسروقة.
+#   • inventory_levels لا يتحرّك مع بيع أو شراء مستورد من ملف (data.py هو
+#     الكاتب الوحيد على ذلك المسار)، فـ"الموجود" هو نفسه الرقم الذي كتبه
+#     الاستيراد: لا يوجد جرد ثانٍ يُقارَن به أصلاً.
+#   • قياس الفاقد يحتاج جردين في لحظتين. المخطط يخزّن رصيداً واحداً لكل
+#     (فرع، صنف) بلا تاريخ، فلا يمكن قياسه بعد.
+#
+# إعادته تحتاج سجلّ جرد مؤرّخاً (stock_counts) تُقاس الحركة بعده، لا تعديل
+# هذا الاستعلام. seed/fix_stock_consistency.py يعيد كتابة تاريخ المشتريات
+# ليجعل (المستلم − المباع) = الموجود في البيانات التجريبية، وهو الدليل على أن
+# الاستعلام كُتب لعالم يتحقّق فيه هذا التطابق — ولا يتحقّق إلا هناك.
+SHRINKAGE_ENABLED = False
+
+
 async def window_end(org_id: str) -> dt.date:
     """End of the "last N days" windows the user sees (Dashboard, goals, products, branches).
 
@@ -255,7 +274,8 @@ async def leaks(org_id: str) -> list[dict]:
                                     [{"employee_id": x["id"], "name": x["full_name"], "discount_rate": round(rate * 100, 2), "peer_rate": round(med * 100, 2),
                                       "voids": x["voids"], "void_rate": round(vr * 100, 2), "excess_90d": _r(excess)}]))
 
-    shr = await db.fetch(f"""
+    # مُطفأ: انظر SHRINKAGE_ENABLED أعلاه. الاستعلام نفسه لا يُنفَّذ.
+    shr = [] if not SHRINKAGE_ENABLED else await db.fetch(f"""
         with recv as (select pu.branch_id, pi.product_id, sum(pi.quantity) q from purchase_items pi join purchases pu on pu.id=pi.purchase_id
                       where pu.org_id=$1 and pu.status='received' group by 1,2),
              sold as (select s.branch_id, si.product_id, sum(si.quantity*{N.SIGN}) q from sale_items si join sales s on s.id=si.sale_id
@@ -279,7 +299,10 @@ async def leaks(org_id: str) -> list[dict]:
             cats[x["category"]] += x["loss"]
             cat_ar[x["category"]] = x.get("category_ar") or x["category"]
         topcat = max(cats, key=cats.get)
-        out.append(_finding("shrinkage", "high" if loss > 300 else "medium", loss / 12,
+        # المبلغ هو الخسارة المقاسة كما هي: الخدمة كانت تقسمها على 12 والصفحة
+        # تضربها بـ12، فيُعاد تقديم رقم تراكمي كمعدّل سنوي. الراوتر يستثنيه من
+        # المجموع الشهري ومن "العالق" معاً — خسارة ماضية مقاسة ليست أيّاً منهما.
+        out.append(_finding("shrinkage", "high" if loss > 300 else "medium", loss,
                             f"JD {loss:,.0f} of stock is missing at {bname} — mostly {topcat}",
                             f"{loss:,.0f} د.أ بضاعة مفقودة بفرع {bname_ar} — أغلبها {cat_ar[topcat]}",
                             f"Counted stock is lower than (received − sold) for {len(xs)} items. Typical causes: theft of small high-value items, unrecorded damage, receiving errors. Do a spot count and move these items near the cashier.",

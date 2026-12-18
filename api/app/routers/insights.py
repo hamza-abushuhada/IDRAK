@@ -13,6 +13,12 @@ from ..services import salesnet as N
 
 router = APIRouter(tags=["insights"])
 
+# قيمة بضاعة راكدة أو قاربت الصلاحية هي رأس مال عالق، لا تسريب شهري.
+_TIED_UP = ("dead_stock", "expiring")
+# والبضاعة المفقودة ليست أيّاً منهما: خسارة ماضية مقاسة مرة واحدة. تُعرض
+# برقمها الخاص فقط، فلا تدخل المجموع الشهري ولا تُضرب بـ12 في الصفحة.
+_NOT_MONTHLY = _TIED_UP + ("shrinkage",)
+
 
 @router.get("/insights/dashboard")
 async def dashboard(days: int = 30, branch_id: str | None = None, start: dt.date | None = None, end: dt.date | None = None,
@@ -34,8 +40,9 @@ async def attributes(key: str, days: int = 30, branch_id: str | None = None, sta
 @router.get("/insights/leaks")
 async def leaks(ctx: Ctx = Depends(require("view_dashboard"))):
     items = await I.leaks(ctx.org_id)
-    return {"items": items, "total_monthly": round(sum(i["amount_jod"] or 0 for i in items if i["kind"] not in ("dead_stock", "expiring")), 2),
-            "tied_up": round(sum(i["amount_jod"] or 0 for i in items if i["kind"] in ("dead_stock", "expiring")), 2)}
+    return {"items": items,
+            "total_monthly": round(sum(i["amount_jod"] or 0 for i in items if i["kind"] not in _NOT_MONTHLY), 2),
+            "tied_up": round(sum(i["amount_jod"] or 0 for i in items if i["kind"] in _TIED_UP), 2)}
 
 
 @router.get("/insights/forecast")

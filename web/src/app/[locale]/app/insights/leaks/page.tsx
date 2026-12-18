@@ -10,7 +10,11 @@ import { Badge, Button, Card, Empty, Skeleton } from "@/components/ui";
 import { SeverityBadge, ShareBar } from "@/components/insights/common";
 import type { Leak, LeakItem, LeakKind, Leaks } from "@/components/insights/types";
 
-const ONE_OFF: LeakKind[] = ["dead_stock", "expiring"];
+// Stock value, not a monthly rate: shown as an amount, never multiplied by 12.
+const TIED_UP: LeakKind[] = ["dead_stock", "expiring"];
+// Missing stock is neither — a measured past loss. It keeps its own figure and
+// stays out of the monthly total (api/app/routers/insights.py agrees).
+const ONE_OFF: LeakKind[] = [...TIED_UP, "shrinkage"];
 
 const KIND: Record<LeakKind, { en: string; ar: string; icon: React.ComponentType<{ size?: number; className?: string }>; doEn: string; doAr: string; fixEn: string; fixAr: string }> = {
   dead_stock: { en: "Dead stock", ar: "بضاعة راكدة", icon: PackageX, fixEn: "See dead stock", fixAr: "شوف البضاعة الراكدة",
@@ -145,7 +149,8 @@ function LeakCard({ l, id, defaultOpen }: { l: Leak; id: string; defaultOpen: bo
         <div className="flex shrink-0 flex-row items-center justify-between gap-3 sm:flex-col sm:items-end">
           <div className="sm:text-end">
             <Money v={l.amount_jod} decimals={0} className="font-serif text-[26px] leading-none text-ink" />
-            <p className="mt-1 text-[12px] text-ink-3">{oneOff ? tx("tied up (one-off)", "عالقة (مرة وحدة)") : tx("per month", "بالشهر")}</p>
+            <p className="mt-1 text-[12px] text-ink-3">{!oneOff ? tx("per month", "بالشهر")
+              : l.kind === "shrinkage" ? tx("missing (measured)", "مفقود (مقاس)") : tx("tied up (one-off)", "عالقة (مرة وحدة)")}</p>
           </div>
           <Button size="sm" href={`/${locale}${l.link}`}>{tx(k.fixEn, k.fixAr)}<Arrow size={14} /></Button>
         </div>
