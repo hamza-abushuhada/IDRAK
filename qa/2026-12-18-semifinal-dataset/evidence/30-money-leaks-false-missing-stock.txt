@@ -1,0 +1,38 @@
+Captured 2026-12-18 from https://idrak.online/en/app/insights/leaks (org: semifinal)
+Independent context: total net sales for the WHOLE 472-day period = JD 483,400.550 (~JD 31,000/month).
+
+MONEY LEAK DETECTOR — "Where you're losing money"
+
+Leaking every month (estimate)
+  ~ JD 83,495 / month
+  plus JD 0 tied up in stock that isn't moving or is about to expire.
+  "That's about JD 1,001,944 a year if nothing changes."
+
+7 findings - monthly leak by type
+  Missing stock               JD 83,090
+  Best sellers out of stock   JD 283
+  Cashier discounts & voids   JD 93
+  Sold below cost             JD 30
+
+MISSING STOCK / High  - JD 262,596 missing at عمان - خلدا   -> JD 21,883 per month (217 items)
+MISSING STOCK / High  - JD 253,649 missing at الزرقاء - السوق -> JD 21,137 per month (218 items)
+MISSING STOCK / High  - JD 243,628 missing at عمان - وسط البلد -> JD 20,302 per month (214 items)
+MISSING STOCK / High  - JD 237,206 missing at إربد - الحي الشرقي -> JD 19,767 per month (214 items)
+   TOTAL "missing": JD 997,079
+   Copy shown to the merchant: "Counted stock is lower than (received - sold) for N items.
+   Typical causes: theft of small high-value items, unrecorded damage, receiving errors."
+
+CASHIER DISCOUNTS & VOIDS / High
+  "كاشير 1-05 أحمد (عمان - وسط البلد) gives 6.4% discounts vs 0.3% for others"
+  151 discounted sales, 0 voids in 90 days.
+  VERDICT: CORRECT. Independent: 6.46% vs 0.29% for all others, last 90 days.
+
+SOLD BELOW COST / High - "3 products are sold below cost"
+  VERDICT: CORRECT. Independent: exactly 3 SKUs (SKU-00007, SKU-00074, SKU-00130).
+
+ROOT CAUSE OF THE FALSE ALARM
+  Purchases imported: JD 1,548,865 (4,100 invoices back to 2025).
+  Cost of goods actually sold:   JD 370,012.
+  Stock count supplied: a single point-in-time snapshot from 02_products_stock.csv.
+  => (received - sold) ~ JD 1.18M vs a snapshot worth ~JD 222K; the gap is reported as theft.
+  No opening-balance concept and no "stock counted as of" date.
