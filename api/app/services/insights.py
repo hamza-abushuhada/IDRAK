@@ -103,8 +103,10 @@ async def dashboard(org_id: str, days: int = 30, branch_id: str | None = None,
                    (select count(*) from s where status='void') voids,
                    (select count(*) from s where status='returned') returns,
                    (select count(distinct customer_id) from s where status='completed') customers,
-                   (select coalesce(sum(si.line_total - si.unit_cost*si.quantity),0) from sale_items si join s on s.id=si.sale_id where s.status='completed' or s.lab_flip) gross_profit,
-                   (select coalesce(sum((si.line_total - si.unit_cost*si.quantity)*s.sg),0) from sale_items si join s on s.id=si.sale_id) profit,
+                   ((select coalesce(sum(s.subtotal - s.discount),0) from s where s.status='completed' or s.lab_flip)
+                    - (select coalesce(sum(si.unit_cost*si.quantity),0) from sale_items si join s on s.id=si.sale_id where s.status='completed' or s.lab_flip)) gross_profit,
+                   ((select coalesce(sum((s.subtotal - s.discount)*s.sg),0) from s)
+                    - (select coalesce(sum(si.unit_cost*si.quantity*s.sg),0) from sale_items si join s on s.id=si.sale_id)) profit,
                    (select coalesce(sum(si.quantity*s.sg),0) from sale_items si join s on s.id=si.sale_id) units
         """, org_id, a, b, *bargs)
         # revenue = NET sales (after returns); basket = average ticket of completed sales.
@@ -119,18 +121,20 @@ async def dashboard(org_id: str, days: int = 30, branch_id: str | None = None,
 
     q_series = db.fetch(f"""
         select amman_date(s.sold_at) d, sum(s.total*{N.SIGN}) revenue, count(*) filter (where s.status='completed') tx,
-               sum({N.SIGN}*(select coalesce(sum(si.line_total - si.unit_cost*si.quantity),0) from sale_items si where si.sale_id=s.id)) profit
+               sum({N.SIGN}*{N.SALE_PROFIT}) profit
         from sales s where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
         group by 1 order by 1""", org_id, start, end, *bargs)
     q_top = db.fetch(f"""
-        select p.id, p.name, p.name_ar, sum(si.quantity*{N.SIGN}) qty, sum(si.line_total*{N.SIGN}) revenue,
-               sum((si.line_total - si.unit_cost*si.quantity)*{N.SIGN}) profit
+        select p.id, p.name, p.name_ar, sum(si.quantity*{N.SIGN}) qty, sum({N.NET_LINE}*{N.SIGN}) revenue,
+               sum({N.LINE_PROFIT}*{N.SIGN}) profit
         from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id
+        join {N.line_gross()} lg on lg.sale_id=si.sale_id
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
         group by 1,2,3 order by revenue desc limit 10""", org_id, start, end, *bargs)
     q_cats = db.fetch(f"""
-        select c.name, c.name_ar, sum(si.line_total*{N.SIGN}) revenue, sum((si.line_total - si.unit_cost*si.quantity)*{N.SIGN}) profit
+        select c.name, c.name_ar, sum({N.NET_LINE}*{N.SIGN}) revenue, sum({N.LINE_PROFIT}*{N.SIGN}) profit
         from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id join categories c on c.id=p.category_id
+        join {N.line_gross()} lg on lg.sale_id=si.sale_id
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
         group by 1,2 order by revenue desc""", org_id, start, end, *bargs)
     q_heat = db.fetch(f"""
@@ -141,7 +145,7 @@ async def dashboard(org_id: str, days: int = 30, branch_id: str | None = None,
     # توحيد القنوات: كل فاتورة مكتملة في قناة واحدة، فمجموع القنوات = الإجمالي (بلا ازدواج).
     # القيم: in_store (كاشير)، online (متجر)، other (مصدر آخر)، direct (إدخال/استيراد مباشر).
     q_channels = db.fetch(f"""select coalesce(s.channel,'direct') channel, count(*) filter (where s.status='completed') tx, sum(s.total*{N.SIGN}) revenue,
-            sum({N.SIGN}*(select coalesce(sum(si.line_total - si.unit_cost*si.quantity),0) from sale_items si where si.sale_id=s.id)) profit
+            sum({N.SIGN}*{N.SALE_PROFIT}) profit
         from sales s where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
         group by 1 order by revenue desc""", org_id, start, end, *bargs)
     q_branches = db.fetch(f"""
@@ -729,9 +733,15 @@ async def attribute_breakdown(org_id: str, key: str, days: int = 30, branch_id: 
         extra += f" and s.branch_id = ${len(args)}"
     base = f"""from sale_items si join sales s on s.id=si.sale_id
                where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3{extra}"""
+    # الإيراد والربح بعقد salesnet نفسه — الخصم بينزل مرة وحدة — فمقام
+    # التوزيع لازم ينضمّ هون كمان. استعلام التغطية تحت بيعدّ أسطر بس، فما
+    # بده المقام ولا بصير ينضاف إله (بيضاعف العدّ).
+    money_base = f"""from sale_items si join sales s on s.id=si.sale_id
+               join {N.line_gross()} lg on lg.sale_id=si.sale_id
+               where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3{extra}"""
     rows = await db.fetch(f"""select {col(key)}->>$4 value, count(*) lines, sum(si.quantity*{N.SIGN}) qty,
-            sum(si.line_total*{N.SIGN}) revenue, sum((si.line_total - si.unit_cost*si.quantity)*{N.SIGN}) profit
-        {base} and {col(key)}->>$4 is not null group by 1 order by revenue desc limit 60""", *args)
+            sum({N.NET_LINE}*{N.SIGN}) revenue, sum({N.LINE_PROFIT}*{N.SIGN}) profit
+        {money_base} and {col(key)}->>$4 is not null group by 1 order by revenue desc limit 60""", *args)
     cov = await db.fetchrow(f"select count(*) lines, count(*) filter (where {col(key)} ? $4) with_value {base}", *args)
     return {"key": key, "range": {"start": start.isoformat(), "end": end.isoformat()},
             "items": [{"value": r["value"], "lines": r["lines"], "qty": _r(r["qty"], 1), "revenue": _r(r["revenue"], 2),
