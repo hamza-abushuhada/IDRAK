@@ -1,5 +1,6 @@
 from functools import lru_cache
 import datetime as dt
+import hashlib
 import json
 import logging
 import re
@@ -235,9 +236,10 @@ async def _create_upload(ctx: Ctx, filename: str, data: bytes, source: str = "up
     # The business type, read from the headers and the first rows; the user can change it on the mapping step.
     prior = await _industry_prior(ctx.org_id)
     mapping[SEC.SECTOR_KEY] = {"detected": SEC.detect(headers, rows, prior)}
-    uid = await db.fetchval("""insert into uploads(org_id,uploaded_by,batch_id,file_name,file_size,source,entity,sheet_name,row_count,column_count,columns,mapping,status)
-                               values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'mapped') returning id""",
-                            ctx.org_id, ctx.user.id, batch_id, filename, len(data), source, entity, sheets[0] if sheets else None, len(rows), len(headers), headers, mapping)
+    uid = await db.fetchval("""insert into uploads(org_id,uploaded_by,batch_id,file_name,file_size,source,entity,sheet_name,row_count,column_count,columns,mapping,status,content_hash)
+                               values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'mapped',$13) returning id""",
+                            ctx.org_id, ctx.user.id, batch_id, filename, len(data), source, entity, sheets[0] if sheets else None, len(rows), len(headers), headers, mapping,
+                            content_hash(headers, rows))
     safe_rows = [[v if isinstance(v, (int, float, str)) or v is None else str(v) for v in r] for r in rows]
     await db.execute("insert into upload_data(upload_id, org_id, raw_rows) values($1,$2,$3)", uid, ctx.org_id, safe_rows)
     await db.audit(ctx.org_id, ctx.user.id, "upload.created", "upload", str(uid), {"file": filename, "rows": len(rows)})
@@ -325,6 +327,21 @@ def _column_index(upload: dict, field: str) -> int | None:
 def _valid_barcode(value: str) -> bool:
     digits = re.sub(r"\D", "", value)
     return 8 <= len(digits) <= 14 and len(set(digits)) > 1
+
+
+def content_hash(headers: list[str], rows: list[list]) -> str:
+    """A fingerprint of what the file says, not of its bytes or its name.
+
+    Excel rewrites bytes on every save and people rename exports ("sales (1).xlsx"),
+    so neither identifies a file. The parsed table does: the same export, renamed or
+    re-saved, hashes the same and the import refuses to write it twice.
+    """
+    h = hashlib.sha256()
+    h.update("\u0000".join(str(x or "").strip() for x in headers).encode("utf-8"))
+    for r in rows:
+        h.update(b"\n")
+        h.update("\u0000".join("" if v is None else str(v).strip() for v in r).encode("utf-8"))
+    return h.hexdigest()
 
 
 # SKUs a file writes where it has none: they identify nothing and must never join items.
@@ -890,7 +907,7 @@ class SkippedRow(Exception):
 
 @router.post("/runs/{run_id}/apply")
 async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
-    run = await db.fetchrow("""select r.*, u.columns, u.mapping, u.entity, u.file_name, u.batch_id
+    run = await db.fetchrow("""select r.*, u.columns, u.mapping, u.entity, u.file_name, u.batch_id, u.content_hash
                                from cleaning_runs r join uploads u on u.id=r.upload_id
                                where r.id=$1 and r.org_id=$2""", run_id, ctx.org_id)
     if not run:
@@ -1042,6 +1059,29 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                       "ar": "هالملف عم ينستورد هلأ. استنى لحد ما يخلص وبعدين حدّث الصفحة."}) from None
         if locked and locked["imported_at"] and not locked["reverted_at"]:
             raise HTTPException(409, "Already imported")
+        # The same file a second time, whatever it is called now (routers/data.py:
+        # content_hash). The advisory lock is per organization and per content, so two
+        # clicks or two tabs cannot both pass this check and both write the file; and
+        # because it is taken inside the transaction, the twin it looks for is either
+        # committed or not there at all.
+        if run.get("content_hash"):
+            await c.execute("select pg_advisory_xact_lock(hashtextextended($1, 0))",
+                            f"{ctx.org_id}:{run['content_hash']}")
+            twin = await c.fetchrow("""select u.file_name, r.imported_at
+                                       from cleaning_runs r join uploads u on u.id=r.upload_id
+                                       where r.org_id=$1 and u.content_hash=$2 and u.id <> $3
+                                         and r.imported_at is not null and r.reverted_at is null
+                                       order by r.imported_at limit 1""",
+                                    ctx.org_id, run.get("content_hash"), run["upload_id"])
+            if twin:
+                when = twin["imported_at"].date().isoformat()
+                raise HTTPException(409, {
+                    "code": "duplicate_file",
+                    "en": f"This file holds exactly the same rows as \"{twin['file_name']}\", imported on {when}. "
+                          "Importing it again would double those sales. Undo that import first, or upload the new rows only.",
+                    "ar": f"هذا الملف نفس صفوف \"{twin['file_name']}\" اللي انستورد بتاريخ {when}. "
+                          "استيراده مرة تانية بيضاعف نفس المبيعات. تراجع عن الاستيراد الأول، أو ارفع الصفوف الجديدة بس.",
+                    "file_name": twin["file_name"], "imported_at": when})
         # Keyed by place, so "فرع خلدا" in this file finds the existing "Khalda" branch
         # instead of creating a second one (cleaning/arabic.py: place_key).
         branches: dict[str, str] = {}
@@ -1340,6 +1380,18 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                     continue
                 key = (invoice, (g(r, "date") or "")[:10], match_key(g(r, "branch") or ""))
                 groups[key].append((ri, r))
+            # Invoices this organization already has. Two files that overlap for a few
+            # days are normal (a monthly export after a weekly one): the days already
+            # imported are skipped with a reason instead of being written twice. The
+            # same number on another day, at another branch or from another source is
+            # another invoice and still imports — the number alone proves nothing.
+            already: set[tuple] = set()
+            if groups:
+                for row in await c.fetch(
+                        "select invoice_number, (sold_at at time zone interval '3 hours')::date d, branch_id"
+                        " from sales where org_id=$1 and invoice_number = any($2::text[])",
+                        ctx.org_id, sorted({k[0] for k in groups})):
+                    already.add((row["invoice_number"], row["d"], row["branch_id"]))
             for _, lines in groups.items():
                 ri0, r0 = lines[0]
                 # لو أي سطر بالفاتورة عليه علم مالي (تاريخ مستقبلي/إجمالي
@@ -1374,6 +1426,10 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                             pass
                     branch_name = g(r0, "branch")
                     br = await branch_id(branch_name) if branch_name else None
+                    if (inv, sold.date(), br) in already:
+                        stats["already_imported"] = stats.get("already_imported", 0) + 1
+                        raise SkippedRow(f"Invoice {inv} of {sold.date().isoformat()} is already in your data",
+                                         f"الفاتورة {inv} بتاريخ {sold.date().isoformat()} موجودة أصلاً ببياناتك", ri0)
                     emp = await employee_id(g(r0, "cashier"), br)
                     # The sale's customer, by phone. A phone not seen before is a new
                     # customer: sales used to link only to customers that already existed,
