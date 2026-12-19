@@ -218,8 +218,8 @@ class RealDatabase(unittest.IsolatedAsyncioTestCase):
         async with self.pool.acquire() as c:
             self.user = await c.fetchval("insert into auth.users(id) values(gen_random_uuid()) returning id")
             org = await c.fetchval("insert into organizations(name) values($1) returning id", name)
-            await c.execute("insert into profiles(id,email) values($1,$2) on conflict do nothing",
-                            self.user, f"{uuid.uuid4().hex[:8]}@example.test")
+            await c.execute("insert into profiles(id,full_name) values($1,'Synthetic User')"
+                            " on conflict do nothing", self.user)
             await c.execute("insert into memberships(org_id,user_id,role) values($1,$2,'owner')", org, self.user)
         return org
 
