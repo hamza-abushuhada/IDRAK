@@ -215,6 +215,15 @@ class Matcher:
         return None, 0
 
 
+def _norm_ids(values: frozenset[str] | set[str]) -> frozenset[str]:
+    return frozenset(match_key(v) or str(v).strip().lower() for v in values)
+
+
+def _ident_view(ident: dict[str, set[str]] | None) -> dict[str, list[str]]:
+    """A value's identity as the screen shows it: field -> the values seen, sorted."""
+    return {k: sorted(v)[:4] for k, v in sorted((ident or {}).items()) if v}
+
+
 def identities_clash(a: dict[str, set[str]] | None, b: dict[str, set[str]] | None) -> bool:
     """Whether the file itself says these two values are different records.
 
@@ -227,7 +236,9 @@ def identities_clash(a: dict[str, set[str]] | None, b: dict[str, set[str]] | Non
         return False
     for key, mine in a.items():
         theirs = b.get(key)
-        if mine and theirs and not (mine & theirs):
+        # Kept as the file wrote them, so the screen can show them; compared on the
+        # normalised form, so "MLK-FULL" and "mlk full" are one code.
+        if mine and theirs and not (_norm_ids(mine) & _norm_ids(theirs)):
             return True
     return False
 
@@ -336,6 +347,9 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
     flags: list[Flag] = []
     cell_rules: dict[tuple[int, int], list[str]] = defaultdict(list)
     clusters: list[dict] = []
+    # Names kept apart because the file identifies them differently, with the values
+    # that say so: the review screen shows them next to the name.
+    conflicts: list[dict] = []
 
     def record(ri, ci, new, rule, conf=1.0, group=None):
         if rule:
@@ -371,7 +385,7 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
             for f, fci in cols.items():
                 cell = clean_text(raw[ri][fci])
                 if cell and not is_null(raw[ri][fci]):
-                    per.setdefault(f, set()).add(match_key(cell) or cell.lower())
+                    per.setdefault(f, set()).add(cell)
         return out
 
     def number(ri, ci):
@@ -576,6 +590,10 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
                 for ri in range(n):
                     if ri not in blank and raw[ri][ci] in clashing:
                         flags.append(Flag(ri, h, raw[ri][ci], "identity_conflict"))
+                for v in sorted(clashing):
+                    conflicts.append({"column": h, "field": f, "value": v, "identity": _ident_view(ident.get(v)),
+                                      "rows": counts.get(v, 0),
+                                      "others": sorted(o for o in clashing if o != v and match_key(o) == match_key(v))[:5]})
             unknown: set[str] = set()
             for v in counts:
                 mk = match_key(v)
@@ -635,7 +653,10 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
             for canon, members in groups.items():
                 if len(members) > 1:
                     clusters.append({"column": h, "field": f, "canonical": canon,
-                                     "variants": [{"value": m, "count": c} for m, c in members.most_common()],
+                                     # What the file says each spelling is, so two
+                                     # look-alike names can be told apart on screen.
+                                     "variants": [{"value": m, "count": c, "identity": _ident_view(ident.get(m))}
+                                                  for m, c in members.most_common()],
                                      "rows": sum(members.values())})
 
     _pair_languages(headers, fields, col_idx, clean, blank, ctx, record, clusters)
@@ -693,6 +714,11 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
         grp = None
         if rule in ("product_match", "person_match", "branch_map", "value_merge", "payment_map", "city_map", "memory"):
             grp = f"{h}::{clean[ri][ci]}"
+        elif rule in ("fils_detected", "fils_to_jd"):
+            # One group per row, so a line's price, total, cost and discount are turned
+            # into dinars together or not at all. Approving the price and leaving the
+            # total in fils would read as a 1000x discount on that line.
+            grp = f"fils::{ri}"
         conf = 1.0
         changes.append(Change(ri, h, raw[ri][ci], clean[ri][ci], rule, RULES[rule][2], conf, grp))
 
@@ -767,6 +793,7 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
         "flags": [asdict(fl) for fl in flags],
         "issues": issues,
         "clusters": sorted(clusters, key=lambda c: -c["rows"])[:60],
+        "conflicts": sorted(conflicts, key=lambda c: -c["rows"])[:60],
         "clean_rows": kept,
         "removed_rows": sorted(removed),
     }

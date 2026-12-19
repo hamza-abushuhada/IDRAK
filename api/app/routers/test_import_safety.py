@@ -45,7 +45,7 @@ class Answering(FakeConn):
     async def fetchrow(self, sql, *args):
         if "for update nowait" in sql:
             return {"imported_at": None, "reverted_at": None} if self._locked else None
-        if "u.content_hash" in sql:
+        if "u.content_hash = $2" in sql:
             return self._twin
         return None
 
@@ -78,9 +78,9 @@ async def run_import(conn, rows=ROWS, headers=H, fields=F, entity="sales", chang
         return await data.apply_run("r1", CTX)
 
 
-def change(row, column, old, new, rule, status="proposed"):
+def change(row, column, old, new, rule, status="proposed", group=None):
     return {"row_index": row, "column_name": column, "old_value": old, "new_value": new,
-            "rule": rule, "status": status}
+            "rule": rule, "status": status, "group_key": group}
 
 
 class ContentFingerprint(unittest.TestCase):
@@ -99,6 +99,46 @@ class ContentFingerprint(unittest.TestCase):
 
     def test_a_different_column_order_is_a_different_file(self):
         self.assertNotEqual(data.content_hash(list(reversed(H)), ROWS), data.content_hash(H, ROWS))
+
+
+class BeforeTheMigration(unittest.IsolatedAsyncioTestCase):
+    """Released ahead of migration 017, the app must still take files.
+
+    An INSERT naming uploads.content_hash on a database without the column fails, and
+    with it every upload. The column is asked for once instead, the insert leaves it
+    out while it is missing, and the duplicate-file guard waits.
+    """
+
+    def setUp(self):
+        data._HASH_COLUMN = None
+
+    def tearDown(self):
+        data._HASH_COLUMN = None
+
+    async def test_the_insert_leaves_the_column_out_until_it_exists(self):
+        fetchval = mock.AsyncMock(side_effect=[None, "u1"])  # the column is not there, then the insert
+        with mock.patch.object(data.db, "fetchval", fetchval):
+            self.assertFalse(await data.uploads_have_hash())
+            cols = "with hash" if await data.uploads_have_hash() else "without"
+        self.assertEqual(cols, "without")
+
+    async def test_a_missing_column_is_re_checked_so_the_guard_starts_by_itself(self):
+        with mock.patch.object(data.db, "fetchval", mock.AsyncMock(return_value=None)):
+            self.assertFalse(await data.uploads_have_hash())
+        data._HASH_COLUMN = (False, data.time.monotonic() - data._HASH_RECHECK - 1)
+        with mock.patch.object(data.db, "fetchval", mock.AsyncMock(return_value=1)):
+            self.assertTrue(await data.uploads_have_hash())
+
+    async def test_the_import_runs_with_no_hash_and_writes_the_sales(self):
+        conn = Answering()
+        res = await run_import(conn, content=False)
+        self.assertEqual(res["imported"]["sales"], 2)
+        self.assertEqual(conn.advisory, [])  # no guard, and no error either
+
+    def test_the_run_is_read_through_to_jsonb_so_one_statement_fits_both_schemas(self):
+        import inspect
+        src = inspect.getsource(data.apply_run)
+        self.assertIn("to_jsonb(u) ->> 'content_hash'", src)
 
 
 class TheSameFileTwice(unittest.IsolatedAsyncioTestCase):
@@ -214,6 +254,49 @@ class ApprovalIsNotImplied(unittest.IsolatedAsyncioTestCase):
         conn = Answering()
         await run_import(conn, changes=[change(0, "Unit Price", "1.250", "0.00125", "fils_detected")])
         self.assertEqual([Decimal(str(i["unit_price"])) for i in conn.copies["sale_items"]][0], Decimal("1.250"))
+
+
+class FilsIsOneUnitPerLine(unittest.IsolatedAsyncioTestCase):
+    """A line's amounts move to dinars together, or stay as the file wrote them."""
+
+    # 2 x 1250 fils = 2500: price, cost and total all written in fils on row 0.
+    ROWS = [["1", "2026-01-05", "Main", "Whole Milk 1L", "2", "1250", "900", "", ""]]
+
+    def _fils(self, status_price, status_cost):
+        return [change(0, "Unit Price", "1250", "1.250", "fils_detected", status_price, "fils::0"),
+                change(0, "Cost", "900", "0.900", "fils_detected", status_cost, "fils::0")]
+
+    async def test_approving_the_whole_line_converts_all_of_it(self):
+        conn = Answering()
+        await run_import(conn, rows=self.ROWS, changes=self._fils("approved", "approved"))
+        line = conn.copies["sale_items"][0]
+        self.assertEqual(Decimal(str(line["unit_price"])), Decimal("1.250"))
+        self.assertEqual(Decimal(str(line["unit_cost"])), Decimal("0.900"))
+
+    async def test_one_amount_left_unanswered_holds_the_whole_line(self):
+        conn = Answering()
+        await run_import(conn, rows=self.ROWS, changes=self._fils("approved", "proposed"))
+        line = conn.copies["sale_items"][0]
+        self.assertEqual(Decimal(str(line["unit_price"])), Decimal("1250"))
+        self.assertEqual(Decimal(str(line["unit_cost"])), Decimal("900"))
+
+    async def test_one_amount_rejected_holds_the_whole_line(self):
+        conn = Answering()
+        await run_import(conn, rows=self.ROWS, changes=self._fils("approved", "rejected"))
+        self.assertEqual(Decimal(str(conn.copies["sale_items"][0]["unit_price"])), Decimal("1250"))
+
+    async def test_the_engine_puts_a_line_s_amounts_in_one_group(self):
+        from app.cleaning import engine
+        h = ["Invoice No", "Date", "Item", "Qty", "Unit Price", "Total"]
+        m = {"Invoice No": "invoice_number", "Date": "date", "Item": "product", "Qty": "quantity",
+             "Unit Price": "unit_price", "Total": "total"}
+        rows = [["1", "2026-01-05", "بيبسي 330 مل", "1", "350", "350"],
+                ["2", "2026-01-05", "بيبسي 330 مل", "1", "0.350", "0.350"],
+                ["3", "2026-01-06", "بيبسي 330 مل", "2", "0.350", "0.700"]]
+        res = engine.run(h, rows, m)
+        fils = [c for c in res["changes"] if c["rule"] == "fils_detected"]
+        self.assertTrue(fils)
+        self.assertEqual({c["group"] for c in fils}, {"fils::0"})
 
 
 class CustomerIdentity(unittest.TestCase):

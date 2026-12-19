@@ -1,0 +1,437 @@
+"""The import against a real PostgreSQL: migration 017 and the twelve scenarios.
+
+    $env:IDRAK_TEST_DATABASE_URL = "postgresql://postgres:postgres@localhost:5432/postgres"
+    cd api; python -m unittest app.routers.test_import_integration
+
+WITHOUT that variable every test here is SKIPPED. The unit tests answer the
+import's queries from a fake connection: they prove what SQL is sent, not what
+PostgreSQL does with it. Only this file proves the migration applies to a
+database that already holds rows, that the fingerprint index is used, that the
+advisory lock really serialises two imports, and that undo puts values back.
+Treat a skipped run as "not verified", never as a pass.
+
+It never touches production. It creates its own database (idrak_test_<random>),
+applies db/migrations in order to it, runs on synthetic data only, and drops the
+database at the end. IDRAK_TEST_DATABASE_URL must not point at production; a URL
+whose database name is not postgres/template1/idrak_test* is refused below.
+"""
+
+import asyncio
+import datetime as dt
+import os
+import re
+import types
+import unittest
+import uuid
+from decimal import Decimal
+from pathlib import Path
+from unittest import mock
+
+import asyncpg
+from fastapi import HTTPException
+
+from app.cleaning.fields import ENTITY_KEY, field_signature
+from app.routers import data
+from app.services import ai
+
+ADMIN_URL = os.getenv("IDRAK_TEST_DATABASE_URL", "")
+MIGRATIONS = Path(__file__).resolve().parents[2] / "db" / "migrations"
+# A database this suite is allowed to connect to as the admin, to create its own from.
+_ALLOWED_ADMIN_DB = re.compile(r"^(postgres|template1|idrak_test[\w]*)$")
+
+
+def _admin_db(url: str) -> str:
+    return url.rstrip("/").rsplit("/", 1)[-1].split("?")[0]
+
+
+def _reason() -> str | None:
+    if not ADMIN_URL:
+        return "IDRAK_TEST_DATABASE_URL is not set: no real PostgreSQL to verify against"
+    if not _ALLOWED_ADMIN_DB.match(_admin_db(ADMIN_URL)):
+        return (f"refusing to use database {_admin_db(ADMIN_URL)!r}: point IDRAK_TEST_DATABASE_URL at a "
+                "throwaway server (postgres/template1/idrak_test*), never at production")
+    return None
+
+
+SKIP = _reason()
+
+# Synthetic data only. Three milks that look alike, one name under two barcodes.
+SALES_H = ["Invoice No", "Date", "Branch", "Item", "Barcode", "SKU", "Qty", "Unit Price", "Cost"]
+SALES_F = {"Invoice No": "invoice_number", "Date": "date", "Branch": "branch", "Item": "product",
+           "Barcode": "barcode", "SKU": "sku", "Qty": "quantity", "Unit Price": "unit_price", "Cost": "cost"}
+MILK_ROWS = [
+    ["1001", "2026-01-05", "Main", "حليب كامل الدسم 1 لتر", "6281000011", "MLK-FULL", "2", "1.250", "0.900"],
+    ["1002", "2026-01-05", "Main", "حليب قليل الدسم 1 لتر", "6281000012", "MLK-LOW", "1", "1.250", "0.900"],
+    ["1003", "2026-01-05", "Main", "حليب خالي الدسم 1 لتر", "6281000013", "MLK-SKIM", "1", "1.350", "0.950"],
+]
+PRODUCTS_H = ["Item", "Barcode", "SKU", "Cost", "Price", "Stock", "Minimum Stock", "Branch"]
+PRODUCTS_F = {"Item": "product", "Barcode": "barcode", "SKU": "sku", "Cost": "cost", "Price": "unit_price",
+              "Stock": "stock", "Minimum Stock": "minimum_stock", "Branch": "branch"}
+
+
+def mapping_of(fields, entity):
+    m = {h: {"field": f, "confidence": 1.0, "source": "user"} for h, f in fields.items()}
+    m[ENTITY_KEY] = {"entity": entity, "fields": field_signature(m)}
+    return m
+
+
+@unittest.skipIf(SKIP, SKIP or "")
+class RealDatabase(unittest.IsolatedAsyncioTestCase):
+    """One throwaway database per test class run, built from db/migrations."""
+
+    db_name = ""
+    url = ""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.db_name = f"idrak_test_{uuid.uuid4().hex[:10]}"
+        cls.url = ADMIN_URL.rstrip("/").rsplit("/", 1)[0] + "/" + cls.db_name
+        asyncio.run(cls._build())
+
+    @classmethod
+    def tearDownClass(cls):
+        asyncio.run(cls._drop())
+
+    @classmethod
+    async def _build(cls):
+        admin = await asyncpg.connect(ADMIN_URL)
+        try:
+            await admin.execute(f'create database "{cls.db_name}"')
+        finally:
+            await admin.close()
+        conn = await asyncpg.connect(cls.url)
+        try:
+            # Supabase gives the app auth.users; a bare server needs the stub the
+            # foreign keys point at.
+            await conn.execute("create schema if not exists auth;"
+                               " create table if not exists auth.users (id uuid primary key);")
+            await cls._migrate(conn, up_to="016")
+        finally:
+            await conn.close()
+
+    @classmethod
+    async def _migrate(cls, conn, up_to: str | None = None):
+        """Apply the migrations in name order, optionally stopping before a prefix."""
+        await conn.execute("create table if not exists schema_migrations (name text primary key,"
+                           " applied_at timestamptz default now())")
+        done = {r["name"] for r in await conn.fetch("select name from schema_migrations")}
+        for f in sorted(MIGRATIONS.glob("*.sql")):
+            if f.name in done:
+                continue
+            if up_to and f.name[:3] > up_to:
+                continue
+            async with conn.transaction():
+                await conn.execute(f.read_text(encoding="utf-8"))
+                await conn.execute("insert into schema_migrations(name) values($1)", f.name)
+
+    @classmethod
+    async def _drop(cls):
+        admin = await asyncpg.connect(ADMIN_URL)
+        try:
+            await admin.execute("select pg_terminate_backend(pid) from pg_stat_activity where datname=$1", cls.db_name)
+            await admin.execute(f'drop database if exists "{cls.db_name}"')
+        finally:
+            await admin.close()
+
+    async def asyncSetUp(self):
+        self.pool = await asyncpg.create_pool(self.url, min_size=1, max_size=6, init=data.db._init_conn)
+        self._pool_patch = mock.patch.object(data.db, "_pool", self.pool)
+        self._pool_patch.start()
+        data._HASH_COLUMN = None
+        self.ai_patch = mock.patch.object(ai, "available", return_value=False)
+        self.ai_patch.start()
+        self.org = await self._org()
+        self.ctx = types.SimpleNamespace(org_id=str(self.org), role="owner",
+                                         user=types.SimpleNamespace(id=str(self.user)), can=lambda p: True)
+
+    async def asyncTearDown(self):
+        self.ai_patch.stop()
+        self._pool_patch.stop()
+        await self.pool.close()
+        data._HASH_COLUMN = None
+
+    async def _org(self, name="Synthetic Co"):
+        async with self.pool.acquire() as c:
+            self.user = await c.fetchval("insert into auth.users(id) values(gen_random_uuid()) returning id")
+            org = await c.fetchval("insert into organizations(name) values($1) returning id", name)
+            await c.execute("insert into profiles(id,email) values($1,$2) on conflict do nothing",
+                            self.user, f"{uuid.uuid4().hex[:8]}@example.test")
+            await c.execute("insert into memberships(org_id,user_id,role) values($1,$2,'owner')", org, self.user)
+        return org
+
+    # ── helpers that drive the real endpoints ────────────────────────────────
+
+    async def upload(self, headers, rows, fields, entity, name="file.csv", ctx=None):
+        ctx = ctx or self.ctx
+        up = await data._create_upload(ctx, name, _csv(headers, rows))
+        upload_id = up["id"]
+        async with self.pool.acquire() as c:
+            await c.execute("update uploads set mapping=$2, entity=$3 where id=$1",
+                            upload_id, mapping_of(fields, entity), entity)
+        return str(upload_id)
+
+    async def clean(self, upload_id, ctx=None):
+        run = await data.clean(upload_id, ctx or self.ctx)
+        return str(run["id"])
+
+    async def decide(self, run_id, **body):
+        return await data.decide(run_id, data.Decision(**body), self.ctx)
+
+    async def apply(self, run_id, ctx=None):
+        return await data.apply_run(run_id, ctx or self.ctx)
+
+    async def one(self, sql, *args):
+        async with self.pool.acquire() as c:
+            return await c.fetchval(sql, *args)
+
+    async def many(self, sql, *args):
+        async with self.pool.acquire() as c:
+            return [dict(r) for r in await c.fetch(sql, *args)]
+
+
+def _csv(headers, rows) -> bytes:
+    out = [",".join(f'"{h}"' for h in headers)]
+    out += [",".join(f'"{v}"' for v in r) for r in rows]
+    return ("\n".join(out)).encode("utf-8")
+
+
+@unittest.skipIf(SKIP, SKIP or "")
+class Migration017(RealDatabase):
+    """It must add, never change or remove, and must apply to a database with rows."""
+
+    async def test_it_applies_over_existing_rows_and_keeps_them(self):
+        up = await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales", "before.csv")
+        before = await self.many("select id, file_name, row_count, columns from uploads order by created_at")
+        self.assertEqual(await self.one("select count(*) from information_schema.columns"
+                                        " where table_name='uploads' and column_name='content_hash'"), 0)
+        async with self.pool.acquire() as c:
+            await self._migrate(c)
+        after = await self.many("select id, file_name, row_count, columns from uploads order by created_at")
+        self.assertEqual(before, after)      # nothing rewritten
+        self.assertIsNone(await self.one("select content_hash from uploads where id=$1", uuid.UUID(up)))
+
+    async def test_it_only_adds_a_nullable_column_and_an_index(self):
+        async with self.pool.acquire() as c:
+            await self._migrate(c)
+        col = await self.many("""select data_type, is_nullable, column_default from information_schema.columns
+                                 where table_name='uploads' and column_name='content_hash'""")
+        self.assertEqual(col, [{"data_type": "text", "is_nullable": "YES", "column_default": None}])
+        self.assertEqual(await self.one("select count(*) from pg_indexes where indexname='uploads_org_content_hash'"), 1)
+
+    async def test_running_it_twice_changes_nothing(self):
+        async with self.pool.acquire() as c:
+            await self._migrate(c)
+            await c.execute((MIGRATIONS / "017_import_safety.sql").read_text(encoding="utf-8"))
+        self.assertEqual(await self.one("select count(*) from information_schema.columns"
+                                        " where table_name='uploads' and column_name='content_hash'"), 1)
+
+    async def test_the_app_works_before_the_migration_and_guards_after_it(self):
+        # Before: an upload and an import still go through, with no guard.
+        up = await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales", "pre.csv")
+        res = await self.apply(await self.clean(up))
+        self.assertEqual(res["imported"]["sales"], 3)
+        async with self.pool.acquire() as c:
+            await self._migrate(c)
+        data._HASH_COLUMN = None
+        # After: the same rows under another name are refused.
+        again = await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales", "post.csv")
+        run2 = await self.clean(again)
+        res2 = await self.apply(run2)   # the pre-migration upload has no hash to match
+        self.assertEqual(res2["imported"]["already_imported"], 3)
+
+
+@unittest.skipIf(SKIP, SKIP or "")
+class Scenarios(RealDatabase):
+    """The twelve cases, each against real tables."""
+
+    @classmethod
+    async def _build(cls):
+        await super()._build()
+        conn = await asyncpg.connect(cls.url)
+        try:
+            await cls._migrate(conn)   # 017 included
+        finally:
+            await conn.close()
+
+    # 1. a products file of look-alike milks
+    async def test_different_milks_become_different_products(self):
+        rows = [["حليب كامل الدسم 1 لتر", "6281000011", "MLK-FULL", "0.900", "1.250", "10", "5", "Main"],
+                ["حليب قليل الدسم 1 لتر", "6281000012", "MLK-LOW", "0.900", "1.250", "8", "5", "Main"],
+                ["حليب خالي الدسم 1 لتر", "6281000013", "MLK-SKIM", "0.950", "1.350", "6", "5", "Main"]]
+        await self.apply(await self.clean(await self.upload(PRODUCTS_H, rows, PRODUCTS_F, "products")))
+        names = await self.many("select name from products where org_id=$1 order by name", self.org)
+        self.assertEqual(len(names), 3, names)
+
+    # 2. one name, two barcodes
+    async def test_one_name_under_two_barcodes_is_two_items(self):
+        rows = [["حليب 1 لتر", "6281000077", "", "0.900", "1.450", "", "", ""],
+                ["حليب 1 لتر", "6281000088", "", "1.000", "1.650", "", "", ""]]
+        res = await self.apply(await self.clean(await self.upload(PRODUCTS_H, rows, PRODUCTS_F, "products")))
+        self.assertEqual(res["imported"]["products_created"], 2)
+        self.assertEqual(await self.one("select count(distinct barcode) from products where org_id=$1", self.org), 2)
+
+    # 3. two identical, genuine lines on one invoice
+    async def test_two_identical_lines_keep_both_quantities(self):
+        line = ["1003", "2026-01-05", "Main", "بيبسي 330 مل", "5449000011", "PEP", "1", "0.350", "0.220"]
+        run = await self.clean(await self.upload(SALES_H, [line, list(line)], SALES_F, "sales"))
+        res = await self.apply(run)
+        self.assertEqual(res["imported"]["lines"], 2)
+        self.assertEqual(await self.one("select sum(quantity) from sale_items where org_id=$1", self.org), 2)
+        self.assertEqual(res["not_applied"].get("duplicate_row"), 1)
+
+    # 4. the same file twice under another name
+    async def test_the_same_file_renamed_is_refused(self):
+        await self.apply(await self.clean(await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales", "january.csv")))
+        run2 = await self.clean(await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales", "january (1).csv"))
+        with self.assertRaises(HTTPException) as cm:
+            await self.apply(run2)
+        self.assertEqual(cm.exception.detail["code"], "duplicate_file")
+        self.assertEqual(await self.one("select count(*) from sales where org_id=$1", self.org), 3)
+
+    # 5. two concurrent requests for one file
+    async def test_two_concurrent_imports_write_the_file_once(self):
+        run = await self.clean(await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales"))
+        results = await asyncio.gather(self.apply(run), self.apply(run), return_exceptions=True)
+        ok = [r for r in results if not isinstance(r, Exception)]
+        failed = [r for r in results if isinstance(r, HTTPException)]
+        self.assertEqual(len(ok), 1, results)
+        self.assertEqual(len(failed), 1, results)
+        self.assertEqual(await self.one("select count(*) from sales where org_id=$1", self.org), 3)
+
+    # 6 & 7. a later file with old and new invoices, and new lines on an invoice already there
+    async def test_a_later_file_imports_its_new_invoices_and_skips_the_old(self):
+        await self.apply(await self.clean(await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales", "week1.csv")))
+        more = MILK_ROWS + [
+            ["1004", "2026-01-06", "Main", "أرز بسمتي 5 كغ", "", "RICE", "1", "7.500", "5.000"],
+            ["1005", "2026-01-07", "Main", "زيت ذرة 1 لتر", "", "OIL", "2", "2.100", "1.500"]]
+        res = await self.apply(await self.clean(await self.upload(SALES_H, more, SALES_F, "sales", "month.csv")))
+        self.assertEqual(res["imported"]["sales"], 2)
+        self.assertEqual(res["imported"]["already_imported"], 3)
+        self.assertEqual(await self.one("select count(*) from sales where org_id=$1", self.org), 5)
+        # Nothing was skipped silently: every skipped invoice says why.
+        self.assertEqual(res["skipped"]["count"], 3)
+        for item in res["skipped"]["sample"]:
+            self.assertTrue(item["reason"] and item["reason_ar"], item)
+
+    async def test_a_new_line_on_an_invoice_already_imported_is_reported_not_dropped(self):
+        first = [["1001", "2026-01-05", "Main", "حليب كامل الدسم 1 لتر", "6281000011", "MLK-FULL", "2", "1.250", "0.900"]]
+        await self.apply(await self.clean(await self.upload(SALES_H, first, SALES_F, "sales", "a.csv")))
+        grown = first + [["1001", "2026-01-05", "Main", "بيبسي 330 مل", "5449000011", "PEP", "1", "0.350", "0.220"]]
+        res = await self.apply(await self.clean(await self.upload(SALES_H, grown, SALES_F, "sales", "b.csv")))
+        # The invoice is one record: its extra line is not written into the invoice that
+        # is already there, and the user is told, with the invoice number in the reason.
+        self.assertEqual(res["imported"]["sales"], 0)
+        self.assertEqual(res["skipped"]["count"], 1)
+        self.assertIn("1001", res["skipped"]["sample"][0]["reason"])
+        self.assertEqual(await self.one("select count(*) from sale_items where org_id=$1", self.org), 1)
+
+    # 8. the same number, day and branch from two sources
+    async def test_the_same_invoice_number_from_two_sources_on_one_day(self):
+        till1 = [["7", "2026-01-05", "Main", "حليب كامل الدسم 1 لتر", "6281000011", "MLK-FULL", "1", "1.250", "0.900"]]
+        till2 = [["7", "2026-01-05", "Main", "أرز بسمتي 5 كغ", "", "RICE", "1", "7.500", "5.000"]]
+        await self.apply(await self.clean(await self.upload(SALES_H, till1, SALES_F, "sales", "till1.csv")))
+        res = await self.apply(await self.clean(await self.upload(SALES_H, till2, SALES_F, "sales", "till2.csv")))
+        # Same number, same day, same branch: Idrak cannot tell a second till from a
+        # re-import, so it does not write it twice — and says so instead of dropping it.
+        self.assertEqual(res["imported"]["sales"], 0)
+        self.assertEqual(res["skipped"]["count"], 1)
+        self.assertIn("7", res["skipped"]["sample"][0]["reason"])
+
+    # 9. approving and rejecting a merge
+    async def test_a_merge_is_written_only_once_it_is_approved(self):
+        rows = [["بيبسي 330 مل", "5449000011", "PEP", "0.220", "0.350", "", "", ""],
+                ["بيبسى 330 مل", "", "", "0.220", "0.350", "", "", ""]]
+        up = await self.upload(PRODUCTS_H, rows, PRODUCTS_F, "products")
+        run = await self.clean(up)
+        res = await self.apply(run)
+        self.assertEqual(res["imported"]["products_created"], 2)     # not merged
+        self.assertTrue(res["not_applied"].get("product_match"))
+
+    async def test_an_approved_merge_writes_one_item(self):
+        rows = [["بيبسي 330 مل", "5449000011", "PEP", "0.220", "0.350", "", "", ""],
+                ["بيبسى 330 مل", "", "", "0.220", "0.350", "", "", ""]]
+        run = await self.clean(await self.upload(PRODUCTS_H, rows, PRODUCTS_F, "products"))
+        await self.decide(run, rule="product_match", status="approved")
+        res = await self.apply(run)
+        self.assertEqual(res["imported"]["products_created"], 1)
+
+    async def test_a_rejected_merge_stays_rejected(self):
+        rows = [["بيبسي 330 مل", "5449000011", "PEP", "0.220", "0.350", "", "", ""],
+                ["بيبسى 330 مل", "", "", "0.220", "0.350", "", "", ""]]
+        run = await self.clean(await self.upload(PRODUCTS_H, rows, PRODUCTS_F, "products"))
+        await self.decide(run, rule="product_match", status="rejected")
+        res = await self.apply(run)
+        self.assertEqual(res["imported"]["products_created"], 2)
+        self.assertEqual(await self.one("select count(*) from cleaning_changes where run_id=$1 and status='rejected'",
+                                        uuid.UUID(run)), 1)
+
+    # 10. undoing a stock import
+    async def test_undo_puts_stock_reorder_and_batches_back(self):
+        base = [["حليب كامل الدسم 1 لتر", "6281000011", "MLK-FULL", "0.900", "1.250", "10", "5", "Main"]]
+        await self.apply(await self.clean(await self.upload(PRODUCTS_H, base, PRODUCTS_F, "products", "p1.csv")))
+        pid = await self.one("select id from products where org_id=$1", self.org)
+        self.assertEqual(await self.one("select quantity from inventory_levels where product_id=$1", pid), 10)
+        second = [["حليب كامل الدسم 1 لتر", "6281000011", "MLK-FULL", "1.100", "1.400", "40", "25", "Main"]]
+        run2 = await self.clean(await self.upload(PRODUCTS_H, second, PRODUCTS_F, "products", "p2.csv"))
+        await self.apply(run2)
+        self.assertEqual(await self.one("select quantity from inventory_levels where product_id=$1", pid), 40)
+        await data.undo_run(run2, self.ctx)
+        self.assertEqual(await self.one("select quantity from inventory_levels where product_id=$1", pid), 10)
+        self.assertEqual(await self.one("select reorder_level from products where id=$1", pid), 5)
+        self.assertEqual(await self.one("select cost from products where id=$1", pid), Decimal("0.900"))
+        self.assertEqual(await self.one("select price from products where id=$1", pid), Decimal("1.250"))
+
+    # 11. undoing after later work
+    async def test_undo_leaves_a_correction_made_after_the_import(self):
+        base = [["حليب كامل الدسم 1 لتر", "6281000011", "MLK-FULL", "0.900", "1.250", "10", "5", "Main"]]
+        await self.apply(await self.clean(await self.upload(PRODUCTS_H, base, PRODUCTS_F, "products", "p1.csv")))
+        pid = await self.one("select id from products where org_id=$1", self.org)
+        second = [["حليب كامل الدسم 1 لتر", "6281000011", "MLK-FULL", "1.100", "1.400", "40", "25", "Main"]]
+        run2 = await self.clean(await self.upload(PRODUCTS_H, second, PRODUCTS_F, "products", "p2.csv"))
+        await self.apply(run2)
+        async with self.pool.acquire() as c:   # someone fixes the cost afterwards
+            await c.execute("update products set cost=1.250 where id=$1", pid)
+            await c.execute("update inventory_levels set quantity=37 where product_id=$1", pid)
+        await data.undo_run(run2, self.ctx)
+        self.assertEqual(await self.one("select cost from products where id=$1", pid), Decimal("1.250"))
+        self.assertEqual(await self.one("select quantity from inventory_levels where product_id=$1", pid), 37)
+
+    async def test_undo_keeps_a_customer_who_has_invoices_from_another_file(self):
+        with_phone = [["1001", "2026-01-05", "Main", "حليب كامل الدسم 1 لتر", "6281000011", "MLK-FULL", "1", "1.250", "0.900"]]
+        rows = [r + [] for r in with_phone]
+        headers = SALES_H + ["Phone", "Customer"]
+        fields = {**SALES_F, "Phone": "phone", "Customer": "customer_name"}
+        first = [rows[0] + ["+962791234567", "Ali"]]
+        run1 = await self.clean(await self.upload(headers, first, fields, "sales", "s1.csv"))
+        await self.apply(run1)
+        cust = await self.one("select id from customers where org_id=$1", self.org)
+        later = [["2002", "2026-02-05", "Main", "أرز بسمتي 5 كغ", "", "RICE", "1", "7.500", "5.000",
+                  "+962791234567", "Ali"]]
+        await self.apply(await self.clean(await self.upload(headers, later, fields, "sales", "s2.csv")))
+        res = await data.undo_run(run1, self.ctx)
+        self.assertEqual(res["kept"].get("customers"), 1)
+        self.assertEqual(await self.one("select count(*) from customers where id=$1", cust), 1)
+        self.assertEqual(await self.one("select customer_id from sales where org_id=$1", self.org), cust)
+
+    # 12. organizations are apart
+    async def test_two_organizations_do_not_see_each_other_s_files(self):
+        await self.apply(await self.clean(await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales", "shared.csv")))
+        other = await self._org("Other Synthetic Co")
+        ctx2 = types.SimpleNamespace(org_id=str(other), role="owner",
+                                     user=types.SimpleNamespace(id=str(self.user)), can=lambda p: True)
+        up = await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales", "shared.csv", ctx=ctx2)
+        res = await self.apply(await self.clean(up, ctx2), ctx2)   # same content, another org: imports
+        self.assertEqual(res["imported"]["sales"], 3)
+        self.assertEqual(await self.one("select count(*) from sales where org_id=$1", other), 3)
+        self.assertEqual(await self.one("select count(*) from sales where org_id=$1", self.org), 3)
+
+    async def test_the_fingerprint_lookup_uses_its_index(self):
+        await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales")
+        plan = "\n".join(r["QUERY PLAN"] for r in await self.many(
+            """explain select u.id from cleaning_runs r join uploads u on u.id=r.upload_id
+               where r.org_id=$1 and u.content_hash = $2""", self.org, "x" * 64))
+        self.assertIn("uploads_org_content_hash", plan)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -59,6 +59,28 @@ def applies(rule: str | None, status: str) -> bool:
     return True
 
 
+# Changes that only mean anything together: every amount on one line is in one unit.
+# Approving the price and not the total would read as a 1000x discount on that line.
+ALL_OR_NOTHING: frozenset[str] = frozenset({"fils_detected"})
+
+
+def consistent(changes: list[dict]) -> list[dict]:
+    """The changes to write, with every all-or-nothing group settled one way.
+
+    A group is written only if every change in it was approved; one rejected or
+    unanswered amount holds the whole line in the unit the file wrote it in.
+    """
+    groups: dict[str, list[dict]] = {}
+    for ch in changes:
+        if ch["rule"] in ALL_OR_NOTHING and ch.get("group_key"):
+            groups.setdefault(ch["group_key"], []).append(ch)
+    partial = {k for k, g in groups.items() if not all(applies(c["rule"], c["status"]) for c in g)}
+    if not partial:
+        return changes
+    return [ch for ch in changes
+            if not (ch["rule"] in ALL_OR_NOTHING and ch.get("group_key") in partial)]
+
+
 def tiers() -> dict[str, str]:
     """rule -> tier, for the run payload the review screen reads."""
     out = {r: BLOCKED for r in BLOCK}

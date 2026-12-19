@@ -1,6 +1,7 @@
 from functools import lru_cache
 import datetime as dt
 import hashlib
+import time
 import json
 import logging
 import re
@@ -237,10 +238,14 @@ async def _create_upload(ctx: Ctx, filename: str, data: bytes, source: str = "up
     # The business type, read from the headers and the first rows; the user can change it on the mapping step.
     prior = await _industry_prior(ctx.org_id)
     mapping[SEC.SECTOR_KEY] = {"detected": SEC.detect(headers, rows, prior)}
-    uid = await db.fetchval("""insert into uploads(org_id,uploaded_by,batch_id,file_name,file_size,source,entity,sheet_name,row_count,column_count,columns,mapping,status,content_hash)
-                               values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'mapped',$13) returning id""",
+    cols = "org_id,uploaded_by,batch_id,file_name,file_size,source,entity,sheet_name,row_count,column_count,columns,mapping,status"
+    vals = "$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'mapped'"
+    extra: tuple = ()
+    if await uploads_have_hash():
+        cols, vals, extra = cols + ",content_hash", vals + ",$13", (content_hash(headers, rows),)
+    uid = await db.fetchval(f"insert into uploads({cols}) values({vals}) returning id",
                             ctx.org_id, ctx.user.id, batch_id, filename, len(data), source, entity, sheets[0] if sheets else None, len(rows), len(headers), headers, mapping,
-                            content_hash(headers, rows))
+                            *extra)
     safe_rows = [[v if isinstance(v, (int, float, str)) or v is None else str(v) for v in r] for r in rows]
     await db.execute("insert into upload_data(upload_id, org_id, raw_rows) values($1,$2,$3)", uid, ctx.org_id, safe_rows)
     await db.audit(ctx.org_id, ctx.user.id, "upload.created", "upload", str(uid), {"file": filename, "rows": len(rows)})
@@ -348,6 +353,28 @@ def same_person(stored: str | None, given: str | None, phone: str | None = None)
     # A longer form of the same name ("Ali Hassan" / "Ali Hassan Omar"), or a spelling
     # slip, is the same person; two different names are not.
     return engine.subset_match(ka, kb) or fuzz.token_sort_ratio(ka, kb) >= 85
+
+
+# Whether uploads.content_hash exists yet (db/migrations/017_import_safety.sql).
+# The code must not depend on the deploy order: released before the migration, an
+# INSERT naming the column would fail and NO FILE COULD BE UPLOADED AT ALL. So the
+# column is asked for once and the duplicate-file guard simply stays off until it is
+# there. A negative answer is re-checked a minute later, so the guard starts working
+# as soon as the migration runs, without a restart.
+_HASH_COLUMN: tuple[bool, float] | None = None
+_HASH_RECHECK = 60.0
+
+
+async def uploads_have_hash() -> bool:
+    global _HASH_COLUMN
+    if _HASH_COLUMN is None or (not _HASH_COLUMN[0] and time.monotonic() - _HASH_COLUMN[1] > _HASH_RECHECK):
+        found = bool(await db.fetchval("select 1 from information_schema.columns"
+                                      " where table_name='uploads' and column_name='content_hash'"))
+        if not found:
+            log.warning("uploads.content_hash is missing (migration 017 not applied yet): "
+                        "the same file can be imported twice until it is")
+        _HASH_COLUMN = (found, time.monotonic())
+    return _HASH_COLUMN[0]
 
 
 def content_hash(headers: list[str], rows: list[list]) -> str:
@@ -657,6 +684,7 @@ async def clean(upload_id: str, ctx: Ctx = Depends(require("clean_data"))):
     # كان هنا فكانت كل صفوف ملف فيه أصناف جديدة تُتخطّى.
     blocking_flags = [f for f in res["flags"] if _blocks(f, mapping.get)]
     stats = {"rows_before": res["rows_before"], "rows_after": res["rows_after"], "issues": res["issues"], "clusters": res["clusters"],
+             "conflicts": res["conflicts"],
              "flags": res["flags"][:500], "flag_count": len(res["flags"]),
              "blocking_flags": blocking_flags[:500], "blocking_flag_count": len(blocking_flags),
              # Every blocked cell, for the import. blocking_flags is cut at 500 for the
@@ -836,7 +864,9 @@ def _materialize(headers, raw, changes):
     """
     rows = [["" if v is None else str(v) for v in r] for r in raw]
     removed = set()
-    for c in changes:
+    # A line's amounts move to dinars together or stay as written: one unanswered
+    # amount holds the whole line (cleaning/safety.py: consistent).
+    for c in safety.consistent(list(changes)):
         if not safety.applies(c["rule"], c["status"]):
             continue
         if c["column_name"] == "*":
@@ -929,7 +959,10 @@ class SkippedRow(Exception):
 
 @router.post("/runs/{run_id}/apply")
 async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
-    run = await db.fetchrow("""select r.*, u.columns, u.mapping, u.entity, u.file_name, u.batch_id, u.content_hash
+    # to_jsonb(u) ->> reads the column if the table has it and gives null if it does
+    # not, so this one statement works before and after migration 017.
+    run = await db.fetchrow("""select r.*, u.columns, u.mapping, u.entity, u.file_name, u.batch_id,
+                                      to_jsonb(u) ->> 'content_hash' as content_hash
                                from cleaning_runs r join uploads u on u.id=r.upload_id
                                where r.id=$1 and r.org_id=$2""", run_id, ctx.org_id)
     if not run:
@@ -1089,9 +1122,11 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
         if run.get("content_hash"):
             await c.execute("select pg_advisory_xact_lock(hashtextextended($1, 0))",
                             f"{ctx.org_id}:{run['content_hash']}")
+            # The column itself here, so the partial index on (org_id, content_hash) is
+            # used; a run only carries a hash once the migration has added it.
             twin = await c.fetchrow("""select u.file_name, r.imported_at
                                        from cleaning_runs r join uploads u on u.id=r.upload_id
-                                       where r.org_id=$1 and u.content_hash=$2 and u.id <> $3
+                                       where r.org_id=$1 and u.content_hash = $2 and u.id <> $3
                                          and r.imported_at is not null and r.reverted_at is null
                                        order by r.imported_at limit 1""",
                                     ctx.org_id, run.get("content_hash"), run["upload_id"])
