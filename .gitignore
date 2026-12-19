@@ -29,5 +29,7 @@ web/AGENTS.md
 # Alternate Next.js distDir outputs (NEXT_DIST_DIR=.next-*)
 .next-*/
 
-# QA repair scripts carrying the semifinal organization UUID — never published
+# Local QA copies: an organization's own reports, figures and repair scripts.
+# They belong on the machine that ran them, never in a public repository.
+qa/private/
 qa/2026-12-18-semifinal-dataset/repair/local/
