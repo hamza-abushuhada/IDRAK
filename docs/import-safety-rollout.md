@@ -25,7 +25,44 @@ still protected by the invoice-level guard (same number, day and branch is not
 imported twice); only the "same file under a different name" check needs a hash
 on both sides.
 
-## 2. Deploy order
+## 2. Running it on Supabase
+
+The API reads `DATABASE_URL`; on Supabase that is the project's Postgres
+connection string (Project settings → Database → Connection string → URI). Either
+route applies the same file:
+
+**a. The repository's runner** — applies every pending migration and records it:
+
+```
+cd api
+$env:DATABASE_URL = "<the project's URI>"
+python db/migrate.py
+```
+
+It prints `apply 017_import_safety.sql` and then `migrations up to date`. Through
+the transaction pooler (port 6543) prepared statements are off by design; the
+runner connects with `statement_cache_size=0`, so either port works.
+
+**b. The SQL editor** — paste the two statements of §1 and run them. Then record
+the file so the runner does not try again:
+
+```sql
+insert into schema_migrations(name) values ('017_import_safety.sql')
+  on conflict do nothing;
+```
+
+Either way, verify:
+
+```sql
+select count(*) from information_schema.columns
+ where table_name='uploads' and column_name='content_hash';   -- 1
+select indexname from pg_indexes where indexname='uploads_org_content_hash';
+```
+
+It needs no table lock worth planning around: adding a nullable column with no
+default rewrites nothing, and the partial index starts empty.
+
+## 2b. Deploy order
 
 The code does not depend on the order. `api/app/routers/data.py` asks once
 whether `uploads.content_hash` exists (`uploads_have_hash()`); while it does
@@ -37,16 +74,12 @@ the guard starts working as soon as the migration lands, without a restart.
 Recommended order, either way round:
 
 1. Merge to `main` after review.
-2. Run the migration:
-   `cd api; python db/migrate.py` with `DATABASE_URL` pointing at the target
-   database. It applies every pending file and records it in `schema_migrations`.
-3. Deploy the API and the web app.
-4. Check: `select count(*) from information_schema.columns where table_name='uploads'
-   and column_name='content_hash';` returns 1, and the API log no longer carries
+2. Run the migration on staging first, as above, and upload one synthetic file
+   twice under two names: the second apply must come back `duplicate_file`.
+3. Run it on production.
+4. Deploy the API and the web app.
+5. Check: the two queries above, and that the API log no longer carries
    "uploads.content_hash is missing".
-
-Staging first, with a synthetic file uploaded twice under two names: the second
-apply must come back `duplicate_file`.
 
 ## 3. Rollback
 
@@ -65,18 +98,48 @@ Undo of an import is unchanged by the migration. Runs applied before this branch
 did not record the stock they overwrote, so undoing one of those is refused with
 `undo_unsafe` and an explanation, instead of putting a wrong quantity back.
 
-## 4. Not verified yet
+## 4. What has been verified, and where
 
-`api/app/routers/test_import_integration.py` covers the migration and the twelve
-scenarios against a real PostgreSQL. It skips unless `IDRAK_TEST_DATABASE_URL`
-is set, and no such server was available here, so those twenty tests have not
-run anywhere yet. To run them on any throwaway server:
+`.github/workflows/import-safety.yml` runs the whole suite on a PostgreSQL 16
+service container that GitHub creates for the job and throws away with it:
+synthetic data only, no secret, no Docker on anyone's machine. The last step
+fails the job if the real-database tests were skipped, because a skipped test
+proves nothing.
+
+Latest run: **545 tests pass with no database (20 skipped there, the integration
+ones), then 28 integration tests pass against real PostgreSQL — 0 failures,
+0 errors, 0 skipped.**
+
+What the real database proved that the fake connection could not:
+
+- migration 017 applies to a database that already holds uploads, and every
+  stored value is byte-identical afterwards;
+- it adds a nullable text column and the partial index, and running it twice
+  changes nothing;
+- the app takes files before the migration and guards after it;
+- the partial index serves the fingerprint predicate;
+- and it found a real defect: every guarded restore in undo compared a numeric
+  column with a float out of the run's stats, so `cost = $4` never matched and
+  undo silently put nothing back. Fixed, and now proven by the undo scenarios.
+
+To run the same suite anywhere else:
 
 ```
 $env:IDRAK_TEST_DATABASE_URL = "postgresql://postgres:postgres@localhost:5432/postgres"
 cd api; python -m unittest app.routers.test_import_integration -v
 ```
 
-It creates its own `idrak_test_<random>` database, applies the migrations to it,
-runs on synthetic data, and drops it. It refuses to run if the URL's database is
-not `postgres`, `template1` or `idrak_test*`.
+The suite identifies the server before any DDL: the address must be loopback, or
+`IDRAK_TEST_ALLOW_REMOTE` must carry the exact consent sentence and the host must
+not be one a managed provider serves production from; and the server is read
+first, refusing one that already holds IDRAK's tables or a Supabase `auth.users`
+with accounts. The only database it drops is the `idrak_test_<random>` one it
+created. A database called `postgres` grants it nothing — production is called
+that too.
+
+## 5. Still open
+
+Runs applied before this branch did not record the stock they overwrote, so
+undoing one of those is refused with `undo_unsafe` and an explanation rather
+than putting a wrong quantity back. The old values were never kept; there is
+nothing to restore from.
