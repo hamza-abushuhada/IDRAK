@@ -69,6 +69,10 @@ PRIORITY = ["memory", "fils_to_jd", "fils_detected", "product_match", "person_ma
             "value_merge", "hijri_date", "excel_date", "email_fix", "phone_e164", "date_format", "decimal_comma", "money_format",
             "quantity_format", "arabic_digits", "id_format", "title_case", "gender_map", "null_token", "whitespace"]
 CATEGORICAL = {"product", "person", "branch", "payment", "city", "area", "category", "company", "gender"}
+# Columns that give a row its own identity in the source system. Two identical rows
+# that also carry the same transaction id are the file repeating a record; without
+# one, identical rows may well be two real sales of the same item at the same price.
+LINE_IDENTITY = {"invoice_number"}
 WEIGHTS = {"completeness": 0.25, "validity": 0.30, "uniqueness": 0.15, "consistency": 0.20, "timeliness": 0.10}
 
 
@@ -605,20 +609,30 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
         conf = 1.0
         changes.append(Change(ri, h, raw[ri][ci], clean[ri][ci], rule, RULES[rule][2], conf, grp))
 
+    # Identical rows: PROPOSED for review, never dropped on their own. Two lines that
+    # read the same are not proof of one transaction — a till that writes a line per
+    # unit repeats them for real, and dropping one took a sale's quantity and revenue
+    # with it. The import writes a duplicate_row only where the user approved it
+    # (cleaning/safety.py: REVIEW_REQUIRED).
+    # A file that numbers its own lines or transactions gives the repeat more weight:
+    # the same id twice is the file repeating itself, not a till writing a unit per line.
+    line_ids = [col_idx[x] for x, ff in fields.items() if ff in LINE_IDENTITY]
     seen = {}
-    dup = set()
+    dup: dict[int, int] = {}
     for ri in range(n):
         if ri in blank:
             continue
         key = tuple(clean[ri])
         if key in seen:
-            dup.add(ri)
+            dup[ri] = seen[key]
         else:
             seen[key] = ri
     for ri in sorted(blank):
         changes.append(Change(ri, "*", "(empty row)", "", "blank_row", "dedupe"))
     for ri in sorted(dup):
-        changes.append(Change(ri, "*", " | ".join(raw[ri][:5]), f"duplicate of row {seen[tuple(clean[ri])] + 2}", "duplicate_row", "dedupe"))
+        evidenced = bool(line_ids) and all(clean[ri][ci] for ci in line_ids)
+        changes.append(Change(ri, "*", " | ".join(raw[ri][:5]), f"duplicate of row {dup[ri] + 2}",
+                              "duplicate_row", "dedupe", 1.0 if evidenced else 0.5, f"*::duplicate::{dup[ri]}"))
 
     for f in REQUIRED.get(entity, []):
         h = next((x for x, ff in fields.items() if ff == f), None)
@@ -632,12 +646,14 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
         stand_ins = [] if (entity, f) == ("sales", "product") else \
             [col_idx[x] for x, ff in fields.items() if ff in STANDS_IN.get((entity, f), ())]
         for ri in range(n):
-            if ri in blank or ri in dup:
+            if ri in blank:
                 continue
             if not clean[ri][ci] and not any(clean[ri][si] for si in stand_ins):
                 flags.append(Flag(ri, h, "", "missing_required"))
 
-    removed = blank | dup
+    # Only the empty rows leave on their own; a proposed duplicate stays in the file
+    # until the user approves dropping it.
+    removed = set(blank)
     exp_h = next((x for x, ff in fields.items() if ff == "expiry_date"), None)
     if pack.expiry and exp_h is not None and entity in ("sales", "products", "purchases"):
         ei = col_idx[exp_h]

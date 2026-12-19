@@ -18,7 +18,7 @@ from ..cleaning import engine
 from ..cleaning import parsers as cleaning_parsers
 from ..cleaning.arabic import match_key, place_key
 from ..cleaning.context import KIND_ALIAS, load_context
-from ..cleaning import learning, referee
+from ..cleaning import learning, referee, safety
 from ..cleaning import sector as SEC
 from ..cleaning.fields import (ENTITIES, ENTITY_KEY, ENTITY_LABELS, FIELDS, LABELS, LINE_ATTRS, NEEDS, SALE_ATTRS, auto_map,
                                entity_state, field_signature, kind_of, remembered_entity)
@@ -652,7 +652,12 @@ async def get_run(run_id: str, ctx: Ctx = Depends(require("view_dashboard"))):
         by_rule[c["rule"]][c["status"]] += c["n"]
     r["rule_status"] = by_rule
     r["totals"] = {s: sum(v[s] for v in by_rule.values()) for s in ("proposed", "approved", "rejected", "reverted")}
-    r["rules_meta"] = {k: {"en": v[0], "ar": v[1], "category": v[2]} for k, v in engine.RULES.items()}
+    r["rules_meta"] = {k: {"en": v[0], "ar": v[1], "category": v[2], "tier": safety.tier(k)} for k, v in engine.RULES.items()}
+    # The screen reads the tiers, it does not decide them: the import enforces the same
+    # table (cleaning/safety.py), so a merge nobody approved is not written whatever
+    # any client sends.
+    r["safety_tiers"] = safety.tiers()
+    r["needs_approval"] = sum(v["proposed"] for k, v in by_rule.items() if safety.tier(k) == safety.REVIEW_REQUIRED)
     r["flags_meta"] = {k: {"en": v[0], "ar": v[1]} for k, v in engine.FLAGS.items()}
     r["labels"] = {k: {"en": v[0], "ar": v[1]} for k, v in LABELS.items()}
     return r
@@ -773,10 +778,16 @@ async def edit_cell(run_id: str, e: EditIn, ctx: Ctx = Depends(require("clean_da
 
 
 def _materialize(headers, raw, changes):
+    """The rows as they will be imported: only what this run is allowed to write.
+
+    A change that joins records, drops a row, or restates an amount (cleaning/safety.py:
+    REVIEW_REQUIRED) is written only where the user approved that change or its group.
+    Clicking "Apply & import" is not a yes to every merge Idrak guessed.
+    """
     rows = [["" if v is None else str(v) for v in r] for r in raw]
     removed = set()
     for c in changes:
-        if c["status"] == "rejected":
+        if not safety.applies(c["rule"], c["status"]):
             continue
         if c["column_name"] == "*":
             removed.add(c["row_index"])
@@ -895,11 +906,17 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
     changes = await db.fetch("select * from cleaning_changes where run_id=$1", run_id)
     headers = run["columns"]
     rows = _materialize(headers, d["raw_rows"], changes)
+    # Merges and row drops nobody approved: not written, and said so in the result
+    # instead of passing silently as "cleaned".
+    held_back: dict[str, int] = defaultdict(int)
+    for ch in changes:
+        if ch["status"] == "proposed" and safety.tier(ch["rule"]) == safety.REVIEW_REQUIRED:
+            held_back[ch["rule"]] += 1
     # _materialize تحذف الصفوف المعلَّمة بالحذف، فترقيم rows ما يطابق
     # ترقيم الملف الأصلي. نحتاج الخريطة لأن أعلام المشاكل المالية
     # مسجّلة بترقيم الملف الأصلي.
     _removed_idx = {c["row_index"] for c in changes
-                    if c["column_name"] == "*" and c["status"] != "rejected"}
+                    if c["column_name"] == "*" and safety.applies(c["rule"], c["status"])}
     row_map = [i for i in range(len(d["raw_rows"])) if i not in _removed_idx]
     # الصفوف اللي فيها مشكلة مالية (تاريخ مستقبلي، إجمالي ناقص، إجمالي
     # ما يطابق الكمية×السعر...) كانت توقف الملف كامل بـ 422 ولا في طريقة
@@ -947,7 +964,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
     upload_id = run["upload_id"]
     entity = run["entity"]
     stats = {"sales": 0, "lines": 0, "customers": 0, "products_created": 0, "products_updated": 0,
-             "products_no_cost": 0}
+             "products_no_cost": 0, "not_applied": dict(held_back)}
     # لو الملف ما فيه عمود تكلفة، لا نرمي الصفوف: ننشئ الصنف بتكلفة 0
     # ونعدّها، وننبّه إن الربح ما بينحسب إلا بعد ما تُدخل التكاليف.
     has_product_col = "product" in fmap
@@ -1621,7 +1638,12 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
             bumps = [(rule_ids[k],) for k in hit if k in rule_ids]
             if bumps:
                 await c.executemany("update cleaning_rules set times_applied = times_applied + 1 where id=$1", bumps)
-        await c.execute("update cleaning_changes set status='approved' where run_id=$1 and status='proposed'", run_id)
+        # What was written is recorded as approved. A merge or a row-drop the user never
+        # approved was NOT written, so it stays "proposed": they can still approve it and
+        # import again, and the log never claims Idrak applied it.
+        await c.execute("update cleaning_changes set status='approved'"
+                        " where run_id=$1 and status='proposed' and not (rule = any($2::text[]))",
+                        run_id, sorted(safety.REVIEW | safety.BLOCK))
         imported = (stats["sales"] or stats["customers"] or stats.get("purchase_lines", 0)
                     or (stats["products_created"] + stats["products_updated"]))
         # نُخزّن الصفوف المتخطّاة في stats حتى يقدر المستخدم ينزّلها كـ CSV.
