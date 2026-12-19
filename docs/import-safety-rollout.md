@@ -81,6 +81,32 @@ Recommended order, either way round:
 5. Check: the two queries above, and that the API log no longer carries
    "uploads.content_hash is missing".
 
+## 2c. Compatibility with the production schema, checked without running it
+
+- `uploads` is created in `001_core.sql` (public schema, one such table in the
+  database) and holds no `content_hash` column and no index of that name: the
+  only other `content_hash` in the schema belongs to `pos_source_records`, a
+  different table, and the code's probe asks for `table_name='uploads'`.
+- **This exact shape has already run on this exact table in production.**
+  `004_import_batches.sql` does `alter table uploads add column if not exists
+  batch_id …` followed by `create index if not exists uploads_batch_idx …`.
+  017 is that same pair of statements.
+- No view selects from `uploads`, so nothing has to be recreated; and the schema
+  uses no column-level grants, so the new column inherits the table's privileges
+  and needs no GRANT. RLS policies are row predicates and name no columns.
+- The migration runner wraps the file in one transaction, and both statements are
+  `if not exists`, so a partial or repeated run leaves the schema identical.
+- Lock profile: `add column` with no default and no `not null` is a catalogue
+  change and rewrites no row. `create index` (not CONCURRENTLY, because the
+  runner holds a transaction) takes a SHARE lock on `uploads` while it builds —
+  but the index is partial on `content_hash is not null`, which is true of no
+  existing row, so it is built empty and the lock is held for an instant. The
+  only wait is for writes to `uploads` already in flight; whole table size does
+  not matter.
+
+Not verified: the live schema itself was not read, as asked. Everything above is
+from the migration chain in this repository, which is what produced that schema.
+
 ## 3. Rollback
 
 - **Code only** (keep the column): deploy the previous build. The column is
