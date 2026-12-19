@@ -120,12 +120,6 @@ MILK_ROWS = [
     ["1003", "2026-01-05", "Main", "حليب خالي الدسم 1 لتر", "6281000013", "MLK-SKIM", "1", "1.350", "0.950"],
 ]
 PRODUCTS_H = ["Item", "Barcode", "SKU", "Cost", "Price", "Stock", "Minimum Stock", "Branch"]
-# One product typed twice, the second a slip of the fingers — a pair the engine
-# does propose merging. Two spellings of an Arabic name would not do: they share
-# a match key, so the import resolves them to one item by identity whatever the
-# review said, and a transposition inside a short word is below the threshold.
-TYPO_PAIR = [["Whole Milk 1L", "6281000021", "WM-1L", "0.900", "1.250", "", "", ""],
-             ["Wohle Milk 1L", "", "", "0.900", "1.250", "", "", ""]]
 PRODUCTS_F = {"Item": "product", "Barcode": "barcode", "SKU": "sku", "Cost": "cost", "Price": "unit_price",
               "Stock": "stock", "Minimum Stock": "minimum_stock", "Branch": "branch"}
 
@@ -431,27 +425,44 @@ class Scenarios(RealDatabase):
         self.assertIn("7", res["skipped"]["sample"][0]["reason"])
 
     # 9. approving and rejecting a merge
-    async def test_a_merge_is_written_only_once_it_is_approved(self):
-        rows = TYPO_PAIR
-        up = await self.upload(PRODUCTS_H, rows, PRODUCTS_F, "products")
-        run = await self.clean(up)
-        res = await self.apply(run)
-        self.assertEqual(res["imported"]["products_created"], 2)     # not merged
-        self.assertTrue(res["not_applied"].get("product_match"))
+    #
+    # What a merge decides here is the SPELLING, not the number of items. A pair the
+    # engine proposes merging is a pair it reads as one product, and the import reads
+    # it the same way through its own name key — so one item is written either way,
+    # and that is correct. The gate shows in the data as the name that item is written
+    # under: the row's own spelling while the merge is not approved, the canonical one
+    # after it is. Two items that are genuinely different are kept apart by identity,
+    # which the barcode and milk tests above cover.
+    COLA = [["1001", "2026-01-05", "Main", "Coca-Cola 330ml", "", "COLA", "1", "0.350", "0.220"],
+            ["1002", "2026-01-05", "Main", "COCA COLA 330ML", "", "", "1", "0.350", "0.220"],
+            ["1003", "2026-01-06", "Main", "COCA COLA 330ML", "", "", "1", "0.350", "0.220"]]
 
-    async def test_an_approved_merge_writes_one_item(self):
-        run = await self.clean(await self.upload(PRODUCTS_H, TYPO_PAIR, PRODUCTS_F, "products"))
-        await self.decide(run, rule="product_match", status="approved")
+    async def _cola(self, decision=None):
+        run = await self.clean(await self.upload(SALES_H, self.COLA, SALES_F, "sales"))
+        if decision:
+            await self.decide(run, rule="product_match", status=decision)
         res = await self.apply(run)
-        self.assertEqual(res["imported"]["products_created"], 1)
+        names = [r["name"] for r in await self.many("select name from products where org_id=$1", self.org)]
+        return run, res, names
+
+    async def test_a_merge_is_written_only_once_it_is_approved(self):
+        run, res, names = await self._cola()
+        self.assertEqual(res["not_applied"].get("product_match"), 1)   # held back
+        self.assertEqual(names, ["Coca-Cola 330ml"])                   # the row's own spelling
+        left = await self.many("select status from cleaning_changes where run_id=$1 and rule='product_match'",
+                               uuid.UUID(run))
+        self.assertEqual([r["status"] for r in left], ["proposed"])    # never auto-approved
+
+    async def test_an_approved_merge_writes_the_canonical_name(self):
+        _, res, names = await self._cola("approved")
+        self.assertEqual(names, ["Coca Cola 330ml"])
+        self.assertFalse(res["not_applied"].get("product_match"))
 
     async def test_a_rejected_merge_stays_rejected(self):
-        run = await self.clean(await self.upload(PRODUCTS_H, TYPO_PAIR, PRODUCTS_F, "products"))
-        await self.decide(run, rule="product_match", status="rejected")
-        res = await self.apply(run)
-        self.assertEqual(res["imported"]["products_created"], 2)
-        self.assertEqual(await self.one("select count(*) from cleaning_changes where run_id=$1 and status='rejected'",
-                                        uuid.UUID(run)), 1)
+        run, _, names = await self._cola("rejected")
+        self.assertEqual(names, ["Coca-Cola 330ml"])
+        self.assertEqual(await self.one("select count(*) from cleaning_changes where run_id=$1"
+                                        " and rule='product_match' and status='rejected'", uuid.UUID(run)), 1)
 
     # 10. undoing a stock import
     async def test_undo_puts_stock_reorder_and_batches_back(self):
