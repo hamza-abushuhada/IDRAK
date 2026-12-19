@@ -1347,10 +1347,16 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 if own is None or own < 0:
                     if cost is not None:
                         stats["cost_unreadable"] = stats.get("cost_unreadable", 0) + 1
+                    # The line itself has no cost, so the item's cost today stands in for
+                    # it. That is an estimate, not this sale's historical cost: counted,
+                    # so the summary can say how much of the margin rests on it.
+                    stats["cost_estimated"] = stats.get("cost_estimated", 0) + 1
                     return pid_e, existing["cost"]
                 return pid_e, own
             if cost is None:
                 cost = file_costs.get(k)  # the same product's cost on its other rows
+                if cost is not None:
+                    stats["cost_estimated"] = stats.get("cost_estimated", 0) + 1
             if cost is None:
                 # بلا تكلفة بالملف كله لهالصنف — ننشئه بتكلفة 0 ونكمل، والتنبيه
                 # يطلع بالملخّص بدل ما نضيّع مبيعاته. (كان يتخطّى الصف لما يكون

@@ -315,14 +315,17 @@ function Fig({ n, l, icon }: { n: number; l: string; icon?: React.ReactNode }) {
 
 function Merges({ clusters, onDecide, disabled }: { clusters: Cluster[]; onDecide: (b: Record<string, unknown>) => void; disabled: boolean }) {
   const tx = useTx();
-  const [skipped, setSkipped] = useState<Set<string>>(new Set());
+  // Nothing here is applied unless it is approved: the import writes a merge only
+  // for a group the user said yes to (api/app/cleaning/safety.py: REVIEW_REQUIRED).
+  const [decided, setDecided] = useState<Record<string, "approved" | "rejected">>({});
   return (
     <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
       {clusters.map((c) => {
         const key = `${c.column}::${c.canonical}`;
-        const off = skipped.has(key);
+        const state = decided[key];
+        const off = state === "rejected";
         return (
-          <Card key={key} className={clsx("p-4", off && "opacity-50")}>
+          <Card key={key} className={clsx("p-4", off && "opacity-50", state === "approved" && "border-olive")}>
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-[11.5px] uppercase tracking-wider text-ink-3">{c.column}</p>
@@ -340,8 +343,15 @@ function Merges({ clusters, onDecide, disabled }: { clusters: Cluster[]; onDecid
               {c.variants.length > 7 && <li className="text-[12px] text-ink-3">+{c.variants.length - 7} {tx("more", "كمان")}</li>}
             </ul>
             {!disabled && (
-              <button onClick={() => { const n = new Set(skipped); if (off) { n.delete(key); onDecide({ group: key, status: "proposed" }); } else { n.add(key); onDecide({ group: key, status: "rejected" }); } setSkipped(n); }}
-                className="mt-3 text-[12.5px] text-ink-3 underline-offset-4 hover:text-terra hover:underline">{off ? tx("Merge again", "ادمج مرة ثانية") : tx("Don't merge these", "لا تدمج هدول")}</button>
+              <div className="mt-3 flex items-center gap-3 text-[12.5px]">
+                <button onClick={() => { setDecided({ ...decided, [key]: "approved" }); onDecide({ group: key, status: "approved" }); }}
+                  className={clsx("underline-offset-4 hover:underline", state === "approved" ? "text-olive" : "text-ink-3 hover:text-olive")}>
+                  {tx("Merge these", "ادمج هدول")}</button>
+                <button onClick={() => { setDecided({ ...decided, [key]: "rejected" }); onDecide({ group: key, status: "rejected" }); }}
+                  className={clsx("underline-offset-4 hover:underline", off ? "text-terra" : "text-ink-3 hover:text-terra")}>
+                  {tx("Keep apart", "خليهم منفصلين")}</button>
+                {!state && <span className="text-ink-3">{tx("not merged until you choose", "ما بينتدمجوا لحد ما تقرر")}</span>}
+              </div>
             )}
           </Card>
         );
