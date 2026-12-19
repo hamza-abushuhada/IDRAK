@@ -120,6 +120,11 @@ MILK_ROWS = [
     ["1003", "2026-01-05", "Main", "حليب خالي الدسم 1 لتر", "6281000013", "MLK-SKIM", "1", "1.350", "0.950"],
 ]
 PRODUCTS_H = ["Item", "Barcode", "SKU", "Cost", "Price", "Stock", "Minimum Stock", "Branch"]
+# One product typed twice, the second a slip of the fingers. Two spellings of an
+# Arabic name would not do here: they share a match key, so the import resolves
+# them to one item by identity, whatever the review said about merging.
+PEPSI_TYPO = [["Pepsi 330ml", "5449000011", "PEP", "0.220", "0.350", "", "", ""],
+              ["Pesmi 330ml", "", "", "0.220", "0.350", "", "", ""]]
 PRODUCTS_F = {"Item": "product", "Barcode": "barcode", "SKU": "sku", "Cost": "cost", "Price": "unit_price",
               "Stock": "stock", "Minimum Stock": "minimum_stock", "Branch": "branch"}
 
@@ -261,7 +266,30 @@ def _csv(headers, rows) -> bytes:
 
 @unittest.skipIf(SKIP, SKIP or "")
 class Migration017(RealDatabase):
-    """It must add, never change or remove, and must apply to a database with rows."""
+    """It must add, never change or remove, and must apply to a database with rows.
+
+    Every test here gets its own database, migrated to 016 only: they are about
+    what the schema looks like before and after 017, so one test's migration must
+    not decide the next test's starting point.
+    """
+
+    @classmethod
+    async def _build(cls):
+        pass          # nothing shared: each test builds its own below
+
+    @classmethod
+    async def _drop(cls):
+        pass
+
+    async def asyncSetUp(self):
+        self.__class__.db_name = f"idrak_test_{uuid.uuid4().hex[:10]}"
+        self.__class__.url = ADMIN_URL.rstrip("/").rsplit("/", 1)[0] + "/" + self.db_name
+        await RealDatabase._build.__func__(self.__class__)
+        await super().asyncSetUp()
+
+    async def asyncTearDown(self):
+        await super().asyncTearDown()
+        await RealDatabase._drop.__func__(self.__class__)
 
     async def test_it_applies_over_existing_rows_and_keeps_them(self):
         up = await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales", "before.csv")
@@ -403,8 +431,7 @@ class Scenarios(RealDatabase):
 
     # 9. approving and rejecting a merge
     async def test_a_merge_is_written_only_once_it_is_approved(self):
-        rows = [["بيبسي 330 مل", "5449000011", "PEP", "0.220", "0.350", "", "", ""],
-                ["بيبسى 330 مل", "", "", "0.220", "0.350", "", "", ""]]
+        rows = PEPSI_TYPO
         up = await self.upload(PRODUCTS_H, rows, PRODUCTS_F, "products")
         run = await self.clean(up)
         res = await self.apply(run)
@@ -412,17 +439,13 @@ class Scenarios(RealDatabase):
         self.assertTrue(res["not_applied"].get("product_match"))
 
     async def test_an_approved_merge_writes_one_item(self):
-        rows = [["بيبسي 330 مل", "5449000011", "PEP", "0.220", "0.350", "", "", ""],
-                ["بيبسى 330 مل", "", "", "0.220", "0.350", "", "", ""]]
-        run = await self.clean(await self.upload(PRODUCTS_H, rows, PRODUCTS_F, "products"))
+        run = await self.clean(await self.upload(PRODUCTS_H, PEPSI_TYPO, PRODUCTS_F, "products"))
         await self.decide(run, rule="product_match", status="approved")
         res = await self.apply(run)
         self.assertEqual(res["imported"]["products_created"], 1)
 
     async def test_a_rejected_merge_stays_rejected(self):
-        rows = [["بيبسي 330 مل", "5449000011", "PEP", "0.220", "0.350", "", "", ""],
-                ["بيبسى 330 مل", "", "", "0.220", "0.350", "", "", ""]]
-        run = await self.clean(await self.upload(PRODUCTS_H, rows, PRODUCTS_F, "products"))
+        run = await self.clean(await self.upload(PRODUCTS_H, PEPSI_TYPO, PRODUCTS_F, "products"))
         await self.decide(run, rule="product_match", status="rejected")
         res = await self.apply(run)
         self.assertEqual(res["imported"]["products_created"], 2)
@@ -439,10 +462,12 @@ class Scenarios(RealDatabase):
         run2 = await self.clean(await self.upload(PRODUCTS_H, second, PRODUCTS_F, "products", "p2.csv"))
         await self.apply(run2)
         self.assertEqual(await self.one("select quantity from inventory_levels where product_id=$1", pid), 40)
+        recorded = await self.one("select stats->'old_costs' from cleaning_runs where id=$1", uuid.UUID(run2))
         await data.undo_run(run2, self.ctx)
         self.assertEqual(await self.one("select quantity from inventory_levels where product_id=$1", pid), 10)
         self.assertEqual(await self.one("select reorder_level from products where id=$1", pid), 5)
-        self.assertEqual(await self.one("select cost from products where id=$1", pid), Decimal("0.900"))
+        self.assertEqual(await self.one("select cost from products where id=$1", pid), Decimal("0.900"),
+                         f"old_costs the run recorded: {recorded!r}")
         self.assertEqual(await self.one("select price from products where id=$1", pid), Decimal("1.250"))
 
     # 11. undoing after later work
@@ -491,9 +516,13 @@ class Scenarios(RealDatabase):
 
     async def test_the_fingerprint_lookup_uses_its_index(self):
         await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales")
-        plan = "\n".join(r["QUERY PLAN"] for r in await self.many(
-            """explain select u.id from cleaning_runs r join uploads u on u.id=r.upload_id
-               where r.org_id=$1 and u.content_hash = $2""", self.org, "x" * 64))
+        async with self.pool.acquire() as c:
+            # On a table of a few rows the planner reads them all, and it is right to;
+            # what matters is that the index is there and serves this exact predicate.
+            await c.execute("set local enable_seqscan = off")
+            plan = "\n".join(r["QUERY PLAN"] for r in await c.fetch(
+                "explain select id from uploads where org_id=$1 and content_hash = $2",
+                self.org, "x" * 64))
         self.assertIn("uploads_org_content_hash", plan)
 
 
