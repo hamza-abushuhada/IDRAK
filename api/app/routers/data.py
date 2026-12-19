@@ -881,7 +881,8 @@ _BLOCKING = {"invalid_date", "missing_required", "future_date"}
 _ESSENTIAL_NUMBERS = {"quantity", "unit_price"}
 _PAYMENTS = ("cash", "card", "cliq", "wallet", "online")
 # Kept with the run for undo/delete, left out of summaries shown or audited.
-_PRIVATE_STATS = ("old_costs", "old_prices", "purchase_ids")
+_PRIVATE_STATS = ("old_costs", "old_prices", "purchase_ids", "old_stock", "old_reorder", "old_batches",
+                  "batches_written", "aliases_added")
 
 
 async def _remove_imported_purchases(c, org_id: str, run_stats: dict) -> int:
@@ -1132,6 +1133,8 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
         customer_conflicts: list[dict] = []
         cats: dict[str, str] = {match_key(r["name"]): r["id"] for r in await c.fetch("select id,name from categories where org_id=$1", ctx.org_id)}
         alias_done: set[tuple[str, str]] = set()
+        # Second names this import gave existing items; undo takes them off again.
+        aliases_added: list[tuple] = []
         employees_created: list[str] = []
         categories_created: list[str] = []
 
@@ -1326,6 +1329,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                            select $1,$2,$3,'import' where not exists
                                            (select 1 from product_aliases where org_id=$1 and product_id=$2 and alias=$3)""",
                                         ctx.org_id, pid_e, name)
+                    aliases_added.append((str(pid_e), name))
                 if category and not existing.get("category_id"):
                     cid = await category_id(category)
                     if cid:
@@ -1638,7 +1642,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                         # A piece price updates the item's cost (as a price list does). A carton
                         # price doesn't: on one unit it made water "cost" 14.5 JD.
                         if piece and piece > 0 and abs(piece - Decimal(str(existing["cost"] or 0))) > Decimal("0.0005"):
-                            old_costs.append((str(pid), float(existing["cost"] or 0)))
+                            old_costs.append((str(pid), float(existing["cost"] or 0), float(piece)))
                             await c.execute("update products set cost=$2 where id=$1", pid, piece)
                             existing["cost"] = piece
                             stats["products_updated"] += 1
@@ -1700,6 +1704,13 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 stats["customers_updated"] = len(updates)
         elif entity in ("products", "supplier_prices"):
             old_costs, old_prices = [], []
+            # Everything this file overwrites outside the rows it owns: stock per branch,
+            # expiry batches and reorder levels. Without them undo left a product list's
+            # stock exactly as the import had set it.
+            old_stock: list[tuple] = []
+            old_reorder: list[tuple] = []
+            old_batches: list[tuple] = []
+            batches_written: list[tuple] = []
             supplier_links: list[tuple] = []
             main_branch: list = []  # cached on first use
             homes: list = []  # same
@@ -1711,8 +1722,13 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 """
                 reorder = _num(g(r, "minimum_stock"))
                 if reorder is not None and 0 <= reorder < 1_000_000:
+                    # What it replaces is kept, so undo can put it back — and only if the
+                    # value is still the one this import wrote (routers/data.py: undo_run).
+                    was = await c.fetchval("select reorder_level from products where id=$1 and org_id=$2", pid, ctx.org_id)
                     await c.execute("update products set reorder_level=$2 where id=$1 and org_id=$3",
                                     pid, int(round(reorder)), ctx.org_id)
+                    if was is not None:
+                        old_reorder.append((str(pid), int(was), int(round(reorder))))
                 qty = _num(g(r, "stock"))
                 if qty is None or qty < 0:
                     return
@@ -1729,9 +1745,11 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                         bid = main_branch[0]
                 if not bid:
                     return
+                was_qty = await c.fetchval("select quantity from inventory_levels where branch_id=$1 and product_id=$2", bid, pid)
                 await c.execute("""insert into inventory_levels(org_id,branch_id,product_id,quantity) values($1,$2,$3,$4)
                                    on conflict (branch_id,product_id) do update set quantity=excluded.quantity, updated_at=now()""",
                                 ctx.org_id, bid, pid, qty)
+                old_stock.append((str(bid), str(pid), None if was_qty is None else float(was_qty), float(qty)))
                 stats["stock_levels"] = stats.get("stock_levels", 0) + 1
                 exp = g(r, "expiry_date")
                 if exp and qty > 0:
@@ -1739,10 +1757,15 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                         day = dt.date.fromisoformat(exp[:10])
                     except ValueError:
                         return
-                    await c.execute("delete from inventory_batches where org_id=$1 and branch_id=$2 and product_id=$3 and expiry_date=$4",
-                                    ctx.org_id, bid, pid, day)
+                    gone = await c.fetch("delete from inventory_batches where org_id=$1 and branch_id=$2 and product_id=$3"
+                                         " and expiry_date=$4 returning quantity, received_at",
+                                         ctx.org_id, bid, pid, day)
+                    for row in gone:
+                        old_batches.append((str(bid), str(pid), day.isoformat(), float(row["quantity"]),
+                                            row["received_at"].isoformat() if row["received_at"] else None))
                     await c.execute("""insert into inventory_batches(org_id,branch_id,product_id,quantity,expiry_date,received_at)
                                        values($1,$2,$3,$4,$5,current_date)""", ctx.org_id, bid, pid, qty, day)
+                    batches_written.append((str(bid), str(pid), day.isoformat(), float(qty)))
 
             for ri, r in enumerate(rows):
                 name = g(r, "product")
@@ -1756,13 +1779,13 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 if existing:
                     pid = existing["id"]
                     if cost:
-                        old_costs.append((str(pid), float(existing["cost"])))
+                        old_costs.append((str(pid), float(existing["cost"]), float(cost)))
                         await c.execute("update products set cost=$2 where id=$1", pid, cost)
                         stats["products_updated"] += 1
                     # A product list (menu, catalog) is where selling prices come from: a
                     # price saved wrong by an earlier file (fils as dinars) gets corrected.
                     if entity == "products" and price and abs(price - float(existing["price"] or 0)) > 0.0005:
-                        old_prices.append((str(pid), float(existing["price"] or 0)))
+                        old_prices.append((str(pid), float(existing["price"] or 0), float(price)))
                         await c.execute("update products set price=$2 where id=$1", pid, price)
                         existing["price"] = price
                 else:
@@ -1781,6 +1804,10 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                     supplier_links)
             stats["old_costs"] = old_costs
             stats["old_prices"] = old_prices
+            stats["old_stock"] = old_stock
+            stats["old_reorder"] = old_reorder
+            stats["old_batches"] = old_batches
+            stats["batches_written"] = batches_written
         await flush_products()  # nothing is left buffered whatever the file type
         learned = 0
         # Only merges the user approved become memory. Learning every merge that
@@ -1825,6 +1852,9 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                  "skipped": skipped_blob, "branches_created": branches_created,
                                  "identity_conflicts": identity_conflicts,
                                  "customer_conflicts": customer_conflicts,
+                                 "aliases_added": aliases_added,
+                                 "old_stock": stats.get("old_stock", []), "old_reorder": stats.get("old_reorder", []),
+                                 "old_batches": stats.get("old_batches", []), "batches_written": stats.get("batches_written", []),
                                  "employees_created": employees_created, "categories_created": categories_created,
                                  "returns": {"lines": returns["lines"], "invoices": returns["invoices"],
                                              "value": float(returns["value"]), "imported": True}})
@@ -1848,25 +1878,115 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                         "value": float(returns["value"]), "imported": True}}
 
 
+def _old_new(entry) -> tuple:
+    """(id, old, new) from a stats entry; runs imported before undo kept both have (id, old)."""
+    if len(entry) >= 3:
+        return entry[0], entry[1], entry[2]
+    return entry[0], entry[1], None
+
+
 @router.post("/runs/{run_id}/undo")
 async def undo_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
+    """Take this import back out: its rows, and everything it overwrote on the way.
+
+    Undo used to remove the sales, the customers and the unused products and restore
+    item costs and prices — and leave the rest of the import standing: stock per
+    branch, expiry batches and reorder levels stayed exactly as the file had set
+    them, and the second names it gave existing items stayed on.
+
+    Two rules decide what may be put back. A value is only restored while it is still
+    the one this import wrote: a cost someone corrected afterwards is a later, correct
+    fact and is left alone. And nothing that later work depends on is deleted — a
+    product with sales or purchase lines of its own, or a customer whose invoices came
+    from another file, is kept and reported, never quietly cut off from its history.
+    """
     run = await db.fetchrow("select * from cleaning_runs where id=$1 and org_id=$2", run_id, ctx.org_id)
     if not run or not run["imported_at"]:
         raise HTTPException(409, "Nothing to undo")
+    if run["reverted_at"]:
+        raise HTTPException(409, "Already undone")
+    st = run["stats"] or {}
+    imported = st.get("import") or {}
+    # An older run wrote stock without keeping what it replaced. Putting the file's
+    # own numbers back is not an undo, and guessing is worse than saying so.
+    if imported.get("stock_levels") and "old_stock" not in st:
+        raise HTTPException(409, {
+            "code": "undo_unsafe",
+            "en": "This import changed stock levels before Idrak started keeping what they were, "
+                  "so they cannot be put back. The sales and items it added can be removed from the file's page.",
+            "ar": "هذا الاستيراد غيّر كميات المخزون قبل ما إدراك يحفظ قيمها السابقة، فما بنقدر نرجّعها. "
+                  "المبيعات والأصناف اللي أضافها بتنشال من صفحة الملف."})
+    kept: dict[str, int] = {}
     async with db.transaction() as c:
         n1 = await c.execute("delete from sales where upload_id=$1 and org_id=$2", run["upload_id"], ctx.org_id)
-        n2 = await c.execute("delete from customers where upload_id=$1 and org_id=$2", run["upload_id"], ctx.org_id)
-        for pid, cost in (run["stats"] or {}).get("old_costs", []):
-            await c.execute("update products set cost=$2 where id=$1 and org_id=$3", pid, cost, ctx.org_id)
-        for pid, price in (run["stats"] or {}).get("old_prices", []):
-            await c.execute("update products set price=$2 where id=$1 and org_id=$3", pid, price, ctx.org_id)
-        await c.execute("delete from products p where p.upload_id=$1 and p.org_id=$2 and not exists (select 1 from sale_items si where si.product_id=p.id)", run["upload_id"], ctx.org_id)
-        await _remove_imported_purchases(c, ctx.org_id, run["stats"] or {})
+        # A customer this file created whose invoices came from another file keeps his
+        # history: deleting him would set those sales' customer to nobody.
+        held = await c.fetch("""select c2.id from customers c2 where c2.upload_id=$1 and c2.org_id=$2
+                                and exists (select 1 from sales s where s.customer_id=c2.id)""",
+                             run["upload_id"], ctx.org_id)
+        if held:
+            kept["customers"] = len(held)
+            n2 = await c.execute("delete from customers where upload_id=$1 and org_id=$2 and not (id = any($3::uuid[]))",
+                                 run["upload_id"], ctx.org_id, [r["id"] for r in held])
+        else:
+            n2 = await c.execute("delete from customers where upload_id=$1 and org_id=$2", run["upload_id"], ctx.org_id)
+        for entry in st.get("old_costs", []):
+            pid, old, new = _old_new(entry)
+            if new is None:
+                await c.execute("update products set cost=$2 where id=$1 and org_id=$3", pid, old, ctx.org_id)
+            else:
+                await c.execute("update products set cost=$2 where id=$1 and org_id=$3 and cost=$4",
+                                pid, old, ctx.org_id, new)
+        for entry in st.get("old_prices", []):
+            pid, old, new = _old_new(entry)
+            if new is None:
+                await c.execute("update products set price=$2 where id=$1 and org_id=$3", pid, old, ctx.org_id)
+            else:
+                await c.execute("update products set price=$2 where id=$1 and org_id=$3 and price=$4",
+                                pid, old, ctx.org_id, new)
+        for pid, old, new in (_old_new(e) for e in st.get("old_reorder", [])):
+            await c.execute("update products set reorder_level=$2 where id=$1 and org_id=$3"
+                            + (" and reorder_level=$4" if new is not None else ""),
+                            *( (pid, int(old), ctx.org_id, int(new)) if new is not None else (pid, int(old), ctx.org_id) ))
+        for bid, pid, was, wrote in st.get("old_stock", []):
+            if was is None:
+                # There was no stock row for this item at this branch before the import.
+                await c.execute("delete from inventory_levels where org_id=$1 and branch_id=$2 and product_id=$3 and quantity=$4",
+                                ctx.org_id, bid, pid, wrote)
+            else:
+                await c.execute("""update inventory_levels set quantity=$4, updated_at=now()
+                                   where org_id=$1 and branch_id=$2 and product_id=$3 and quantity=$5""",
+                                ctx.org_id, bid, pid, was, wrote)
+        for bid, pid, day, qty in st.get("batches_written", []):
+            await c.execute("""delete from inventory_batches where org_id=$1 and branch_id=$2 and product_id=$3
+                               and expiry_date=$4 and quantity=$5""",
+                            ctx.org_id, bid, pid, dt.date.fromisoformat(day), qty)
+        for bid, pid, day, qty, received in st.get("old_batches", []):
+            await c.execute("""insert into inventory_batches(org_id,branch_id,product_id,quantity,expiry_date,received_at)
+                               values($1,$2,$3,$4,$5,$6)""", ctx.org_id, bid, pid, qty, dt.date.fromisoformat(day),
+                            dt.date.fromisoformat(received) if received else None)
+        for pid, alias in st.get("aliases_added", []):
+            await c.execute("delete from product_aliases where org_id=$1 and product_id=$2 and alias=$3 and source='import'",
+                            ctx.org_id, pid, alias)
+        # An item this file created that now carries purchase lines as well as sales is
+        # part of the history too, not just of this import.
+        stuck = _rowcount(await c.execute("""delete from products p where p.upload_id=$1 and p.org_id=$2
+                                             and not exists (select 1 from sale_items si where si.product_id=p.id)
+                                             and not exists (select 1 from purchase_items pi where pi.product_id=p.id)""",
+                                          run["upload_id"], ctx.org_id))
+        left = await c.fetchval("select count(*) from products where upload_id=$1 and org_id=$2",
+                                run["upload_id"], ctx.org_id)
+        if left:
+            kept["products"] = int(left)
+        await _remove_imported_purchases(c, ctx.org_id, st)
         await c.execute("update cleaning_runs set status='reverted', reverted_at=now() where id=$1", run_id)
         await c.execute("update uploads set status='cleaned', imported_rows=0 where id=$1", run["upload_id"])
     db.cache_clear()
-    await db.audit(ctx.org_id, ctx.user.id, "cleaning.undone", "upload", str(run["upload_id"]))
-    return {"ok": True, "sales_removed": int(n1.split()[-1]), "customers_removed": int(n2.split()[-1])}
+    await db.audit(ctx.org_id, ctx.user.id, "cleaning.undone", "upload", str(run["upload_id"]), {"kept": kept})
+    return {"ok": True, "sales_removed": _rowcount(n1), "customers_removed": _rowcount(n2),
+            "products_removed": stuck,
+            # What stayed, and why: later work depends on it.
+            "kept": kept}
 
 
 @router.post("/clear-all")
