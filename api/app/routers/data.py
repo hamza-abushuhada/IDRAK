@@ -10,6 +10,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 import asyncpg
 import httpx
+from rapidfuzz import fuzz
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 
@@ -327,6 +328,26 @@ def _column_index(upload: dict, field: str) -> int | None:
 def _valid_barcode(value: str) -> bool:
     digits = re.sub(r"\D", "", value)
     return 8 <= len(digits) <= 14 and len(set(digits)) > 1
+
+
+def same_person(stored: str | None, given: str | None, phone: str | None = None) -> bool:
+    """Whether one phone number's two names are one customer.
+
+    A phone is good evidence, not proof: a shop, a family and a delivery desk share
+    one number, and a sales file that puts a different name against it is telling us
+    so. Linking the sale anyway hangs one person's history on another. A side with no
+    real name of its own (blank, or the number used as the name) never contradicts.
+    """
+    a, b = str(stored or "").strip(), str(given or "").strip()
+    ph = str(phone or "").strip()
+    if not a or not b or a == ph or b == ph:
+        return True
+    ka, kb = match_key(a), match_key(b)
+    if not ka or not kb or ka == kb:
+        return True
+    # A longer form of the same name ("Ali Hassan" / "Ali Hassan Omar"), or a spelling
+    # slip, is the same person; two different names are not.
+    return engine.subset_match(ka, kb) or fuzz.token_sort_ratio(ka, kb) >= 85
 
 
 def content_hash(headers: list[str], rows: list[list]) -> str:
@@ -1103,7 +1124,12 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
         # Rows whose identity contradicts an existing item (two barcodes, two SKUs):
         # kept as separate items and reported, never merged on the name alone.
         identity_conflicts: list[dict] = []
-        custs = {cu["phone"]: cu["id"] for cu in await c.fetch("select id, phone from customers where org_id=$1 and phone is not null", ctx.org_id)}
+        # phone -> (id, name). The name is kept so a file that puts another person
+        # against a known number is not linked to them (routers/data.py: same_person).
+        custs: dict[str, tuple] = {cu["phone"]: (cu["id"], cu["full_name"])
+                                   for cu in await c.fetch("select id, phone, full_name from customers"
+                                                           " where org_id=$1 and phone is not null", ctx.org_id)}
+        customer_conflicts: list[dict] = []
         cats: dict[str, str] = {match_key(r["name"]): r["id"] for r in await c.fetch("select id,name from categories where org_id=$1", ctx.org_id)}
         alias_done: set[tuple[str, str]] = set()
         employees_created: list[str] = []
@@ -1436,12 +1462,25 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                     # so a sales file alone showed "0 known customers".
                     sale_attrs = {k: g(r0, k) for k in SALE_ATTRS if g(r0, k)}
                     phone = g(r0, "phone")
-                    cust = custs.get(phone) if phone else None
-                    if cust is None and phone and cleaning_parsers.E164.match(phone):
+                    cust_name = g(r0, "customer_name")
+                    known = custs.get(phone) if phone else None
+                    cust = None
+                    if known is not None:
+                        if same_person(known[1], cust_name, phone):
+                            cust = known[0]
+                        else:
+                            # One number, two names: a second customer rather than this
+                            # sale hanging on the wrong person's history.
+                            cust = uuid.uuid4()
+                            new_custs[cust] = [cust_name or phone, phone, sold.date()]
+                            if len(customer_conflicts) < 200:
+                                customer_conflicts.append({"phone": phone, "existing": known[1], "file": cust_name})
+                            stats["customer_conflicts"] = stats.get("customer_conflicts", 0) + 1
+                    elif phone and cleaning_parsers.E164.match(phone):
                         cust = uuid.uuid4()
-                        custs[phone] = cust
-                        new_custs[cust] = [g(r0, "customer_name") or phone, phone, sold.date()]
-                    elif cust in new_custs and sold.date() < new_custs[cust][2]:
+                        custs[phone] = (cust, cust_name or phone)
+                        new_custs[cust] = [cust_name or phone, phone, sold.date()]
+                    if cust in new_custs and sold.date() < new_custs[cust][2]:
                         new_custs[cust][2] = sold.date()
                     items, subtotal = [], Decimal("0")
                     ret_items, ret_total = [], Decimal("0")
@@ -1636,15 +1675,21 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 name, phone = g(r, "customer_name"), g(r, "phone")
                 if not name and not phone:
                     continue
-                if phone and phone in custs:
+                if phone and phone in custs and same_person(custs[phone][1], name, phone):
                     # Already known (often created from sales with just a phone): fill in
                     # what this list adds instead of skipping the row.
-                    updates.append((custs[phone], ctx.org_id, name, g(r, "email"), g(r, "city"), g(r, "area")))
+                    updates.append((custs[phone][0], ctx.org_id, name, g(r, "email"), g(r, "city"), g(r, "area")))
                     continue
+                if phone and phone in custs:
+                    # The same number against a different person: a row of its own, and
+                    # the existing customer's name is left as it is.
+                    if len(customer_conflicts) < 200:
+                        customer_conflicts.append({"phone": phone, "existing": custs[phone][1], "file": name})
+                    stats["customer_conflicts"] = stats.get("customer_conflicts", 0) + 1
                 cid = await c.fetchval("""insert into customers(org_id,full_name,phone,email,city,area,first_seen,upload_id) values($1,$2,$3,$4,$5,$6,current_date,$7) returning id""",
                                        ctx.org_id, name or phone, phone, g(r, "email"), g(r, "city"), g(r, "area"), upload_id)
-                if phone:
-                    custs[phone] = cid
+                if phone and phone not in custs:
+                    custs[phone] = (cid, name or phone)
                 stats["customers"] += 1
             if updates:
                 await c.executemany(
@@ -1779,6 +1824,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                  "suppliers_created": stats.get("suppliers_created", []),
                                  "skipped": skipped_blob, "branches_created": branches_created,
                                  "identity_conflicts": identity_conflicts,
+                                 "customer_conflicts": customer_conflicts,
                                  "employees_created": employees_created, "categories_created": categories_created,
                                  "returns": {"lines": returns["lines"], "invoices": returns["invoices"],
                                              "value": float(returns["value"]), "imported": True}})
@@ -1793,6 +1839,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
             # Items kept apart because the file's own identity columns disagreed, and
             # merges or row drops that were proposed and never approved.
             "identity_conflicts": {"count": stats.get("identity_conflicts", 0), "sample": identity_conflicts[:20]},
+            "customer_conflicts": {"count": stats.get("customer_conflicts", 0), "sample": customer_conflicts[:20]},
             "not_applied": dict(held_back),
             "branches_created": branches_created,
             "employees_created": employees_created,
