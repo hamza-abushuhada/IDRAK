@@ -11,20 +11,24 @@ advisory lock really serialises two imports, and that undo puts values back.
 Treat a skipped run as "not verified", never as a pass.
 
 It never touches production. It creates its own database (idrak_test_<random>),
-applies db/migrations in order to it, runs on synthetic data only, and drops the
-database at the end. IDRAK_TEST_DATABASE_URL must not point at production; a URL
-whose database name is not postgres/template1/idrak_test* is refused below.
+applies db/migrations in order to it, runs on synthetic data only, and drops that
+one database at the end. The server is identified before any DDL — loopback
+address, or an explicit consent variable, and no IDRAK tables or Supabase
+accounts on it — because a database name proves nothing: production is called
+"postgres" too. See the guard below.
 """
 
 import asyncio
 import datetime as dt
 import os
 import re
+import sys
 import types
 import unittest
 import uuid
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import urlparse
 from unittest import mock
 
 import asyncpg
@@ -35,25 +39,76 @@ from app.routers import data
 from app.services import ai
 
 ADMIN_URL = os.getenv("IDRAK_TEST_DATABASE_URL", "")
+ALLOW_REMOTE = os.getenv("IDRAK_TEST_ALLOW_REMOTE", "")
 MIGRATIONS = Path(__file__).resolve().parents[2] / "db" / "migrations"
-# A database this suite is allowed to connect to as the admin, to create its own from.
-_ALLOWED_ADMIN_DB = re.compile(r"^(postgres|template1|idrak_test[\w]*)$")
+
+# This suite runs CREATE DATABASE, DROP DATABASE and pg_terminate_backend. A
+# database name proves nothing — production is called "postgres" on Supabase and
+# on most managed hosts — so the server itself has to be identified, twice:
+#
+#   1. its ADDRESS must be loopback, the only address a throwaway server has in
+#      local work and in the CI service container. Anything else needs
+#      IDRAK_TEST_ALLOW_REMOTE to be set to the exact sentence below, and is
+#      refused outright for the hosts managed providers serve production from.
+#   2. its CONTENT must not be IDRaK's. Before the first CREATE DATABASE the
+#      server is read: a database holding this product's own tables, or a
+#      populated Supabase auth.users, means a real deployment and the suite
+#      stops without writing anything.
+#
+# Both run before any DDL, and the only database dropped is the one this suite
+# created, whose name it generated and checks again before dropping.
+_LOOPBACK = {"localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0", ""}
+_MANAGED_HOSTS = ("supabase.co", "supabase.com", "pooler.supabase.com", "neon.tech",
+                  "rds.amazonaws.com", "azure.com", "cloudsql", "render.com", "railway.app",
+                  "planetscale", "timescale", "digitalocean.com", "heroku")
+_CONSENT = "yes, this server is a throwaway and holds no real data"
+# IDRAK's own tables. Finding them means a real deployment, test or production.
+_PRODUCT_TABLES = ("organizations", "sale_items", "cleaning_runs", "inventory_levels")
+_TEST_DB = re.compile(r"^idrak_test_[0-9a-f]{10}$")
 
 
-def _admin_db(url: str) -> str:
-    return url.rstrip("/").rsplit("/", 1)[-1].split("?")[0]
+def _host(url: str) -> str:
+    return (urlparse(url).hostname or "").lower()
 
 
-def _reason() -> str | None:
-    if not ADMIN_URL:
+def _url_reason(url: str) -> str | None:
+    """Why this URL may not be used, from the address alone. None means allowed."""
+    if not url:
         return "IDRAK_TEST_DATABASE_URL is not set: no real PostgreSQL to verify against"
-    if not _ALLOWED_ADMIN_DB.match(_admin_db(ADMIN_URL)):
-        return (f"refusing to use database {_admin_db(ADMIN_URL)!r}: point IDRAK_TEST_DATABASE_URL at a "
-                "throwaway server (postgres/template1/idrak_test*), never at production")
+    host = _host(url)
+    if host in _LOOPBACK:
+        return None
+    for bad in _MANAGED_HOSTS:
+        if bad in host:
+            return (f"refusing {host}: managed providers serve production from these hosts. "
+                    "Run this suite against a throwaway server on localhost.")
+    if ALLOW_REMOTE != _CONSENT:
+        return (f"{host} is not a loopback address. To use a throwaway server elsewhere set "
+                f"IDRAK_TEST_ALLOW_REMOTE to exactly: {_CONSENT!r}")
     return None
 
 
-SKIP = _reason()
+async def verify_throwaway(conn) -> None:
+    """Read the server before any DDL. Raises if it is a real deployment.
+
+    Called on the admin connection, before CREATE DATABASE.
+    """
+    found = await conn.fetch("""select table_schema, table_name from information_schema.tables
+                                where table_schema not in ('pg_catalog','information_schema')
+                                  and table_name = any($1::text[])""", list(_PRODUCT_TABLES))
+    if found:
+        raise RuntimeError(
+            f"refusing to run: {_host(ADMIN_URL)} already holds IDRAK's own tables "
+            f"({', '.join(sorted({r['table_name'] for r in found}))}). This is a real "
+            "deployment, not a throwaway server. Nothing was created or dropped.")
+    users = await conn.fetchval("""select count(*) from information_schema.tables
+                                   where table_schema='auth' and table_name='users'""")
+    if users and await conn.fetchval("select count(*) from auth.users"):
+        raise RuntimeError("refusing to run: auth.users already holds accounts, so this is a "
+                           "Supabase project in use. Nothing was created or dropped.")
+
+
+SKIP = _url_reason(ADMIN_URL)
 
 # Synthetic data only. Three milks that look alike, one name under two barcodes.
 SALES_H = ["Invoice No", "Date", "Branch", "Item", "Barcode", "SKU", "Qty", "Unit Price", "Cost"]
@@ -96,15 +151,22 @@ class RealDatabase(unittest.IsolatedAsyncioTestCase):
     async def _build(cls):
         admin = await asyncpg.connect(ADMIN_URL)
         try:
+            await verify_throwaway(admin)          # before any DDL
             await admin.execute(f'create database "{cls.db_name}"')
         finally:
             await admin.close()
         conn = await asyncpg.connect(cls.url)
         try:
-            # Supabase gives the app auth.users; a bare server needs the stub the
-            # foreign keys point at.
+            # Supabase gives the app auth.users and the anon / authenticated /
+            # service_role roles; a bare server needs both, so the real migrations
+            # apply unchanged, REVOKE statements included.
             await conn.execute("create schema if not exists auth;"
                                " create table if not exists auth.users (id uuid primary key);")
+            for role in ("anon", "authenticated", "service_role"):
+                await conn.execute(f"""do $$ begin
+                    if not exists (select 1 from pg_roles where rolname='{role}') then
+                        create role {role} nologin noinherit;
+                    end if; end $$;""")
             await cls._migrate(conn, up_to="016")
         finally:
             await conn.close()
@@ -126,6 +188,8 @@ class RealDatabase(unittest.IsolatedAsyncioTestCase):
 
     @classmethod
     async def _drop(cls):
+        # Only ever the database this suite generated and created itself.
+        assert _TEST_DB.match(cls.db_name), cls.db_name
         admin = await asyncpg.connect(ADMIN_URL)
         try:
             await admin.execute("select pg_terminate_backend(pid) from pg_stat_activity where datname=$1", cls.db_name)
@@ -431,6 +495,61 @@ class Scenarios(RealDatabase):
             """explain select u.id from cleaning_runs r join uploads u on u.id=r.upload_id
                where r.org_id=$1 and u.content_hash = $2""", self.org, "x" * 64))
         self.assertIn("uploads_org_content_hash", plan)
+
+
+class TheGuardItself(unittest.TestCase):
+    """Runs with no database: what the suite will and will not connect to."""
+
+    def test_a_loopback_server_is_allowed(self):
+        for url in ("postgresql://postgres:postgres@localhost:5432/postgres",
+                    "postgresql://postgres@127.0.0.1:5432/idrak_test_x",
+                    "postgresql://postgres@[::1]:5432/postgres"):
+            self.assertIsNone(_url_reason(url), url)
+
+    def test_a_managed_host_is_refused_even_with_consent(self):
+        with mock.patch.object(sys.modules[__name__], "ALLOW_REMOTE", _CONSENT):
+            for url in ("postgresql://postgres:p@db.abcdefgh.supabase.co:5432/postgres",
+                        "postgresql://u:p@ep-cool.eu-central-1.aws.neon.tech/neondb",
+                        "postgresql://u:p@idrak.cvabcd.eu-west-1.rds.amazonaws.com:5432/postgres"):
+                self.assertIn("managed providers", _url_reason(url) or "", url)
+
+    def test_any_other_remote_host_needs_the_exact_consent(self):
+        url = "postgresql://postgres:p@10.0.0.9:5432/postgres"
+        with mock.patch.object(sys.modules[__name__], "ALLOW_REMOTE", ""):
+            self.assertIn("not a loopback address", _url_reason(url) or "")
+        with mock.patch.object(sys.modules[__name__], "ALLOW_REMOTE", "1"):
+            self.assertIn("not a loopback address", _url_reason(url) or "")
+        with mock.patch.object(sys.modules[__name__], "ALLOW_REMOTE", _CONSENT):
+            self.assertIsNone(_url_reason(url))
+
+    def test_the_name_postgres_alone_grants_nothing(self):
+        # The old guard passed this URL: the database is called postgres, as on
+        # every managed host, production included.
+        self.assertIsNotNone(_url_reason("postgresql://u:p@db.xyz.supabase.co:5432/postgres"))
+
+    async def _verify(self, answers):
+        conn = mock.AsyncMock()
+        conn.fetch = mock.AsyncMock(return_value=answers.get("tables", []))
+        conn.fetchval = mock.AsyncMock(side_effect=answers.get("vals", [0]))
+        await verify_throwaway(conn)
+
+    def test_a_server_holding_idrak_tables_is_refused_before_any_ddl(self):
+        with self.assertRaises(RuntimeError) as cm:
+            asyncio.run(self._verify({"tables": [{"table_schema": "public", "table_name": "sale_items"}]}))
+        self.assertIn("real", str(cm.exception))
+
+    def test_a_supabase_project_with_accounts_is_refused(self):
+        with self.assertRaises(RuntimeError) as cm:
+            asyncio.run(self._verify({"vals": [1, 3]}))   # auth.users exists, 3 accounts
+        self.assertIn("Supabase", str(cm.exception))
+
+    def test_an_empty_server_passes(self):
+        asyncio.run(self._verify({"vals": [0]}))
+
+    def test_only_a_name_this_suite_generated_can_be_dropped(self):
+        self.assertTrue(_TEST_DB.match("idrak_test_0123456789"))
+        for bad in ("postgres", "idrak", "idrak_test", "idrak_test_short", "template1"):
+            self.assertIsNone(_TEST_DB.match(bad), bad)
 
 
 if __name__ == "__main__":
