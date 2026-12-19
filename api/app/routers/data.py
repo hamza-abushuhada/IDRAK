@@ -1919,6 +1919,19 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                         "value": float(returns["value"]), "imported": True}}
 
 
+def UNCHANGED(column: str, param: int = 4) -> str:
+    """`column` still holds the value this import wrote, to within a tenth of a fils.
+
+    The stats keep what was written as a JSON number, so it comes back as a Python
+    float: 1.1 is the double nearest 1.1, which as numeric reads
+    1.10000000000000008881784197001. Compared with = against a numeric(12,3)
+    column holding 1.100 it never matches, so every guarded restore quietly did
+    nothing and the import's own value stayed — the opposite of an undo. The
+    comparison is a tolerance, not equality, for that reason.
+    """
+    return f"abs({column} - ${param}::numeric) < 0.0005"
+
+
 def _old_new(entry) -> tuple:
     """(id, old, new) from a stats entry; runs imported before undo kept both have (id, old)."""
     if len(entry) >= 3:
@@ -1976,14 +1989,14 @@ async def undo_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
             if new is None:
                 await c.execute("update products set cost=$2 where id=$1 and org_id=$3", pid, old, ctx.org_id)
             else:
-                await c.execute("update products set cost=$2 where id=$1 and org_id=$3 and cost=$4",
+                await c.execute(f"update products set cost=$2 where id=$1 and org_id=$3 and {UNCHANGED('cost')}",
                                 pid, old, ctx.org_id, new)
         for entry in st.get("old_prices", []):
             pid, old, new = _old_new(entry)
             if new is None:
                 await c.execute("update products set price=$2 where id=$1 and org_id=$3", pid, old, ctx.org_id)
             else:
-                await c.execute("update products set price=$2 where id=$1 and org_id=$3 and price=$4",
+                await c.execute(f"update products set price=$2 where id=$1 and org_id=$3 and {UNCHANGED('price')}",
                                 pid, old, ctx.org_id, new)
         for pid, old, new in (_old_new(e) for e in st.get("old_reorder", [])):
             await c.execute("update products set reorder_level=$2 where id=$1 and org_id=$3"
@@ -1992,15 +2005,15 @@ async def undo_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
         for bid, pid, was, wrote in st.get("old_stock", []):
             if was is None:
                 # There was no stock row for this item at this branch before the import.
-                await c.execute("delete from inventory_levels where org_id=$1 and branch_id=$2 and product_id=$3 and quantity=$4",
-                                ctx.org_id, bid, pid, wrote)
+                await c.execute("delete from inventory_levels where org_id=$1 and branch_id=$2 and product_id=$3"
+                                f" and {UNCHANGED('quantity', 4)}", ctx.org_id, bid, pid, wrote)
             else:
-                await c.execute("""update inventory_levels set quantity=$4, updated_at=now()
-                                   where org_id=$1 and branch_id=$2 and product_id=$3 and quantity=$5""",
+                await c.execute(f"""update inventory_levels set quantity=$4, updated_at=now()
+                                   where org_id=$1 and branch_id=$2 and product_id=$3 and {UNCHANGED('quantity', 5)}""",
                                 ctx.org_id, bid, pid, was, wrote)
         for bid, pid, day, qty in st.get("batches_written", []):
-            await c.execute("""delete from inventory_batches where org_id=$1 and branch_id=$2 and product_id=$3
-                               and expiry_date=$4 and quantity=$5""",
+            await c.execute(f"""delete from inventory_batches where org_id=$1 and branch_id=$2 and product_id=$3
+                               and expiry_date=$4 and {UNCHANGED('quantity', 5)}""",
                             ctx.org_id, bid, pid, dt.date.fromisoformat(day), qty)
         for bid, pid, day, qty, received in st.get("old_batches", []):
             await c.execute("""insert into inventory_batches(org_id,branch_id,product_id,quantity,expiry_date,received_at)

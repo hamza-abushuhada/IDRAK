@@ -397,7 +397,9 @@ class UndoPutsBackWhatItOverwrote(unittest.IsolatedAsyncioTestCase):
     async def test_a_cost_corrected_after_the_import_is_left_alone(self):
         _, conn = await self._undo({"old_costs": [[self.PID, 0.9, 1.1]]})
         sql, args = next((q, a) for q, a in conn.executed if "set cost" in q)
-        self.assertIn("and cost=$4", sql)  # only while the import's value is still there
+        # Only while the import's own value is still there — compared with a
+        # tolerance, because what the run recorded comes back as a float.
+        self.assertIn("abs(cost - $4::numeric) < 0.0005", sql)
         self.assertEqual(args[1:], (0.9, CTX.org_id, 1.1))
 
     async def test_an_older_run_restores_as_it_always_did(self):

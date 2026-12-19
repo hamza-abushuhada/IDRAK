@@ -120,11 +120,12 @@ MILK_ROWS = [
     ["1003", "2026-01-05", "Main", "حليب خالي الدسم 1 لتر", "6281000013", "MLK-SKIM", "1", "1.350", "0.950"],
 ]
 PRODUCTS_H = ["Item", "Barcode", "SKU", "Cost", "Price", "Stock", "Minimum Stock", "Branch"]
-# One product typed twice, the second a slip of the fingers. Two spellings of an
-# Arabic name would not do here: they share a match key, so the import resolves
-# them to one item by identity, whatever the review said about merging.
-PEPSI_TYPO = [["Pepsi 330ml", "5449000011", "PEP", "0.220", "0.350", "", "", ""],
-              ["Pesmi 330ml", "", "", "0.220", "0.350", "", "", ""]]
+# One product typed twice, the second a slip of the fingers — a pair the engine
+# does propose merging. Two spellings of an Arabic name would not do: they share
+# a match key, so the import resolves them to one item by identity whatever the
+# review said, and a transposition inside a short word is below the threshold.
+TYPO_PAIR = [["Whole Milk 1L", "6281000021", "WM-1L", "0.900", "1.250", "", "", ""],
+             ["Wohle Milk 1L", "", "", "0.900", "1.250", "", "", ""]]
 PRODUCTS_F = {"Item": "product", "Barcode": "barcode", "SKU": "sku", "Cost": "cost", "Price": "unit_price",
               "Stock": "stock", "Minimum Stock": "minimum_stock", "Branch": "branch"}
 
@@ -431,7 +432,7 @@ class Scenarios(RealDatabase):
 
     # 9. approving and rejecting a merge
     async def test_a_merge_is_written_only_once_it_is_approved(self):
-        rows = PEPSI_TYPO
+        rows = TYPO_PAIR
         up = await self.upload(PRODUCTS_H, rows, PRODUCTS_F, "products")
         run = await self.clean(up)
         res = await self.apply(run)
@@ -439,13 +440,13 @@ class Scenarios(RealDatabase):
         self.assertTrue(res["not_applied"].get("product_match"))
 
     async def test_an_approved_merge_writes_one_item(self):
-        run = await self.clean(await self.upload(PRODUCTS_H, PEPSI_TYPO, PRODUCTS_F, "products"))
+        run = await self.clean(await self.upload(PRODUCTS_H, TYPO_PAIR, PRODUCTS_F, "products"))
         await self.decide(run, rule="product_match", status="approved")
         res = await self.apply(run)
         self.assertEqual(res["imported"]["products_created"], 1)
 
     async def test_a_rejected_merge_stays_rejected(self):
-        run = await self.clean(await self.upload(PRODUCTS_H, PEPSI_TYPO, PRODUCTS_F, "products"))
+        run = await self.clean(await self.upload(PRODUCTS_H, TYPO_PAIR, PRODUCTS_F, "products"))
         await self.decide(run, rule="product_match", status="rejected")
         res = await self.apply(run)
         self.assertEqual(res["imported"]["products_created"], 2)
