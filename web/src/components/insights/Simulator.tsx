@@ -7,34 +7,50 @@ import { useLocale, useTx } from "@/i18n";
 import { api, getOrgId } from "@/lib/api";
 import { useApiQuery } from "@/lib/useApi";
 import { jd, num, pct } from "@/lib/format";
-import { AskIdrak, ErrorBox, Money, PageHeader, Section, useName } from "@/components/app/kit";
+import { AskIdrak, ErrorBox, Money, Section, useName } from "@/components/app/kit";
 import { Button, Card, Field, Select, Skeleton, Spinner, Tabs } from "@/components/ui";
-import { PageSkeleton, useDebounced } from "@/components/insights/common";
+import { useDebounced } from "@/components/insights/common";
 import type { Forecast, SimResult, SimSide } from "@/components/insights/types";
 
 type Scope = "all" | "category" | "product";
 
-export default function SimulatorPage() {
-  return <Suspense fallback={<PageSkeleton />}><SimulatorScreen /></Suspense>;
+/**
+ * "What if I changed the price?" — the same POST /insights/simulate it always
+ * used. `fixedProduct` pins it to one product and hides the scope picker, which
+ * is how the product detail page embeds it; without it the full picker shows.
+ */
+export default function Simulator({ fixedProduct, className, title }: {
+  fixedProduct?: { id: string; name: string };
+  className?: string;
+  title?: React.ReactNode;
+} = {}) {
+  return <Suspense fallback={<Skeleton className="h-96 w-full" />}><SimulatorScreen fixedProduct={fixedProduct} className={className} title={title} /></Suspense>;
 }
 
-function SimulatorScreen() {
+function SimulatorScreen({ fixedProduct, className, title }: {
+  fixedProduct?: { id: string; name: string };
+  className?: string;
+  title?: React.ReactNode;
+}) {
   const tx = useTx();
   const locale = useLocale();
   const nm = useName();
-  const [scope, setScope] = useState<Scope>("all");
+  const pinned = !!fixedProduct;
+  const [scope, setScope] = useState<Scope>(pinned ? "product" : "all");
   const [categoryId, setCategoryId] = useState("");
-  const [productId, setProductId] = useState("");
+  const [productId, setProductId] = useState(fixedProduct?.id ?? "");
   const [price, setPrice] = useState(0);
   const [cost, setCost] = useState(0);
   const [discount, setDiscount] = useState(0);
   const [elasticity, setElasticity] = useState(-1.3);
 
-  const lists = useApiQuery<Forecast>("/insights/forecast?horizon=14", { staleTime: 10 * 60_000 });
+  // Pinned to one product, the category and product lists are not needed — and
+  // /insights/forecast is a heavy call to make for a picker nobody will see.
+  const lists = useApiQuery<Forecast>(pinned ? null : "/insights/forecast?horizon=14", { staleTime: 10 * 60_000 });
   const cats = lists.data?.categories || [];
   const prods = lists.data?.products || [];
   const cat = scope === "category" ? categoryId || cats[0]?.id || "" : "";
-  const prod = scope === "product" ? productId || prods[0]?.id || "" : "";
+  const prod = pinned ? fixedProduct.id : scope === "product" ? productId || prods[0]?.id || "" : "";
 
   const bodyKey = useDebounced(JSON.stringify({
     price_pct: price, cost_pct: cost, discount_pct: discount, elasticity,
@@ -50,40 +66,37 @@ function SimulatorScreen() {
   });
   const r = sim.data;
   const reset = () => { setPrice(0); setCost(0); setDiscount(0); setElasticity(-1.3); };
-  const scopeName = scope === "product" ? nm(prods.find((p) => p.id === prod)?.name, prods.find((p) => p.id === prod)?.name_ar)
-    : scope === "category" ? nm(cats.find((c) => c.id === cat)?.name, cats.find((c) => c.id === cat)?.name_ar) : tx("the whole shop", "المحل كامل");
+  const scopeName = pinned ? fixedProduct.name
+    : scope === "product" ? nm(prods.find((p) => p.id === prod)?.name, prods.find((p) => p.id === prod)?.name_ar)
+      : scope === "category" ? nm(cats.find((c) => c.id === cat)?.name, cats.find((c) => c.id === cat)?.name_ar) : tx("the whole shop", "المحل كامل");
 
   return (
-    <div>
-      <PageHeader
-        eyebrow={tx("What-if simulator", "محاكي «شو لو»")}
-        title={tx("Try a price change before you make it", "جرّب تغيير السعر قبل ما تعمله")}
-        subtitle={tx("See what a price rise, a supplier cost change or a discount would do to a month of sales and profit — based on your last 30 days.",
-          "شوف شو بيصير بمبيعات وربح شهر لو رفعت السعر، أو تغيّرت التكلفة، أو عملت خصم — على أساس آخر 30 يوم.")}
-        actions={<AskIdrak q={tx(`If I raise prices on ${scopeName} by ${price}%, what happens to my profit and is it a good idea?`, `لو رفعت أسعار ${scopeName} ${price}%، شو بيصير بالربح وهل هي فكرة منيحة؟`)} />}
-      />
-
+    <div className={className}>
       <div className="grid gap-5 lg:grid-cols-5">
-        <Section className="lg:col-span-2" title={tx("Your scenario", "السيناريو تبعك")}
+        <Section className="lg:col-span-2" title={title ?? tx("Your scenario", "السيناريو تبعك")}
+          subtitle={tx("A price rise, a supplier cost change or a discount — against your last 30 days.",
+            "رفع سعر، تغيّر بتكلفة المورد، أو خصم — على أساس آخر 30 يوم.")}
           action={<Button size="sm" variant="ghost" onClick={reset}><RotateCcw size={13} />{tx("Reset", "رجّع")}</Button>}>
           <div className="space-y-6">
-            <div data-basira="sim-scope" className="space-y-3">
-              <Tabs value={scope} onChange={setScope} items={[
-                { value: "all", label: tx("Whole shop", "المحل كامل") }, { value: "category", label: tx("Category", "قسم") }, { value: "product", label: tx("Product", "صنف") },
-              ]} />
-              {scope === "category" && (
-                lists.isLoading ? <Skeleton className="h-10 w-full" /> :
-                  <Select value={cat} onChange={(e) => setCategoryId(e.target.value)} className="w-full" aria-label={tx("Category", "القسم")}>
-                    {cats.map((c) => <option key={c.id} value={c.id}>{nm(c.name, c.name_ar)}</option>)}
-                  </Select>
-              )}
-              {scope === "product" && (
-                lists.isLoading ? <Skeleton className="h-10 w-full" /> :
-                  <Select value={prod} onChange={(e) => setProductId(e.target.value)} className="w-full" aria-label={tx("Product", "الصنف")}>
-                    {prods.map((p) => <option key={p.id} value={p.id}>{nm(p.name, p.name_ar)}</option>)}
-                  </Select>
-              )}
-            </div>
+            {!pinned && (
+              <div data-basira="sim-scope" className="space-y-3">
+                <Tabs value={scope} onChange={setScope} items={[
+                  { value: "all", label: tx("Whole shop", "المحل كامل") }, { value: "category", label: tx("Category", "قسم") }, { value: "product", label: tx("Product", "صنف") },
+                ]} />
+                {scope === "category" && (
+                  lists.isLoading ? <Skeleton className="h-10 w-full" /> :
+                    <Select value={cat} onChange={(e) => setCategoryId(e.target.value)} className="w-full" aria-label={tx("Category", "القسم")}>
+                      {cats.map((c) => <option key={c.id} value={c.id}>{nm(c.name, c.name_ar)}</option>)}
+                    </Select>
+                )}
+                {scope === "product" && (
+                  lists.isLoading ? <Skeleton className="h-10 w-full" /> :
+                    <Select value={prod} onChange={(e) => setProductId(e.target.value)} className="w-full" aria-label={tx("Product", "الصنف")}>
+                      {prods.map((p) => <option key={p.id} value={p.id}>{nm(p.name, p.name_ar)}</option>)}
+                    </Select>
+                )}
+              </div>
+            )}
             <Slider id="sim-price" label={tx("Change selling price", "غيّر سعر البيع")} value={price} onChange={setPrice} min={-30} max={30} step={1} signed />
             <Slider id="sim-cost" label={tx("Supplier cost changes by", "تكلفة المورد بتتغير")} value={cost} onChange={setCost} min={-20} max={30} step={1} signed
               hint={tx("e.g. the supplier announced +8%", "مثلاً المورد أعلن زيادة 8%")} />
@@ -100,7 +113,10 @@ function SimulatorScreen() {
         </Section>
 
         <Section id="sim-result" className="lg:col-span-3" title={tx(`Result for one month — ${scopeName}`, `النتيجة لشهر — ${scopeName}`)}
-          action={sim.isFetching ? <Spinner size={16} /> : undefined}>
+          action={<span className="flex items-center gap-2">
+            {sim.isFetching && <Spinner size={16} />}
+            <AskIdrak q={tx(`If I raise prices on ${scopeName} by ${price}%, what happens to my profit and is it a good idea?`, `لو رفعت أسعار ${scopeName} ${price}%، شو بيصير بالربح وهل هي فكرة منيحة؟`)} />
+          </span>}>
           {sim.error ? <ErrorBox error={sim.error} retry={() => sim.refetch()} /> : !r ? (
             <div className="space-y-3"><Skeleton className="h-16 w-full" /><Skeleton className="h-40 w-full" /></div>
           ) : !r.baseline.qty ? (

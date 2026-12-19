@@ -12,6 +12,7 @@ import { Badge, Button, Empty, Input, Label, ProgressBar } from "@/components/ui
 import { toast } from "@/components/ui/toast";
 import { BackLink, DetailSkeleton, RoleNote, useHref } from "@/components/workspace/common";
 import { daysUntil } from "@/components/workspace/products";
+import Simulator from "@/components/insights/Simulator";
 
 type Product = {
   id: string; sku: string | null; barcode: string | null; name: string; name_ar: string | null; brand: string | null; unit: string | null; size: string | null;
@@ -227,6 +228,19 @@ export default function ProductDetail() {
             </ul>
           ) : <p className="px-5 py-6 text-center text-[13px] text-ink-3">{p.is_perishable ? tx("No batches with stock left.", "ما في دفعات فيها مخزون.") : tx("This product doesn't expire.", "هالصنف ما إله تاريخ انتهاء.")}</p>}
         </Section>
+
+        {/* The price simulator, pinned to this product. It used to be its own
+            screen with a product picker; here the product is already chosen, so
+            the question it answers ("what would changing this price do?") sits
+            next to the price you would change. Same POST /insights/simulate. */}
+        <div className="lg:col-span-3">
+          <h2 className="mb-1 font-serif text-[20px] text-ink">{tx("Try a price change before you make it", "جرّب تغيير السعر قبل ما تعمله")}</h2>
+          <p className="mb-4 max-w-2xl text-[13.5px] text-ink-2">
+            {tx("What a price rise, a change in supplier cost or a discount would do to a month of this product's sales and profit.",
+              "شو بيصير بمبيعات وربح هالصنف لشهر لو رفعت السعر، أو تغيّرت تكلفة المورد، أو عملت خصم.")}
+          </p>
+          <Simulator fixedProduct={{ id: p.id, name: name(p.name, p.name_ar) }} />
+        </div>
 
         <Section className="lg:col-span-2" title={tx("Names Idrak has learned", "الأسماء اللي تعلّمها إدراك")} subtitle={tx("Spellings from your files that map to this product — used when cleaning new uploads.", "طرق كتابة من ملفاتك بتنربط بهالصنف — بنستعملها لما ننظّف الملفات الجديدة.")}>
           {p.aliases.length ? (

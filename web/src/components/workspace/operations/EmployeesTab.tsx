@@ -4,7 +4,7 @@ import { AlertTriangle } from "lucide-react";
 import { useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
 import { num } from "@/lib/format";
-import { AskIdrak, ErrorBox, Money, N, PageHeader, Section, Stat, StatSkeleton, Table, useName, type Col } from "@/components/app/kit";
+import { AskIdrak, ErrorBox, Money, N, Section, Stat, StatSkeleton, Table, useName, type Col } from "@/components/app/kit";
 import { useSession } from "@/components/app/session";
 import { Badge, Card, Tabs } from "@/components/ui";
 import { useQueryParams, useScrollToHighlighted } from "@/components/workspace/common";
@@ -20,7 +20,8 @@ const JOBS: Record<string, [string, string]> = {
   stocker: ["Stock keeper", "أمين مستودع"], butcher: ["Butcher", "لحّام"], baker: ["Baker", "خبّاز"], pharmacist: ["Pharmacist", "صيدلاني"],
 };
 
-export default function EmployeesPage() {
+/** How each person sells, and where discounts or voids look unusual. Was /app/employees. */
+export default function EmployeesTab() {
   return <Suspense><Employees /></Suspense>;
 }
 
@@ -65,15 +66,13 @@ function Employees() {
 
   return (
     <div>
-      <PageHeader
-        eyebrow={tx("Business · Employees", "الشغل · الموظفين")}
-        title={tx("Employees", "الموظفين")}
-        subtitle={tx("How each person sells — and where discounts or voids look unusual.", "كيف كل موظف عم يبيع — ووين الخصومات أو الإلغاءات مش طبيعية.")}
-        actions={<>
-          <Tabs value={days} onChange={setDays} items={[{ value: "7", label: tx("7 days", "7 أيام") }, { value: "30", label: tx("30 days", "30 يوم") }, { value: "90", label: tx("90 days", "90 يوم") }]} />
-          <AskIdrak q={tx("Is any cashier giving too many discounts or voiding too many sales?", "في كاشير عم يعطي خصومات كثير أو يلغي فواتير أكثر من اللازم؟")} />
-        </>}
-      />
+      <p className="mb-4 max-w-2xl text-[14px] text-ink-2">
+        {tx("How each person sells — and where discounts or voids look unusual.", "كيف كل موظف عم يبيع — ووين الخصومات أو الإلغاءات مش طبيعية.")}
+      </p>
+      <div className="mb-5 flex flex-wrap items-center gap-3">
+        <Tabs value={days} onChange={setDays} items={[{ value: "7", label: tx("7 days", "7 أيام") }, { value: "30", label: tx("30 days", "30 يوم") }, { value: "90", label: tx("90 days", "90 يوم") }]} />
+        <AskIdrak className="ms-auto" q={tx("Is any cashier giving too many discounts or voiding too many sales?", "في كاشير عم يعطي خصومات كثير أو يلغي فواتير أكثر من اللازم؟")} />
+      </div>
 
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {data ? (

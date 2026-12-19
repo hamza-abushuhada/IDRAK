@@ -5,7 +5,7 @@ import { ArrowLeft, ArrowRight, BadgePercent, CalendarClock, ChevronDown, Packag
 import { useLocale, useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
 import { date, jd, num, pct } from "@/lib/format";
-import { AskIdrak, ErrorBox, LinkCell, Money, N, PageHeader, Table, type Col, useName } from "@/components/app/kit";
+import { AskIdrak, ErrorBox, LinkCell, Money, N, Table, type Col, useName } from "@/components/app/kit";
 import { Badge, Button, Card, Empty, Skeleton } from "@/components/ui";
 import { SeverityBadge, ShareBar } from "@/components/insights/common";
 import type { Leak, LeakItem, LeakKind, Leaks } from "@/components/insights/types";
@@ -40,7 +40,9 @@ const KIND: Record<LeakKind, { en: string; ar: string; icon: React.ComponentType
     doAr: "ابعث الطلبيات من مخطط الطلبيات اليوم — كل يوم الصنف مش موجود هو مبيعات ضايعة." },
 };
 
-export default function LeaksPage() {
+/** The money-leak detector. Was /app/insights/leaks. Findings and figures are
+ * untouched — only the page header moved out to the Insights shell. */
+export default function LeaksTab() {
   const tx = useTx();
   const q = useApiQuery<Leaks>("/insights/leaks");
   const d = q.data;
@@ -49,12 +51,12 @@ export default function LeaksPage() {
 
   return (
     <div>
-      <PageHeader
-        eyebrow={tx("Money leak detector", "كاشف التسريب")}
-        title={tx("Where you're losing money", "وين عم تخسر مصاري")}
-        subtitle={tx("Every finding comes with a JD figure and one clear thing to do — start with the biggest.", "كل مشكلة إلها رقم بالدينار وخطوة وحدة واضحة — ابدأ بالأكبر.")}
-        actions={<AskIdrak q={tx("Where am I losing money? Which leak should I fix first and how exactly?", "وين عم أخسر مصاري؟ أي تسريب لازم أصلّح أول وكيف بالضبط؟")} />}
-      />
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+        <p className="max-w-2xl text-[14px] text-ink-2">
+          {tx("Every finding comes with a JD figure and one clear thing to do — start with the biggest.", "كل مشكلة إلها رقم بالدينار وخطوة وحدة واضحة — ابدأ بالأكبر.")}
+        </p>
+        <AskIdrak q={tx("Where am I losing money? Which leak should I fix first and how exactly?", "وين عم أخسر مصاري؟ أي تسريب لازم أصلّح أول وكيف بالضبط؟")} />
+      </div>
       {q.error ? <ErrorBox error={q.error} retry={() => q.refetch()} /> : (
         <>
           <Total d={d} />

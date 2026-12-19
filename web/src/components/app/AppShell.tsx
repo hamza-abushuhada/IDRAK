@@ -6,8 +6,8 @@ import { useEffect, useState } from "react";
 import clsx from "clsx";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
-  BarChart3, Bell, Building2, Calculator, ChevronDown, ClipboardCheck, Coins, Database, FileText, Gauge, Goal, LineChart, LogOut, Menu, PackageSearch,
-  Receipt, Settings, ShieldCheck, ShoppingBasket, Sparkles, Store, Truck, UserRound, Users, X, Siren, Crown, Languages, PlugZap,
+  Bell, Building2, ChevronDown, Database, FileText, Gauge, LogOut, Lightbulb, Menu, PackageSearch,
+  Receipt, Settings, Sparkles, Store, Truck, Users, X, Crown, Languages, PlugZap,
 } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { Logo } from "@/components/Logo";
@@ -17,6 +17,11 @@ import { useApiQuery, useApiMutation } from "@/lib/useApi";
 import { timeAgo } from "@/lib/format";
 
 type Item = { href: string; en: string; ar: string; icon: React.ComponentType<{ size?: number; className?: string }>; min?: "cashier" | "accountant" | "manager" | "owner" };
+// Twelve entries in five groups. Every screen the app had is still here: the
+// ones that left the sidebar became tabs inside the entry they belong to
+// (Products & stock, Customers, Operations, Insights) or a section of Settings.
+// `/app/*` routes that no longer have an entry redirect to their new tab, so
+// old links and bookmarks keep working — see next.config.ts.
 const NAV: { en: string; ar: string; items: Item[] }[] = [
   {
     en: "Overview", ar: "نظرة عامة", items: [
@@ -25,37 +30,28 @@ const NAV: { en: string; ar: string; items: Item[] }[] = [
     ],
   },
   {
-    en: "Data", ar: "البيانات", items: [
-      { href: "/app/data", en: "Data hub & cleaning", ar: "البيانات والتنظيف", icon: Database, min: "manager" },
-      { href: "/app/integrations", en: "IDRAK Connect", ar: "ربط أنظمة نقاط البيع", icon: PlugZap, min: "manager" },
-    ],
-  },
-  {
-    en: "Business", ar: "الشغل", items: [
+    en: "Business", ar: "الأعمال", items: [
       { href: "/app/sales", en: "Sales", ar: "المبيعات", icon: Receipt },
       { href: "/app/products", en: "Products & stock", ar: "الأصناف والمخزون", icon: PackageSearch },
       { href: "/app/customers", en: "Customers", ar: "الزبائن", icon: Users },
       { href: "/app/suppliers", en: "Suppliers", ar: "الموردين", icon: Truck },
-      { href: "/app/employees", en: "Employees", ar: "الموظفين", icon: UserRound },
-      { href: "/app/branches", en: "Branches", ar: "الفروع", icon: Store },
+      { href: "/app/operations", en: "Operations", ar: "العمليات", icon: Store },
     ],
   },
   {
-    en: "Decide", ar: "القرارات", items: [
-      { href: "/app/insights/leaks", en: "Money leaks", ar: "وين عم تخسر", icon: Siren },
-      { href: "/app/insights/forecast", en: "Forecast", ar: "توقّع الطلب", icon: LineChart },
-      { href: "/app/insights/reorder", en: "Reorder planner", ar: "مخطط الطلبيات", icon: ShoppingBasket },
-      { href: "/app/insights/customers", en: "Customer insights", ar: "تحليل الزبائن", icon: BarChart3 },
-      { href: "/app/insights/basket", en: "Bought together", ar: "بيننباعوا مع بعض", icon: Coins },
-      { href: "/app/insights/simulator", en: "Price simulator", ar: "محاكي الأسعار", icon: Calculator },
-      { href: "/app/goals", en: "Goals", ar: "الأهداف", icon: Goal },
-      { href: "/app/alerts", en: "Alerts", ar: "التنبيهات", icon: Bell },
+    en: "Intelligence", ar: "التحليلات", items: [
+      { href: "/app/insights", en: "Insights", ar: "الرؤى والتحليلات", icon: Lightbulb },
+      { href: "/app/reports", en: "Reports", ar: "التقارير", icon: FileText },
+    ],
+  },
+  {
+    en: "Data", ar: "البيانات", items: [
+      { href: "/app/data", en: "Data hub & cleaning", ar: "مركز البيانات والتنظيف", icon: Database, min: "manager" },
+      { href: "/app/integrations", en: "IDRAK Connect", ar: "إدراك Connect", icon: PlugZap, min: "manager" },
     ],
   },
   {
     en: "Admin", ar: "الإدارة", items: [
-      { href: "/app/compliance", en: "E-invoice readiness", ar: "جاهزية الفوترة", icon: ShieldCheck, min: "accountant" },
-      { href: "/app/reports", en: "Reports", ar: "التقارير", icon: FileText },
       { href: "/app/settings", en: "Settings", ar: "الإعدادات", icon: Settings },
     ],
   },

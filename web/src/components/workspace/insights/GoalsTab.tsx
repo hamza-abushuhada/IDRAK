@@ -6,7 +6,7 @@ import { useLocale, useTx } from "@/i18n";
 import { useApiMutation, useApiQuery } from "@/lib/useApi";
 import { date, jd, num } from "@/lib/format";
 import { toast } from "@/components/ui/toast";
-import { AskIdrak, ErrorBox, Money, PageHeader, Section, useName } from "@/components/app/kit";
+import { AskIdrak, ErrorBox, Money, Section, useName } from "@/components/app/kit";
 import { useSession } from "@/components/app/session";
 import { Badge, Button, Card, Empty, Field, Input, Select, Skeleton } from "@/components/ui";
 import { useOrgDetail } from "@/components/insights/common";
@@ -22,7 +22,8 @@ const addMonths = (ym: string, n: number) => {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 };
 
-export default function GoalsPage() {
+/** Monthly revenue goals per branch. Was /app/goals. */
+export default function GoalsTab() {
   const tx = useTx();
   const q = useApiQuery<Goal[]>("/goals");
   const goals = q.data;
@@ -40,13 +41,13 @@ export default function GoalsPage() {
 
   return (
     <div>
-      <PageHeader
-        eyebrow={tx("Goals", "الأهداف")}
-        title={tx("Monthly revenue goals", "أهداف المبيعات الشهرية")}
-        subtitle={tx("Set a target per branch and see early in the month whether you're on pace — so you can push a promotion while there's still time.",
-          "حط هدف لكل فرع وشوف من بداية الشهر إذا ماشي عالوتيرة الصح — عشان تلحق تعمل عرض قبل ما يفوت الوقت.")}
-        actions={<AskIdrak q={tx("Which branch is behind its goal this month and what can I do in the remaining days?", "أي فرع متأخر عن هدفه هالشهر، وشو بقدر أعمل بالأيام الباقية؟")} />}
-      />
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+        <p className="max-w-2xl text-[14px] text-ink-2">
+          {tx("Set a target per branch and see early in the month whether you're on pace — so you can push a promotion while there's still time.",
+            "حط هدف لكل فرع وشوف من بداية الشهر إذا ماشي عالوتيرة الصح — عشان تلحق تعمل عرض قبل ما يفوت الوقت.")}
+        </p>
+        <AskIdrak q={tx("Which branch is behind its goal this month and what can I do in the remaining days?", "أي فرع متأخر عن هدفه هالشهر، وشو بقدر أعمل بالأيام الباقية؟")} />
+      </div>
       {q.error ? <ErrorBox error={q.error} retry={() => q.refetch()} /> : (
         <div className="grid gap-5 lg:grid-cols-3">
           <div data-basira="goals-list" className="space-y-5 lg:col-span-2">

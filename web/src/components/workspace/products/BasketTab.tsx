@@ -4,14 +4,15 @@ import { Plus } from "lucide-react";
 import { useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
 import { num } from "@/lib/format";
-import { AskIdrak, ErrorBox, PageHeader, useName } from "@/components/app/kit";
+import { AskIdrak, ErrorBox, useName } from "@/components/app/kit";
 import { Badge, Card, Empty, Skeleton, Tabs } from "@/components/ui";
 import { PageSkeleton, ShareBar, oneOf, useParamState } from "@/components/insights/common";
 import type { Pair } from "@/components/insights/types";
 
 const WINDOWS = ["30", "60", "90"] as const;
 
-export default function BasketPage() {
+/** Products that land in the same receipt. Was /app/insights/basket. */
+export default function BasketTab() {
   return <Suspense fallback={<PageSkeleton />}><BasketScreen /></Suspense>;
 }
 
@@ -33,16 +34,14 @@ function BasketScreen() {
 
   return (
     <div>
-      <PageHeader
-        eyebrow={tx("Basket analysis", "تحليل السلة")}
-        title={tx("Bought together", "بيننباعوا مع بعض")}
-        subtitle={tx("Pairs of products that land in the same receipt more often than chance — use them for bundles and shelf placement.",
+      <p className="mb-4 max-w-2xl text-[14px] text-ink-2">
+        {tx("Pairs of products that land in the same receipt more often than chance — use them for bundles and shelf placement.",
           "أصناف بتيجي بنفس الفاتورة أكثر من الطبيعي — استغلها بالعروض وترتيب الرفوف.")}
-        actions={<>
-          <Tabs value={days} onChange={(v) => setDays(v)} items={WINDOWS.map((w) => ({ value: w, label: tx(`${w} days`, `${w} يوم`) }))} />
-          <AskIdrak q={tx("Suggest 3 bundle offers from the products my customers buy together, with a price for each.", "اقترحلي 3 عروض مجمّعة من الأصناف اللي بيشتروها الزباين مع بعض، مع سعر لكل عرض.")} />
-        </>}
-      />
+      </p>
+      <div className="mb-5 flex flex-wrap items-center gap-3">
+        <Tabs value={days} onChange={(v) => setDays(v)} items={WINDOWS.map((w) => ({ value: w, label: tx(`${w} days`, `${w} يوم`) }))} />
+        <AskIdrak className="ms-auto" q={tx("Suggest 3 bundle offers from the products my customers buy together, with a price for each.", "اقترحلي 3 عروض مجمّعة من الأصناف اللي بيشتروها الزباين مع بعض، مع سعر لكل عرض.")} />
+      </div>
 
       {q.error ? <ErrorBox error={q.error} retry={() => q.refetch()} /> : (
         <div data-basira="basket-pairs">

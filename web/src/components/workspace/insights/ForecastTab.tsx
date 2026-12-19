@@ -5,7 +5,7 @@ import type { EChartsCoreOption } from "echarts/core";
 import { useLocale, useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
 import { date, num } from "@/lib/format";
-import { AskIdrak, ErrorBox, Money, N, PageHeader, Section, Stat, StatSkeleton, Table, useName } from "@/components/app/kit";
+import { AskIdrak, ErrorBox, Money, N, Section, Stat, StatSkeleton, Table, useName } from "@/components/app/kit";
 import Chart, { INK, PALETTE, axisStyle } from "@/components/app/Chart";
 import { Badge, Card, Empty, Select, Skeleton, Tabs } from "@/components/ui";
 import { ChartSkeleton, PageSkeleton, oneOf, useParamState, useSetParams } from "@/components/insights/common";
@@ -13,7 +13,8 @@ import type { Forecast } from "@/components/insights/types";
 
 const HORIZONS = ["30", "90", "180"] as const;
 
-export default function ForecastPage() {
+/** Demand forecast. Was /app/insights/forecast. */
+export default function ForecastTab() {
   return <Suspense fallback={<PageSkeleton />}><ForecastScreen /></Suspense>;
 }
 
@@ -42,13 +43,10 @@ function ForecastScreen() {
 
   return (
     <div>
-      <PageHeader
-        eyebrow={tx("Demand forecast", "توقّع الطلب")}
-        title={tx("How much will you sell?", "قدّيش رح تبيع؟")}
-        subtitle={tx("Daily units for the coming weeks, based on your weekdays and Ramadan. Eid and holidays are marked for you — so you buy the right amount, not too much.",
+      <p className="mb-4 max-w-2xl text-[14px] text-ink-2">
+        {tx("Daily units for the coming weeks, based on your weekdays and Ramadan. Eid and holidays are marked for you — so you buy the right amount, not too much.",
           "الكميات اليومية للأسابيع الجاية، حسب أيام الأسبوع ورمضان. العيد والعطل معلّمين إلك — عشان تشتري الكمية الصح، مش زيادة.")}
-        actions={<AskIdrak q={tx(`What should I stock up on before Ramadan, and how much more of ${scopeName} will I need?`, `شو لازم أخزّن قبل رمضان، وقدّيش رح أحتاج زيادة من ${scopeName}؟`)} />}
-      />
+      </p>
 
       <div className="mb-5 flex flex-wrap items-center gap-3">
         <Select data-basira="forecast-product-picker" value={scopeValue} onChange={(e) => onScope(e.target.value)} className="min-w-0 max-w-full flex-1 sm:max-w-sm" aria-label={tx("What to forecast", "شو بدك تتوقع")}>
@@ -70,6 +68,7 @@ function ForecastScreen() {
           ]} />
         </div>
         {q.isFetching && d && <span className="text-[12px] text-ink-3">{tx("Updating…", "عم نحدّث…")}</span>}
+        <AskIdrak className="ms-auto" q={tx(`What should I stock up on before Ramadan, and how much more of ${scopeName} will I need?`, `شو لازم أخزّن قبل رمضان، وقدّيش رح أحتاج زيادة من ${scopeName}؟`)} />
       </div>
 
       {d && daysBetween(d.data_end, d.today) > 1 && (

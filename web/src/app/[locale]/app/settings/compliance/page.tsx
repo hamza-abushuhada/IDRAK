@@ -9,6 +9,7 @@ import { AskIdrak, ErrorBox, Money, N, PageHeader, Section, Table, type Col } fr
 import { useSession } from "@/components/app/session";
 import { Button, Card, Empty, Skeleton, Tabs } from "@/components/ui";
 import { PageSkeleton, RoleNotice, SeverityBadge, oneOf, useParamState } from "@/components/insights/common";
+import SettingsNav from "@/components/workspace/SettingsNav";
 import type { Compliance, ComplianceIssue } from "@/components/insights/types";
 
 const WINDOWS = ["30", "90", "180"] as const;
@@ -25,6 +26,8 @@ export default function CompliancePage() {
   return <Suspense fallback={<PageSkeleton />}><Gate /></Suspense>;
 }
 
+// The same accountant-and-up gate the screen had at /app/compliance. Moving it
+// under Settings changed where it lives, not who may open it.
 function Gate() {
   const { can, loading, org } = useSession();
   if (loading || !org) return <PageSkeleton />;
@@ -44,15 +47,18 @@ function ComplianceScreen() {
   return (
     <div>
       <PageHeader
-        eyebrow={tx("E-invoice readiness", "جاهزية الفوترة الإلكترونية")}
-        title={tx("Are your invoices ready for JoFotara?", "فواتيرك جاهزة للفوترة الوطنية؟")}
+        eyebrow={tx("Admin · Settings", "الإدارة · الإعدادات")}
+        title={tx("Compliance", "الامتثال")}
         subtitle={tx("We scan your sales invoices for the problems that usually block e-invoicing: missing tax number, wrong tax, duplicate or skipped numbers.",
           "بنفحص فواتير المبيعات عن المشاكل اللي عادةً بتعطّل الفوترة الإلكترونية: رقم ضريبي ناقص، ضريبة غلط، أرقام مكررة أو مقفوزة.")}
-        actions={<>
-          <Tabs value={days} onChange={(v) => setDays(v)} items={WINDOWS.map((w) => ({ value: w, label: tx(`${w} days`, `${w} يوم`) }))} />
-          <AskIdrak q={tx("What do I need to fix first to be ready for Jordan's national e-invoicing system?", "شو لازم أصلّح أول عشان أكون جاهز لنظام الفوترة الوطني بالأردن؟")} />
-        </>}
+        actions={<AskIdrak q={tx("What do I need to fix first to be ready for Jordan's national e-invoicing system?", "شو لازم أصلّح أول عشان أكون جاهز لنظام الفوترة الوطني بالأردن؟")} />}
       />
+      <SettingsNav />
+
+      <div className="mb-5 flex flex-wrap items-center gap-3">
+        <h2 className="font-serif text-[18px] text-ink">{tx("E-invoice readiness", "جاهزية الفوترة الإلكترونية")}</h2>
+        <Tabs value={days} onChange={(v) => setDays(v)} items={WINDOWS.map((w) => ({ value: w, label: tx(`${w} days`, `${w} يوم`) }))} />
+      </div>
 
       <Card className="mb-5 flex gap-3 border-sky/30 bg-[#dce8eb]/40 px-4 py-3 text-[12.5px] leading-relaxed text-ink-2 shadow-none">
         <Info size={16} className="mt-0.5 shrink-0 text-sky" />

@@ -193,10 +193,10 @@ function Goals({ d }: { d?: Dashboard }) {
   const nm = useName();
   return (
     <Section id="goal-progress" title={tx("This month's goals", "أهداف هالشهر")} subtitle={tx("Revenue so far and where you'll land at this pace", "المبيعات لهلأ ووين رح توصل على هالوتيرة")}
-      action={<Link href={`/${locale}/app/goals`} className="text-[12.5px] text-terra hover:underline">{tx("Edit", "تعديل")}</Link>}>
+      action={<Link href={`/${locale}/app/insights?tab=goals`} className="text-[12.5px] text-terra hover:underline">{tx("Edit", "تعديل")}</Link>}>
       {!d ? <div className="space-y-5">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-10 w-full" />)}</div> : !d.goals.length ? (
         <Empty title={tx("No goals set for this month", "ما في أهداف لهالشهر")} body={tx("Set a monthly revenue target per branch to track pace.", "حط هدف مبيعات شهري لكل فرع عشان تتابع الوتيرة.")}
-          action={<Link href={`/${locale}/app/goals`} className="text-sm text-terra underline">{tx("Set goals", "حط أهداف")}</Link>} />
+          action={<Link href={`/${locale}/app/insights?tab=goals`} className="text-sm text-terra underline">{tx("Set goals", "حط أهداف")}</Link>} />
       ) : (
         <ul className="space-y-5">
           {d.goals.map((g) => {
@@ -233,7 +233,7 @@ function Branches({ d }: { d?: Dashboard }) {
   const max = Math.max(1, ...(d?.branches || []).map((b) => b.revenue));
   return (
     <Section id="branch-compare" className="lg:col-span-2" title={tx("Branches", "الفروع")} subtitle={tx("Revenue and growth vs the previous period", "المبيعات والنمو مقارنة بالفترة اللي قبل")}
-      action={<Link href={`/${locale}/app/branches`} className="text-[12.5px] text-terra hover:underline">{tx("Compare", "قارن")}</Link>}>
+      action={<Link href={`/${locale}/app/operations?tab=branches`} className="text-[12.5px] text-terra hover:underline">{tx("Compare", "قارن")}</Link>}>
       {!d ? <div className="space-y-4">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-12 w-full" />)}</div> : !d.branches.length ? <Empty title={tx("No branches", "ما في فروع")} /> : (
         <ul className="space-y-4">
           {d.branches.map((b, i) => (

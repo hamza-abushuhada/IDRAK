@@ -6,7 +6,7 @@ import { useLocale, useTx } from "@/i18n";
 import { useApiMutation, useApiQuery } from "@/lib/useApi";
 import { jd, num, timeAgo } from "@/lib/format";
 import { toast } from "@/components/ui/toast";
-import { AskIdrak, ErrorBox, PageHeader, Section } from "@/components/app/kit";
+import { AskIdrak, ErrorBox, Section } from "@/components/app/kit";
 import { useSession } from "@/components/app/session";
 import { Badge, Button, Card, Empty, Field, Input, Select, Skeleton } from "@/components/ui";
 import type { AlertMetric, AlertRule } from "@/components/insights/types";
@@ -19,7 +19,9 @@ const METRICS: Record<AlertMetric, { en: string; ar: string; unitEn: string; uni
   revenue_below: { en: "Yesterday's revenue (JD)", ar: "مبيعات مبارح (د.أ)", unitEn: "JD", unitAr: "د.أ", op: "<", thr: 1000, nameEn: "Slow sales day", nameAr: "يوم مبيعات ضعيف", money: true },
 };
 
-export default function AlertsPage() {
+/** Alert rules. Was /app/alerts. The bell in the header still opens the
+ * notifications these rules produce — only the rule editor moved. */
+export default function AlertsTab() {
   const tx = useTx();
   const locale = useLocale();
   const { can } = useSession();
@@ -40,20 +42,20 @@ export default function AlertsPage() {
 
   return (
     <div>
-      <PageHeader
-        eyebrow={tx("Alerts", "التنبيهات")}
-        title={tx("Tell me when something's off", "نبّهني إذا في إشي غلط")}
-        subtitle={tx("Simple rules that watch stock, sales and discounts for you and ping you in the app or by email.",
-          "قواعد بسيطة بتراقب المخزون والمبيعات والخصومات عنك، وبتنبّهك بالتطبيق أو بالإيميل.")}
-        actions={<>
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+        <p className="max-w-2xl text-[14px] text-ink-2">
+          {tx("Simple rules that watch stock, sales and discounts for you and ping you in the app or by email.",
+            "قواعد بسيطة بتراقب المخزون والمبيعات والخصومات عنك، وبتنبّهك بالتطبيق أو بالإيميل.")}
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
           <span title={!allowed ? noPerm : undefined} className="inline-flex">
             <Button data-basira="run-alerts" variant="secondary" loading={run.isPending} disabled={!allowed} onClick={() => run.mutate(undefined)}>
               <Play size={14} />{tx("Check now", "افحص هلأ")}
             </Button>
           </span>
           <AskIdrak q={tx("Which alerts should a shop like mine have, and what thresholds make sense?", "شو التنبيهات اللي لازم تكون عند محل زي محلي، وشو الحدود المنطقية؟")} />
-        </>}
-      />
+        </div>
+      </div>
       {q.error ? <ErrorBox error={q.error} retry={() => q.refetch()} /> : (
         <div className="grid gap-5 lg:grid-cols-3">
           <div data-basira="alerts-list" className="space-y-3 lg:col-span-2">
