@@ -14,6 +14,7 @@ import { Logo } from "@/components/Logo";
 import { Loader2 } from "lucide-react";
 import { useSession } from "./session";
 import { useApiQuery, useApiMutation } from "@/lib/useApi";
+import { API_URL } from "@/lib/api";
 import { timeAgo } from "@/lib/format";
 
 type Item = { href: string; en: string; ar: string; icon: React.ComponentType<{ size?: number; className?: string }>; min?: "cashier" | "accountant" | "manager" | "owner" };
@@ -64,7 +65,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const tx = useTx();
   const pathname = usePathname();
   const router = useRouter();
-  const { me, org, role, switchOrg, signOut, loading } = useSession();
+  const { me, org, role, switchOrg, signOut, loading, unreachable, retry } = useSession();
   const [mobileNav, setMobileNav] = useState(false);
   const rel = pathname.replace(/^\/(ar|en)/, "") || "/";
   const onAssistant = rel === "/app/assistant";
@@ -84,6 +85,32 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     document.cookie = `basira_locale=${other};path=/;max-age=31536000`;
     router.push(pathname.replace(/^\/(ar|en)/, `/${other}`) + window.location.search);
   };
+
+  // We are signed in but the API never answered. Say what happened and offer a
+  // way forward: a dead spinner leaves the user with nothing to do but reload.
+  if (!loading && unreachable) {
+    return (
+      <div className="grid min-h-dvh place-items-center bg-paper px-5">
+        <div className="w-full max-w-md text-center">
+          <div className="mb-6 flex justify-center"><Logo locale={locale} /></div>
+          <h1 className="text-[20px] font-semibold text-ink">{tx("We can't reach the server", "ما قدرنا نوصل للسيرفر")}</h1>
+          <p className="mt-2 text-[14px] leading-relaxed text-ink-2">
+            {tx("Your workspace couldn't load. This is usually a connection problem — your data is safe and nothing was changed.",
+                "ما قدرنا نفتح مساحة شغلك. غالباً مشكلة اتصال — بياناتك بأمان وما تغيّر إشي.")}
+          </p>
+          <div className="mt-6 flex items-center justify-center gap-3">
+            <button onClick={retry} className="rounded-full bg-ink px-5 py-2.5 text-[14px] font-medium text-paper hover:opacity-90">
+              {tx("Try again", "جرّب مرة ثانية")}
+            </button>
+            <button onClick={signOut} className="rounded-full border border-line px-5 py-2.5 text-[14px] text-ink-2 hover:bg-[#FFFCF7]">
+              {tx("Sign out", "تسجيل خروج")}
+            </button>
+          </div>
+          <p className="mt-6 text-[12px] text-ink-3" dir="ltr">{API_URL}</p>
+        </div>
+      </div>
+    );
+  }
 
   if (loading || !me || !org) {
     return (
