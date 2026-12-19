@@ -327,6 +327,18 @@ def _valid_barcode(value: str) -> bool:
     return 8 <= len(digits) <= 14 and len(set(digits)) > 1
 
 
+# SKUs a file writes where it has none: they identify nothing and must never join items.
+_SKU_PLACEHOLDERS = {"", "0", "00", "000", "NA", "N/A", "NONE", "NULL", "-", "--", "#N/A"}
+
+
+def _sku_key(value: str | None) -> str:
+    """An item code as an identity key, or "" when it cannot be one."""
+    k = re.sub(r"\s+", "", str(value or "")).upper()
+    if k in _SKU_PLACEHOLDERS or len(k) < 2 or set(k) <= {"0"}:
+        return ""
+    return k
+
+
 async def _build_batch_report(batch_id: str, org_id: str) -> dict:
     uploads = await db.fetch("""select u.id,u.file_name,u.entity,u.row_count,u.columns,u.mapping,d.raw_rows
                                 from uploads u join upload_data d on d.upload_id=u.id
@@ -1041,10 +1053,16 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
         product_rows = [dict(p) for p in await c.fetch("select id,name,cost,price,barcode,sku,category_id from products where org_id=$1", ctx.org_id)]
         names: dict[str, list[dict]] = defaultdict(list)
         barcodes: dict[str, list[dict]] = defaultdict(list)
+        skus: dict[str, list[dict]] = defaultdict(list)
         for product in product_rows:
             names[match_key(product["name"])].append(product)
             if product["barcode"] and _valid_barcode(product["barcode"]):
                 barcodes[re.sub(r"\D", "", product["barcode"])].append(product)
+            if _sku_key(product["sku"]):
+                skus[_sku_key(product["sku"])].append(product)
+        # Rows whose identity contradicts an existing item (two barcodes, two SKUs):
+        # kept as separate items and reported, never merged on the name alone.
+        identity_conflicts: list[dict] = []
         custs = {cu["phone"]: cu["id"] for cu in await c.fetch("select id, phone from customers where org_id=$1 and phone is not null", ctx.org_id)}
         cats: dict[str, str] = {match_key(r["name"]): r["id"] for r in await c.fetch("select id,name from categories where org_id=$1", ctx.org_id)}
         alias_done: set[tuple[str, str]] = set()
@@ -1174,16 +1192,62 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                      Decimal(str(cost)), uuid.UUID(str(upload_id)), cid))
             return new_id
 
-        def find_product(name, barcode=None):
-            if barcode and _valid_barcode(barcode):
-                matches = barcodes.get(re.sub(r"\D", "", barcode), [])
-                return matches[0] if len(matches) == 1 else None
-            matches = names.get(match_key(name), [])
-            return matches[0] if len(matches) == 1 else None
+        def _conflict(name, reason, **detail):
+            if len(identity_conflicts) < 200:
+                identity_conflicts.append({"product": str(name)[:120], "reason": reason, **detail})
+            stats["identity_conflicts"] = stats.get("identity_conflicts", 0) + 1
+
+        def find_product(name, barcode=None, sku=None):
+            """The existing item this row is, or None when nothing says it is one.
+
+            Identity comes from the file, in this order: barcode, item code, then the
+            name. A name match is refused when the row's own barcode or code says it is
+            a different item — the two stay apart until someone reviews the conflict,
+            because joining them rewrites one item's sales, cost and stock as the
+            other's. A code or barcode that resolves to more than one item resolves to
+            none (it was already true of barcodes).
+            """
+            bkey = re.sub(r"\D", "", barcode) if barcode and _valid_barcode(barcode) else ""
+            skey = _sku_key(sku)
+            by_bar = barcodes.get(bkey, []) if bkey else []
+            by_sku = skus.get(skey, []) if skey else []
+            hit_bar = by_bar[0] if len(by_bar) == 1 else None
+            hit_sku = by_sku[0] if len(by_sku) == 1 else None
+            if hit_bar and hit_sku and hit_bar["id"] != hit_sku["id"]:
+                _conflict(name, "barcode_and_sku_disagree", barcode=bkey, sku=skey)
+                return None
+            found = hit_bar or hit_sku
+            if found is None and (by_bar or by_sku):
+                # The key is in the catalogue twice: it identifies nothing on its own.
+                _conflict(name, "ambiguous_identity", barcode=bkey, sku=skey)
+                return None
+            if found is None and not bkey and not skey:
+                matches = names.get(match_key(name), [])
+                found = matches[0] if len(matches) == 1 else None
+            elif found is None:
+                # A barcode or code the catalogue has never seen: a name match is not
+                # enough to call it the same item, and the name may belong to an item
+                # whose identity differs. Create it, keep both.
+                matches = names.get(match_key(name), [])
+                same = [p for p in matches
+                        if (not bkey or not p["barcode"] or re.sub(r"\D", "", p["barcode"]) == bkey)
+                        and (not skey or not _sku_key(p["sku"]) or _sku_key(p["sku"]) == skey)]
+                if len(matches) == 1 and not same:
+                    _conflict(name, "name_matches_another_identity", barcode=bkey, sku=skey)
+                    return None
+                found = same[0] if len(same) == 1 else None
+            if found is not None:
+                if bkey and found["barcode"] and re.sub(r"\D", "", found["barcode"]) != bkey:
+                    _conflict(name, "barcode_differs", barcode=bkey, existing=re.sub(r"\D", "", found["barcode"]))
+                    return None
+                if skey and _sku_key(found["sku"]) and _sku_key(found["sku"]) != skey:
+                    _conflict(name, "sku_differs", sku=skey, existing=_sku_key(found["sku"]))
+                    return None
+            return found
 
         async def product_id(name, price, cost=None, barcode=None, sku=None, category=None):
             k = match_key(name)
-            existing = find_product(name, barcode)
+            existing = find_product(name, barcode, sku)
             if existing:
                 # هذان التعديلان يُنفَّذان مرة واحدة لكل صنف، مش لكل سطر.
                 pid_e = existing["id"]
@@ -1229,6 +1293,8 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 names[k].append(product)
                 if stored_barcode0:
                     barcodes[stored_barcode0].append(product)
+                if _sku_key(sku):
+                    skus[_sku_key(sku)].append(product)
                 stats["products_created"] += 1
                 stats["products_no_cost"] += 1
                 return pid0, 0
@@ -1245,6 +1311,8 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
             names[k].append(product)
             if stored_barcode:
                 barcodes[stored_barcode].append(product)
+            if _sku_key(sku):
+                skus[_sku_key(sku)].append(product)
             stats["products_created"] += 1
             return pid, cost
 
@@ -1469,7 +1537,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                         _skip(orig, r, "Purchase line has no price or total", "سطر شراء بدون سعر أو إجمالي")
                         continue
                     name = g(r, "product")
-                    existing = find_product(name, g(r, "barcode"))
+                    existing = find_product(name, g(r, "barcode"), g(r, "sku"))
                     if existing:
                         pid = existing["id"]
                         # A piece price updates the item's cost (as a price list does). A carton
@@ -1583,7 +1651,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 cost = _num(g(r, "cost"))
                 if entity == "supplier_prices":
                     cost, price = (cost if cost is not None else price), None
-                existing = find_product(name, g(r, "barcode"))
+                existing = find_product(name, g(r, "barcode"), g(r, "sku"))
                 if existing:
                     pid = existing["id"]
                     if cost:
@@ -1654,6 +1722,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                         run_id, {"import": {k: v for k, v in stats.items() if k not in _PRIVATE_STATS}, "learned_rules": learned, "old_costs": stats.get("old_costs", []), "old_prices": stats.get("old_prices", []), "purchase_ids": stats.get("purchase_ids", []),
                                  "suppliers_created": stats.get("suppliers_created", []),
                                  "skipped": skipped_blob, "branches_created": branches_created,
+                                 "identity_conflicts": identity_conflicts,
                                  "employees_created": employees_created, "categories_created": categories_created,
                                  "returns": {"lines": returns["lines"], "invoices": returns["invoices"],
                                              "value": float(returns["value"]), "imported": True}})
@@ -1665,6 +1734,10 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                      f"{run['file_name']} cleaned & imported: {run['score_before']['score']:.0f} → {run['score_after']['score']:.0f}", f"/app/data/runs/{run_id}")
     return {"ok": True, "imported": {k: v for k, v in stats.items() if k not in _PRIVATE_STATS}, "learned_rules": learned,
             "skipped": {"count": len(skipped), "sample": skipped[:20]},
+            # Items kept apart because the file's own identity columns disagreed, and
+            # merges or row drops that were proposed and never approved.
+            "identity_conflicts": {"count": stats.get("identity_conflicts", 0), "sample": identity_conflicts[:20]},
+            "not_applied": dict(held_back),
             "branches_created": branches_created,
             "employees_created": employees_created,
             "categories_created": categories_created,

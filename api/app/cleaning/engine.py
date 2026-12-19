@@ -64,6 +64,8 @@ FLAGS = {
     "money_outlier": ("Amounts far out of scale (fils or a typo?)", "مبالغ بعيدة جداً عن الباقي (فلس أو غلطة؟)"),
     "possible_fils": ("Amounts that look like fils — not converted, please check", "مبالغ شكلها بالفلس — ما انحوّلت، تأكد منها"),
     "missing_expiry": ("Expiry date is missing", "تاريخ الصلاحية ناقص"),
+    "identity_conflict": ("Same name, different barcode / code / size — kept as separate items",
+                          "نفس الاسم وباركود أو رمز أو حجم مختلف — بقيت أصنافاً منفصلة"),
 }
 PRIORITY = ["memory", "fils_to_jd", "fils_detected", "product_match", "person_match", "branch_map", "payment_map", "city_map",
             "value_merge", "hijri_date", "excel_date", "email_fix", "phone_e164", "date_format", "decimal_comma", "money_format",
@@ -73,6 +75,9 @@ CATEGORICAL = {"product", "person", "branch", "payment", "city", "area", "catego
 # that also carry the same transaction id are the file repeating a record; without
 # one, identical rows may well be two real sales of the same item at the same price.
 LINE_IDENTITY = {"invoice_number"}
+# Columns that identify a product in the file itself. Read as written: a value here
+# that two rows state differently is proof they are different items.
+IDENTITY_FIELDS = {"barcode", "sku", "size", "color", "strength"}
 WEIGHTS = {"completeness": 0.25, "validity": 0.30, "uniqueness": 0.15, "consistency": 0.20, "timeliness": 0.10}
 
 
@@ -210,7 +215,33 @@ class Matcher:
         return None, 0
 
 
-def cluster_values(values: Counter, kind: str = "product") -> dict[str, tuple[str, float]]:
+def identities_clash(a: dict[str, set[str]] | None, b: dict[str, set[str]] | None) -> bool:
+    """Whether the file itself says these two values are different records.
+
+    An identity read off the row — barcode, item code, size, colour, strength — that
+    both sides state and that disagrees is proof, not a hint: merging two barcodes
+    into one item rewrites one item's sales, cost and stock as the other's. One side
+    silent is not a clash (a catalogue with the code and a till export without it).
+    """
+    if not a or not b:
+        return False
+    for key, mine in a.items():
+        theirs = b.get(key)
+        if mine and theirs and not (mine & theirs):
+            return True
+    return False
+
+
+def _merge_identity(into: dict[str, set[str]] | None, more: dict[str, set[str]] | None) -> dict[str, set[str]] | None:
+    if not into:
+        return {k: set(v) for k, v in (more or {}).items()} or None
+    for key, vals in (more or {}).items():
+        into.setdefault(key, set()).update(vals)
+    return into
+
+
+def cluster_values(values: Counter, kind: str = "product",
+                   identity: dict[str, dict[str, set[str]]] | None = None) -> dict[str, tuple[str, float]]:
     """يجمع الأشكال المتقاربة من نفس القيمة تحت اسم واحد.
 
     كان يمرّ على كل مجموعة لكل قيمة: O(n²) مع حساب تشابه نصّي لكل زوج.
@@ -230,9 +261,14 @@ def cluster_values(values: Counter, kind: str = "product") -> dict[str, tuple[st
             continue
         mk, sk, nm, ar = match_key(disp), skeleton(disp), tuple(nums(disp)), is_arabic(disp)
         sig = V.signature(disp) if variants else None
+        ident = (identity or {}).get(raw)
         if kind == "branch":
             mk = place_key(disp)  # "Khalda", "خلدا", "فرع خلدا" are one exact key
         target, conf = exact.get(mk), 1.0
+        if target is not None and identities_clash(ident, target["ident"]):
+            # Same name spelled the same way, two identities: two records that happen to
+            # share a name. They stay apart (cleaning/safety.py: BLOCKED).
+            target = None
         # Business names bucket by their first distinctive word, so "مؤسسة الرائد"
         # meets "الرائد تجارة" (they start with different letters).
         bucket_key = " ".join(core_words(mk)) or mk if loose else mk
@@ -247,6 +283,8 @@ def cluster_values(values: Counter, kind: str = "product") -> dict[str, tuple[st
             for g in cands:
                 if sig is not None and not V.sig_compatible(sig, g["sig"]):
                     continue
+                if identities_clash(ident, g["ident"]):
+                    continue
                 if len(mk) > 4 and fuzz.ratio(mk, g["mk"]) >= (90 if loose else 93):
                     target, conf = g, 0.9
                     break
@@ -256,16 +294,19 @@ def cluster_values(values: Counter, kind: str = "product") -> dict[str, tuple[st
             if target is None and loose:
                 # "Irbid" inside "Irbid - University St" merges only when it fits one group:
                 # with two Irbid branches a bare "Irbid" can't be placed.
-                fits = [g for g in cands if min(len(mk), len(g["mk"])) >= 4 and subset_match(mk, g["mk"])]
+                fits = [g for g in cands if min(len(mk), len(g["mk"])) >= 4 and subset_match(mk, g["mk"])
+                        and not identities_clash(ident, g["ident"])]
                 if len({id(g) for g in fits}) == 1:
                     target, conf = fits[0], 0.75
         if target is None:
-            g = {"mk": mk, "sk": sk, "nums": nm, "ar": ar, "canon": disp, "members": [(raw, 1.0, cnt)], "sig": sig}
+            g = {"mk": mk, "sk": sk, "nums": nm, "ar": ar, "canon": disp, "members": [(raw, 1.0, cnt)], "sig": sig,
+                 "ident": {k: set(v) for k, v in (ident or {}).items()} or None}
             groups.append(g)
             by_nums.setdefault(nm, {}).setdefault(bucket_key[:1], []).append(g)
-            exact[mk] = g
+            exact.setdefault(mk, g)
         else:
             target["members"].append((raw, conf, cnt))
+            target["ident"] = _merge_identity(target["ident"], ident)
     out = {}
     for g in groups:
         canon = g["canon"]
@@ -307,6 +348,31 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
             pass
 
     blank = {ri for ri, r in enumerate(raw) if all(not clean_text(v) for v in r)}
+
+    def _identity_of(name_col: str) -> dict[str, dict[str, set[str]]]:
+        """What each product name is identified by in THIS file, column by column.
+
+        Barcode, item code, size, colour and strength are read as written — nothing is
+        guessed and nothing is filled in. Two names the file identifies differently are
+        never merged, however alike they read (cleaning/safety.py: BLOCKED).
+        """
+        cols = {f: col_idx[h] for h, f in fields.items() if f in IDENTITY_FIELDS and h in col_idx}
+        if not cols:
+            return {}
+        out: dict[str, dict[str, set[str]]] = {}
+        ci = col_idx[name_col]
+        for ri in range(n):
+            if ri in blank:
+                continue
+            v = raw[ri][ci]
+            if not clean_text(v) or is_null(v):
+                continue
+            per = out.setdefault(v, {})
+            for f, fci in cols.items():
+                cell = clean_text(raw[ri][fci])
+                if cell and not is_null(raw[ri][fci]):
+                    per.setdefault(f, set()).add(match_key(cell) or cell.lower())
+        return out
 
     def number(ri, ci):
         cell = rows[ri][ci] if ci < len(rows[ri]) else None
@@ -488,7 +554,28 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
                 matcher = Matcher(ctx.branches, loose=True, places=True)
             elif kind == "person" and f == "cashier" and ctx.employees:
                 matcher = Matcher(ctx.employees)
-            fallback = cluster_values(counts, kind) if kind in ("product", "person", "branch", "area", "category", "company") else {}
+            ident = _identity_of(h) if kind == "product" else {}
+            fallback = (cluster_values(counts, kind, ident)
+                        if kind in ("product", "person", "branch", "area", "category", "company") else {})
+            # Names the file's own identity columns keep apart: reported, so the user
+            # sees why two look-alike items were not joined.
+            if ident:
+                clashing = set()
+                for v, mine in ident.items():
+                    # One name, two barcodes or two item codes: the file is holding two
+                    # items under one name. They are imported as two (routers/data.py:
+                    # find_product) and the name cannot tell them apart, so say so.
+                    if any(len(mine.get(k, ())) > 1 for k in ("barcode", "sku")):
+                        clashing.add(v)
+                        continue
+                    for other, theirs in ident.items():
+                        if other != v and identities_clash(mine, theirs) and (
+                                match_key(v) == match_key(other) or fallback.get(v, (v,))[0] == fallback.get(other, (other,))[0]):
+                            clashing.add(v)
+                            break
+                for ri in range(n):
+                    if ri not in blank and raw[ri][ci] in clashing:
+                        flags.append(Flag(ri, h, raw[ri][ci], "identity_conflict"))
             unknown: set[str] = set()
             for v in counts:
                 mk = match_key(v)
