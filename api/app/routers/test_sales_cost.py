@@ -95,7 +95,8 @@ async def import_sales(rows, catalog=(), headers=H, fields=F):
     mapping[ENTITY_KEY] = {"entity": "sales", "fields": field_signature(mapping)}
     run_row = {"columns": headers, "mapping": mapping, "entity": "sales", "stats": {"entity": "sales"},
                "imported_at": None, "reverted_at": None, "upload_id": str(uuid.uuid4()), "file_name": "f.csv",
-               "batch_id": None, "score_before": {"score": 50}, "score_after": {"score": 90}}
+               "batch_id": None, "score_before": {"score": 50}, "score_after": {"score": 90},
+               "content_hash": data.content_hash(headers, rows)}
     # Dispatch on the statement, not on call order: apply_run's preamble changes
     # with the importer, and a positional list quietly feeds the wrong row to
     # the wrong call (it did, when an organization lookup was dropped upstream).

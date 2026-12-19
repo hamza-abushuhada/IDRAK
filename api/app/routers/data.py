@@ -1,5 +1,7 @@
 from functools import lru_cache
 import datetime as dt
+import hashlib
+import time
 import json
 import logging
 import re
@@ -9,6 +11,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 import asyncpg
 import httpx
+from rapidfuzz import fuzz
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 
@@ -18,7 +21,7 @@ from ..cleaning import engine
 from ..cleaning import parsers as cleaning_parsers
 from ..cleaning.arabic import match_key, place_key
 from ..cleaning.context import KIND_ALIAS, load_context
-from ..cleaning import learning, referee
+from ..cleaning import learning, referee, safety
 from ..cleaning import sector as SEC
 from ..cleaning.fields import (ENTITIES, ENTITY_KEY, ENTITY_LABELS, FIELDS, LABELS, LINE_ATTRS, NEEDS, SALE_ATTRS, auto_map,
                                entity_state, field_signature, kind_of, remembered_entity)
@@ -235,9 +238,14 @@ async def _create_upload(ctx: Ctx, filename: str, data: bytes, source: str = "up
     # The business type, read from the headers and the first rows; the user can change it on the mapping step.
     prior = await _industry_prior(ctx.org_id)
     mapping[SEC.SECTOR_KEY] = {"detected": SEC.detect(headers, rows, prior)}
-    uid = await db.fetchval("""insert into uploads(org_id,uploaded_by,batch_id,file_name,file_size,source,entity,sheet_name,row_count,column_count,columns,mapping,status)
-                               values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'mapped') returning id""",
-                            ctx.org_id, ctx.user.id, batch_id, filename, len(data), source, entity, sheets[0] if sheets else None, len(rows), len(headers), headers, mapping)
+    cols = "org_id,uploaded_by,batch_id,file_name,file_size,source,entity,sheet_name,row_count,column_count,columns,mapping,status"
+    vals = "$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'mapped'"
+    extra: tuple = ()
+    if await uploads_have_hash():
+        cols, vals, extra = cols + ",content_hash", vals + ",$13", (content_hash(headers, rows),)
+    uid = await db.fetchval(f"insert into uploads({cols}) values({vals}) returning id",
+                            ctx.org_id, ctx.user.id, batch_id, filename, len(data), source, entity, sheets[0] if sheets else None, len(rows), len(headers), headers, mapping,
+                            *extra)
     safe_rows = [[v if isinstance(v, (int, float, str)) or v is None else str(v) for v in r] for r in rows]
     await db.execute("insert into upload_data(upload_id, org_id, raw_rows) values($1,$2,$3)", uid, ctx.org_id, safe_rows)
     await db.audit(ctx.org_id, ctx.user.id, "upload.created", "upload", str(uid), {"file": filename, "rows": len(rows)})
@@ -325,6 +333,75 @@ def _column_index(upload: dict, field: str) -> int | None:
 def _valid_barcode(value: str) -> bool:
     digits = re.sub(r"\D", "", value)
     return 8 <= len(digits) <= 14 and len(set(digits)) > 1
+
+
+def same_person(stored: str | None, given: str | None, phone: str | None = None) -> bool:
+    """Whether one phone number's two names are one customer.
+
+    A phone is good evidence, not proof: a shop, a family and a delivery desk share
+    one number, and a sales file that puts a different name against it is telling us
+    so. Linking the sale anyway hangs one person's history on another. A side with no
+    real name of its own (blank, or the number used as the name) never contradicts.
+    """
+    a, b = str(stored or "").strip(), str(given or "").strip()
+    ph = str(phone or "").strip()
+    if not a or not b or a == ph or b == ph:
+        return True
+    ka, kb = match_key(a), match_key(b)
+    if not ka or not kb or ka == kb:
+        return True
+    # A longer form of the same name ("Ali Hassan" / "Ali Hassan Omar"), or a spelling
+    # slip, is the same person; two different names are not.
+    return engine.subset_match(ka, kb) or fuzz.token_sort_ratio(ka, kb) >= 85
+
+
+# Whether uploads.content_hash exists yet (db/migrations/017_import_safety.sql).
+# The code must not depend on the deploy order: released before the migration, an
+# INSERT naming the column would fail and NO FILE COULD BE UPLOADED AT ALL. So the
+# column is asked for once and the duplicate-file guard simply stays off until it is
+# there. A negative answer is re-checked a minute later, so the guard starts working
+# as soon as the migration runs, without a restart.
+_HASH_COLUMN: tuple[bool, float] | None = None
+_HASH_RECHECK = 60.0
+
+
+async def uploads_have_hash() -> bool:
+    global _HASH_COLUMN
+    if _HASH_COLUMN is None or (not _HASH_COLUMN[0] and time.monotonic() - _HASH_COLUMN[1] > _HASH_RECHECK):
+        found = bool(await db.fetchval("select 1 from information_schema.columns"
+                                      " where table_name='uploads' and column_name='content_hash'"))
+        if not found:
+            log.warning("uploads.content_hash is missing (migration 017 not applied yet): "
+                        "the same file can be imported twice until it is")
+        _HASH_COLUMN = (found, time.monotonic())
+    return _HASH_COLUMN[0]
+
+
+def content_hash(headers: list[str], rows: list[list]) -> str:
+    """A fingerprint of what the file says, not of its bytes or its name.
+
+    Excel rewrites bytes on every save and people rename exports ("sales (1).xlsx"),
+    so neither identifies a file. The parsed table does: the same export, renamed or
+    re-saved, hashes the same and the import refuses to write it twice.
+    """
+    h = hashlib.sha256()
+    h.update("\u0000".join(str(x or "").strip() for x in headers).encode("utf-8"))
+    for r in rows:
+        h.update(b"\n")
+        h.update("\u0000".join("" if v is None else str(v).strip() for v in r).encode("utf-8"))
+    return h.hexdigest()
+
+
+# SKUs a file writes where it has none: they identify nothing and must never join items.
+_SKU_PLACEHOLDERS = {"", "0", "00", "000", "NA", "N/A", "NONE", "NULL", "-", "--", "#N/A"}
+
+
+def _sku_key(value: str | None) -> str:
+    """An item code as an identity key, or "" when it cannot be one."""
+    k = re.sub(r"\s+", "", str(value or "")).upper()
+    if k in _SKU_PLACEHOLDERS or len(k) < 2 or set(k) <= {"0"}:
+        return ""
+    return k
 
 
 async def _build_batch_report(batch_id: str, org_id: str) -> dict:
@@ -607,6 +684,7 @@ async def clean(upload_id: str, ctx: Ctx = Depends(require("clean_data"))):
     # كان هنا فكانت كل صفوف ملف فيه أصناف جديدة تُتخطّى.
     blocking_flags = [f for f in res["flags"] if _blocks(f, mapping.get)]
     stats = {"rows_before": res["rows_before"], "rows_after": res["rows_after"], "issues": res["issues"], "clusters": res["clusters"],
+             "conflicts": res["conflicts"],
              "flags": res["flags"][:500], "flag_count": len(res["flags"]),
              "blocking_flags": blocking_flags[:500], "blocking_flag_count": len(blocking_flags),
              # Every blocked cell, for the import. blocking_flags is cut at 500 for the
@@ -652,7 +730,12 @@ async def get_run(run_id: str, ctx: Ctx = Depends(require("view_dashboard"))):
         by_rule[c["rule"]][c["status"]] += c["n"]
     r["rule_status"] = by_rule
     r["totals"] = {s: sum(v[s] for v in by_rule.values()) for s in ("proposed", "approved", "rejected", "reverted")}
-    r["rules_meta"] = {k: {"en": v[0], "ar": v[1], "category": v[2]} for k, v in engine.RULES.items()}
+    r["rules_meta"] = {k: {"en": v[0], "ar": v[1], "category": v[2], "tier": safety.tier(k)} for k, v in engine.RULES.items()}
+    # The screen reads the tiers, it does not decide them: the import enforces the same
+    # table (cleaning/safety.py), so a merge nobody approved is not written whatever
+    # any client sends.
+    r["safety_tiers"] = safety.tiers()
+    r["needs_approval"] = sum(v["proposed"] for k, v in by_rule.items() if safety.tier(k) == safety.REVIEW_REQUIRED)
     r["flags_meta"] = {k: {"en": v[0], "ar": v[1]} for k, v in engine.FLAGS.items()}
     r["labels"] = {k: {"en": v[0], "ar": v[1]} for k, v in LABELS.items()}
     return r
@@ -773,10 +856,18 @@ async def edit_cell(run_id: str, e: EditIn, ctx: Ctx = Depends(require("clean_da
 
 
 def _materialize(headers, raw, changes):
+    """The rows as they will be imported: only what this run is allowed to write.
+
+    A change that joins records, drops a row, or restates an amount (cleaning/safety.py:
+    REVIEW_REQUIRED) is written only where the user approved that change or its group.
+    Clicking "Apply & import" is not a yes to every merge Idrak guessed.
+    """
     rows = [["" if v is None else str(v) for v in r] for r in raw]
     removed = set()
-    for c in changes:
-        if c["status"] == "rejected":
+    # A line's amounts move to dinars together or stay as written: one unanswered
+    # amount holds the whole line (cleaning/safety.py: consistent).
+    for c in safety.consistent(list(changes)):
+        if not safety.applies(c["rule"], c["status"]):
             continue
         if c["column_name"] == "*":
             removed.add(c["row_index"])
@@ -820,7 +911,8 @@ _BLOCKING = {"invalid_date", "missing_required", "future_date"}
 _ESSENTIAL_NUMBERS = {"quantity", "unit_price"}
 _PAYMENTS = ("cash", "card", "cliq", "wallet", "online")
 # Kept with the run for undo/delete, left out of summaries shown or audited.
-_PRIVATE_STATS = ("old_costs", "old_prices", "purchase_ids")
+_PRIVATE_STATS = ("old_costs", "old_prices", "purchase_ids", "old_stock", "old_reorder", "old_batches",
+                  "batches_written", "aliases_added")
 
 
 async def _remove_imported_purchases(c, org_id: str, run_stats: dict) -> int:
@@ -867,7 +959,10 @@ class SkippedRow(Exception):
 
 @router.post("/runs/{run_id}/apply")
 async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
-    run = await db.fetchrow("""select r.*, u.columns, u.mapping, u.entity, u.file_name, u.batch_id
+    # to_jsonb(u) ->> reads the column if the table has it and gives null if it does
+    # not, so this one statement works before and after migration 017.
+    run = await db.fetchrow("""select r.*, u.columns, u.mapping, u.entity, u.file_name, u.batch_id,
+                                      to_jsonb(u) ->> 'content_hash' as content_hash
                                from cleaning_runs r join uploads u on u.id=r.upload_id
                                where r.id=$1 and r.org_id=$2""", run_id, ctx.org_id)
     if not run:
@@ -895,11 +990,17 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
     changes = await db.fetch("select * from cleaning_changes where run_id=$1", run_id)
     headers = run["columns"]
     rows = _materialize(headers, d["raw_rows"], changes)
+    # Merges and row drops nobody approved: not written, and said so in the result
+    # instead of passing silently as "cleaned".
+    held_back: dict[str, int] = defaultdict(int)
+    for ch in changes:
+        if ch["status"] == "proposed" and safety.tier(ch["rule"]) == safety.REVIEW_REQUIRED:
+            held_back[ch["rule"]] += 1
     # _materialize تحذف الصفوف المعلَّمة بالحذف، فترقيم rows ما يطابق
     # ترقيم الملف الأصلي. نحتاج الخريطة لأن أعلام المشاكل المالية
     # مسجّلة بترقيم الملف الأصلي.
     _removed_idx = {c["row_index"] for c in changes
-                    if c["column_name"] == "*" and c["status"] != "rejected"}
+                    if c["column_name"] == "*" and safety.applies(c["rule"], c["status"])}
     row_map = [i for i in range(len(d["raw_rows"])) if i not in _removed_idx]
     # الصفوف اللي فيها مشكلة مالية (تاريخ مستقبلي، إجمالي ناقص، إجمالي
     # ما يطابق الكمية×السعر...) كانت توقف الملف كامل بـ 422 ولا في طريقة
@@ -947,7 +1048,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
     upload_id = run["upload_id"]
     entity = run["entity"]
     stats = {"sales": 0, "lines": 0, "customers": 0, "products_created": 0, "products_updated": 0,
-             "products_no_cost": 0}
+             "products_no_cost": 0, "not_applied": dict(held_back)}
     # لو الملف ما فيه عمود تكلفة، لا نرمي الصفوف: ننشئ الصنف بتكلفة 0
     # ونعدّها، وننبّه إن الربح ما بينحسب إلا بعد ما تُدخل التكاليف.
     has_product_col = "product" in fmap
@@ -1013,6 +1114,31 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                       "ar": "هالملف عم ينستورد هلأ. استنى لحد ما يخلص وبعدين حدّث الصفحة."}) from None
         if locked and locked["imported_at"] and not locked["reverted_at"]:
             raise HTTPException(409, "Already imported")
+        # The same file a second time, whatever it is called now (routers/data.py:
+        # content_hash). The advisory lock is per organization and per content, so two
+        # clicks or two tabs cannot both pass this check and both write the file; and
+        # because it is taken inside the transaction, the twin it looks for is either
+        # committed or not there at all.
+        if run.get("content_hash"):
+            await c.execute("select pg_advisory_xact_lock(hashtextextended($1, 0))",
+                            f"{ctx.org_id}:{run['content_hash']}")
+            # The column itself here, so the partial index on (org_id, content_hash) is
+            # used; a run only carries a hash once the migration has added it.
+            twin = await c.fetchrow("""select u.file_name, r.imported_at
+                                       from cleaning_runs r join uploads u on u.id=r.upload_id
+                                       where r.org_id=$1 and u.content_hash = $2 and u.id <> $3
+                                         and r.imported_at is not null and r.reverted_at is null
+                                       order by r.imported_at limit 1""",
+                                    ctx.org_id, run.get("content_hash"), run["upload_id"])
+            if twin:
+                when = twin["imported_at"].date().isoformat()
+                raise HTTPException(409, {
+                    "code": "duplicate_file",
+                    "en": f"This file holds exactly the same rows as \"{twin['file_name']}\", imported on {when}. "
+                          "Importing it again would double those sales. Undo that import first, or upload the new rows only.",
+                    "ar": f"هذا الملف نفس صفوف \"{twin['file_name']}\" اللي انستورد بتاريخ {when}. "
+                          "استيراده مرة تانية بيضاعف نفس المبيعات. تراجع عن الاستيراد الأول، أو ارفع الصفوف الجديدة بس.",
+                    "file_name": twin["file_name"], "imported_at": when})
         # Keyed by place, so "فرع خلدا" in this file finds the existing "Khalda" branch
         # instead of creating a second one (cleaning/arabic.py: place_key).
         branches: dict[str, str] = {}
@@ -1024,13 +1150,26 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
         product_rows = [dict(p) for p in await c.fetch("select id,name,cost,price,barcode,sku,category_id from products where org_id=$1", ctx.org_id)]
         names: dict[str, list[dict]] = defaultdict(list)
         barcodes: dict[str, list[dict]] = defaultdict(list)
+        skus: dict[str, list[dict]] = defaultdict(list)
         for product in product_rows:
             names[match_key(product["name"])].append(product)
             if product["barcode"] and _valid_barcode(product["barcode"]):
                 barcodes[re.sub(r"\D", "", product["barcode"])].append(product)
-        custs = {cu["phone"]: cu["id"] for cu in await c.fetch("select id, phone from customers where org_id=$1 and phone is not null", ctx.org_id)}
+            if _sku_key(product["sku"]):
+                skus[_sku_key(product["sku"])].append(product)
+        # Rows whose identity contradicts an existing item (two barcodes, two SKUs):
+        # kept as separate items and reported, never merged on the name alone.
+        identity_conflicts: list[dict] = []
+        # phone -> (id, name). The name is kept so a file that puts another person
+        # against a known number is not linked to them (routers/data.py: same_person).
+        custs: dict[str, tuple] = {cu["phone"]: (cu["id"], cu["full_name"])
+                                   for cu in await c.fetch("select id, phone, full_name from customers"
+                                                           " where org_id=$1 and phone is not null", ctx.org_id)}
+        customer_conflicts: list[dict] = []
         cats: dict[str, str] = {match_key(r["name"]): r["id"] for r in await c.fetch("select id,name from categories where org_id=$1", ctx.org_id)}
         alias_done: set[tuple[str, str]] = set()
+        # Second names this import gave existing items; undo takes them off again.
+        aliases_added: list[tuple] = []
         employees_created: list[str] = []
         categories_created: list[str] = []
 
@@ -1157,16 +1296,62 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                      Decimal(str(cost)), uuid.UUID(str(upload_id)), cid))
             return new_id
 
-        def find_product(name, barcode=None):
-            if barcode and _valid_barcode(barcode):
-                matches = barcodes.get(re.sub(r"\D", "", barcode), [])
-                return matches[0] if len(matches) == 1 else None
-            matches = names.get(match_key(name), [])
-            return matches[0] if len(matches) == 1 else None
+        def _conflict(name, reason, **detail):
+            if len(identity_conflicts) < 200:
+                identity_conflicts.append({"product": str(name)[:120], "reason": reason, **detail})
+            stats["identity_conflicts"] = stats.get("identity_conflicts", 0) + 1
+
+        def find_product(name, barcode=None, sku=None):
+            """The existing item this row is, or None when nothing says it is one.
+
+            Identity comes from the file, in this order: barcode, item code, then the
+            name. A name match is refused when the row's own barcode or code says it is
+            a different item — the two stay apart until someone reviews the conflict,
+            because joining them rewrites one item's sales, cost and stock as the
+            other's. A code or barcode that resolves to more than one item resolves to
+            none (it was already true of barcodes).
+            """
+            bkey = re.sub(r"\D", "", barcode) if barcode and _valid_barcode(barcode) else ""
+            skey = _sku_key(sku)
+            by_bar = barcodes.get(bkey, []) if bkey else []
+            by_sku = skus.get(skey, []) if skey else []
+            hit_bar = by_bar[0] if len(by_bar) == 1 else None
+            hit_sku = by_sku[0] if len(by_sku) == 1 else None
+            if hit_bar and hit_sku and hit_bar["id"] != hit_sku["id"]:
+                _conflict(name, "barcode_and_sku_disagree", barcode=bkey, sku=skey)
+                return None
+            found = hit_bar or hit_sku
+            if found is None and (by_bar or by_sku):
+                # The key is in the catalogue twice: it identifies nothing on its own.
+                _conflict(name, "ambiguous_identity", barcode=bkey, sku=skey)
+                return None
+            if found is None and not bkey and not skey:
+                matches = names.get(match_key(name), [])
+                found = matches[0] if len(matches) == 1 else None
+            elif found is None:
+                # A barcode or code the catalogue has never seen: a name match is not
+                # enough to call it the same item, and the name may belong to an item
+                # whose identity differs. Create it, keep both.
+                matches = names.get(match_key(name), [])
+                same = [p for p in matches
+                        if (not bkey or not p["barcode"] or re.sub(r"\D", "", p["barcode"]) == bkey)
+                        and (not skey or not _sku_key(p["sku"]) or _sku_key(p["sku"]) == skey)]
+                if len(matches) == 1 and not same:
+                    _conflict(name, "name_matches_another_identity", barcode=bkey, sku=skey)
+                    return None
+                found = same[0] if len(same) == 1 else None
+            if found is not None:
+                if bkey and found["barcode"] and re.sub(r"\D", "", found["barcode"]) != bkey:
+                    _conflict(name, "barcode_differs", barcode=bkey, existing=re.sub(r"\D", "", found["barcode"]))
+                    return None
+                if skey and _sku_key(found["sku"]) and _sku_key(found["sku"]) != skey:
+                    _conflict(name, "sku_differs", sku=skey, existing=_sku_key(found["sku"]))
+                    return None
+            return found
 
         async def product_id(name, price, cost=None, barcode=None, sku=None, category=None):
             k = match_key(name)
-            existing = find_product(name, barcode)
+            existing = find_product(name, barcode, sku)
             if existing:
                 # هذان التعديلان يُنفَّذان مرة واحدة لكل صنف، مش لكل سطر.
                 pid_e = existing["id"]
@@ -1179,6 +1364,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                            select $1,$2,$3,'import' where not exists
                                            (select 1 from product_aliases where org_id=$1 and product_id=$2 and alias=$3)""",
                                         ctx.org_id, pid_e, name)
+                    aliases_added.append((str(pid_e), name))
                 if category and not existing.get("category_id"):
                     cid = await category_id(category)
                     if cid:
@@ -1196,10 +1382,16 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 if own is None or own < 0:
                     if cost is not None:
                         stats["cost_unreadable"] = stats.get("cost_unreadable", 0) + 1
+                    # The line itself has no cost, so the item's cost today stands in for
+                    # it. That is an estimate, not this sale's historical cost: counted,
+                    # so the summary can say how much of the margin rests on it.
+                    stats["cost_estimated"] = stats.get("cost_estimated", 0) + 1
                     return pid_e, existing["cost"]
                 return pid_e, own
             if cost is None:
                 cost = file_costs.get(k)  # the same product's cost on its other rows
+                if cost is not None:
+                    stats["cost_estimated"] = stats.get("cost_estimated", 0) + 1
             if cost is None:
                 # بلا تكلفة بالملف كله لهالصنف — ننشئه بتكلفة 0 ونكمل، والتنبيه
                 # يطلع بالملخّص بدل ما نضيّع مبيعاته. (كان يتخطّى الصف لما يكون
@@ -1212,6 +1404,8 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 names[k].append(product)
                 if stored_barcode0:
                     barcodes[stored_barcode0].append(product)
+                if _sku_key(sku):
+                    skus[_sku_key(sku)].append(product)
                 stats["products_created"] += 1
                 stats["products_no_cost"] += 1
                 return pid0, 0
@@ -1228,6 +1422,8 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
             names[k].append(product)
             if stored_barcode:
                 barcodes[stored_barcode].append(product)
+            if _sku_key(sku):
+                skus[_sku_key(sku)].append(product)
             stats["products_created"] += 1
             return pid, cost
 
@@ -1255,6 +1451,18 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                     continue
                 key = (invoice, (g(r, "date") or "")[:10], match_key(g(r, "branch") or ""))
                 groups[key].append((ri, r))
+            # Invoices this organization already has. Two files that overlap for a few
+            # days are normal (a monthly export after a weekly one): the days already
+            # imported are skipped with a reason instead of being written twice. The
+            # same number on another day, at another branch or from another source is
+            # another invoice and still imports — the number alone proves nothing.
+            already: set[tuple] = set()
+            if groups:
+                for row in await c.fetch(
+                        "select invoice_number, (sold_at at time zone interval '3 hours')::date d, branch_id"
+                        " from sales where org_id=$1 and invoice_number = any($2::text[])",
+                        ctx.org_id, sorted({k[0] for k in groups})):
+                    already.add((row["invoice_number"], row["d"], row["branch_id"]))
             for _, lines in groups.items():
                 ri0, r0 = lines[0]
                 # لو أي سطر بالفاتورة عليه علم مالي (تاريخ مستقبلي/إجمالي
@@ -1289,18 +1497,35 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                             pass
                     branch_name = g(r0, "branch")
                     br = await branch_id(branch_name) if branch_name else None
+                    if (inv, sold.date(), br) in already:
+                        stats["already_imported"] = stats.get("already_imported", 0) + 1
+                        raise SkippedRow(f"Invoice {inv} of {sold.date().isoformat()} is already in your data",
+                                         f"الفاتورة {inv} بتاريخ {sold.date().isoformat()} موجودة أصلاً ببياناتك", ri0)
                     emp = await employee_id(g(r0, "cashier"), br)
                     # The sale's customer, by phone. A phone not seen before is a new
                     # customer: sales used to link only to customers that already existed,
                     # so a sales file alone showed "0 known customers".
                     sale_attrs = {k: g(r0, k) for k in SALE_ATTRS if g(r0, k)}
                     phone = g(r0, "phone")
-                    cust = custs.get(phone) if phone else None
-                    if cust is None and phone and cleaning_parsers.E164.match(phone):
+                    cust_name = g(r0, "customer_name")
+                    known = custs.get(phone) if phone else None
+                    cust = None
+                    if known is not None:
+                        if same_person(known[1], cust_name, phone):
+                            cust = known[0]
+                        else:
+                            # One number, two names: a second customer rather than this
+                            # sale hanging on the wrong person's history.
+                            cust = uuid.uuid4()
+                            new_custs[cust] = [cust_name or phone, phone, sold.date()]
+                            if len(customer_conflicts) < 200:
+                                customer_conflicts.append({"phone": phone, "existing": known[1], "file": cust_name})
+                            stats["customer_conflicts"] = stats.get("customer_conflicts", 0) + 1
+                    elif phone and cleaning_parsers.E164.match(phone):
                         cust = uuid.uuid4()
-                        custs[phone] = cust
-                        new_custs[cust] = [g(r0, "customer_name") or phone, phone, sold.date()]
-                    elif cust in new_custs and sold.date() < new_custs[cust][2]:
+                        custs[phone] = (cust, cust_name or phone)
+                        new_custs[cust] = [cust_name or phone, phone, sold.date()]
+                    if cust in new_custs and sold.date() < new_custs[cust][2]:
                         new_custs[cust][2] = sold.date()
                     items, subtotal = [], Decimal("0")
                     ret_items, ret_total = [], Decimal("0")
@@ -1452,13 +1677,13 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                         _skip(orig, r, "Purchase line has no price or total", "سطر شراء بدون سعر أو إجمالي")
                         continue
                     name = g(r, "product")
-                    existing = find_product(name, g(r, "barcode"))
+                    existing = find_product(name, g(r, "barcode"), g(r, "sku"))
                     if existing:
                         pid = existing["id"]
                         # A piece price updates the item's cost (as a price list does). A carton
                         # price doesn't: on one unit it made water "cost" 14.5 JD.
                         if piece and piece > 0 and abs(piece - Decimal(str(existing["cost"] or 0))) > Decimal("0.0005"):
-                            old_costs.append((str(pid), float(existing["cost"] or 0)))
+                            old_costs.append((str(pid), float(existing["cost"] or 0), float(piece)))
                             await c.execute("update products set cost=$2 where id=$1", pid, piece)
                             existing["cost"] = piece
                             stats["products_updated"] += 1
@@ -1495,15 +1720,21 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 name, phone = g(r, "customer_name"), g(r, "phone")
                 if not name and not phone:
                     continue
-                if phone and phone in custs:
+                if phone and phone in custs and same_person(custs[phone][1], name, phone):
                     # Already known (often created from sales with just a phone): fill in
                     # what this list adds instead of skipping the row.
-                    updates.append((custs[phone], ctx.org_id, name, g(r, "email"), g(r, "city"), g(r, "area")))
+                    updates.append((custs[phone][0], ctx.org_id, name, g(r, "email"), g(r, "city"), g(r, "area")))
                     continue
+                if phone and phone in custs:
+                    # The same number against a different person: a row of its own, and
+                    # the existing customer's name is left as it is.
+                    if len(customer_conflicts) < 200:
+                        customer_conflicts.append({"phone": phone, "existing": custs[phone][1], "file": name})
+                    stats["customer_conflicts"] = stats.get("customer_conflicts", 0) + 1
                 cid = await c.fetchval("""insert into customers(org_id,full_name,phone,email,city,area,first_seen,upload_id) values($1,$2,$3,$4,$5,$6,current_date,$7) returning id""",
                                        ctx.org_id, name or phone, phone, g(r, "email"), g(r, "city"), g(r, "area"), upload_id)
-                if phone:
-                    custs[phone] = cid
+                if phone and phone not in custs:
+                    custs[phone] = (cid, name or phone)
                 stats["customers"] += 1
             if updates:
                 await c.executemany(
@@ -1514,6 +1745,13 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 stats["customers_updated"] = len(updates)
         elif entity in ("products", "supplier_prices"):
             old_costs, old_prices = [], []
+            # Everything this file overwrites outside the rows it owns: stock per branch,
+            # expiry batches and reorder levels. Without them undo left a product list's
+            # stock exactly as the import had set it.
+            old_stock: list[tuple] = []
+            old_reorder: list[tuple] = []
+            old_batches: list[tuple] = []
+            batches_written: list[tuple] = []
             supplier_links: list[tuple] = []
             main_branch: list = []  # cached on first use
             homes: list = []  # same
@@ -1525,8 +1763,13 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 """
                 reorder = _num(g(r, "minimum_stock"))
                 if reorder is not None and 0 <= reorder < 1_000_000:
+                    # What it replaces is kept, so undo can put it back — and only if the
+                    # value is still the one this import wrote (routers/data.py: undo_run).
+                    was = await c.fetchval("select reorder_level from products where id=$1 and org_id=$2", pid, ctx.org_id)
                     await c.execute("update products set reorder_level=$2 where id=$1 and org_id=$3",
                                     pid, int(round(reorder)), ctx.org_id)
+                    if was is not None:
+                        old_reorder.append((str(pid), int(was), int(round(reorder))))
                 qty = _num(g(r, "stock"))
                 if qty is None or qty < 0:
                     return
@@ -1543,9 +1786,11 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                         bid = main_branch[0]
                 if not bid:
                     return
+                was_qty = await c.fetchval("select quantity from inventory_levels where branch_id=$1 and product_id=$2", bid, pid)
                 await c.execute("""insert into inventory_levels(org_id,branch_id,product_id,quantity) values($1,$2,$3,$4)
                                    on conflict (branch_id,product_id) do update set quantity=excluded.quantity, updated_at=now()""",
                                 ctx.org_id, bid, pid, qty)
+                old_stock.append((str(bid), str(pid), None if was_qty is None else float(was_qty), float(qty)))
                 stats["stock_levels"] = stats.get("stock_levels", 0) + 1
                 exp = g(r, "expiry_date")
                 if exp and qty > 0:
@@ -1553,10 +1798,15 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                         day = dt.date.fromisoformat(exp[:10])
                     except ValueError:
                         return
-                    await c.execute("delete from inventory_batches where org_id=$1 and branch_id=$2 and product_id=$3 and expiry_date=$4",
-                                    ctx.org_id, bid, pid, day)
+                    gone = await c.fetch("delete from inventory_batches where org_id=$1 and branch_id=$2 and product_id=$3"
+                                         " and expiry_date=$4 returning quantity, received_at",
+                                         ctx.org_id, bid, pid, day)
+                    for row in gone:
+                        old_batches.append((str(bid), str(pid), day.isoformat(), float(row["quantity"]),
+                                            row["received_at"].isoformat() if row["received_at"] else None))
                     await c.execute("""insert into inventory_batches(org_id,branch_id,product_id,quantity,expiry_date,received_at)
                                        values($1,$2,$3,$4,$5,current_date)""", ctx.org_id, bid, pid, qty, day)
+                    batches_written.append((str(bid), str(pid), day.isoformat(), float(qty)))
 
             for ri, r in enumerate(rows):
                 name = g(r, "product")
@@ -1566,17 +1816,17 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 cost = _num(g(r, "cost"))
                 if entity == "supplier_prices":
                     cost, price = (cost if cost is not None else price), None
-                existing = find_product(name, g(r, "barcode"))
+                existing = find_product(name, g(r, "barcode"), g(r, "sku"))
                 if existing:
                     pid = existing["id"]
                     if cost:
-                        old_costs.append((str(pid), float(existing["cost"])))
+                        old_costs.append((str(pid), float(existing["cost"]), float(cost)))
                         await c.execute("update products set cost=$2 where id=$1", pid, cost)
                         stats["products_updated"] += 1
                     # A product list (menu, catalog) is where selling prices come from: a
                     # price saved wrong by an earlier file (fils as dinars) gets corrected.
                     if entity == "products" and price and abs(price - float(existing["price"] or 0)) > 0.0005:
-                        old_prices.append((str(pid), float(existing["price"] or 0)))
+                        old_prices.append((str(pid), float(existing["price"] or 0), float(price)))
                         await c.execute("update products set price=$2 where id=$1", pid, price)
                         existing["price"] = price
                 else:
@@ -1595,6 +1845,10 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                     supplier_links)
             stats["old_costs"] = old_costs
             stats["old_prices"] = old_prices
+            stats["old_stock"] = old_stock
+            stats["old_reorder"] = old_reorder
+            stats["old_batches"] = old_batches
+            stats["batches_written"] = batches_written
         await flush_products()  # nothing is left buffered whatever the file type
         learned = 0
         # Only merges the user approved become memory. Learning every merge that
@@ -1621,7 +1875,12 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
             bumps = [(rule_ids[k],) for k in hit if k in rule_ids]
             if bumps:
                 await c.executemany("update cleaning_rules set times_applied = times_applied + 1 where id=$1", bumps)
-        await c.execute("update cleaning_changes set status='approved' where run_id=$1 and status='proposed'", run_id)
+        # What was written is recorded as approved. A merge or a row-drop the user never
+        # approved was NOT written, so it stays "proposed": they can still approve it and
+        # import again, and the log never claims Idrak applied it.
+        await c.execute("update cleaning_changes set status='approved'"
+                        " where run_id=$1 and status='proposed' and not (rule = any($2::text[]))",
+                        run_id, sorted(safety.REVIEW | safety.BLOCK))
         imported = (stats["sales"] or stats["customers"] or stats.get("purchase_lines", 0)
                     or (stats["products_created"] + stats["products_updated"]))
         # نُخزّن الصفوف المتخطّاة في stats حتى يقدر المستخدم ينزّلها كـ CSV.
@@ -1632,6 +1891,11 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                         run_id, {"import": {k: v for k, v in stats.items() if k not in _PRIVATE_STATS}, "learned_rules": learned, "old_costs": stats.get("old_costs", []), "old_prices": stats.get("old_prices", []), "purchase_ids": stats.get("purchase_ids", []),
                                  "suppliers_created": stats.get("suppliers_created", []),
                                  "skipped": skipped_blob, "branches_created": branches_created,
+                                 "identity_conflicts": identity_conflicts,
+                                 "customer_conflicts": customer_conflicts,
+                                 "aliases_added": aliases_added,
+                                 "old_stock": stats.get("old_stock", []), "old_reorder": stats.get("old_reorder", []),
+                                 "old_batches": stats.get("old_batches", []), "batches_written": stats.get("batches_written", []),
                                  "employees_created": employees_created, "categories_created": categories_created,
                                  "returns": {"lines": returns["lines"], "invoices": returns["invoices"],
                                              "value": float(returns["value"]), "imported": True}})
@@ -1643,6 +1907,11 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                      f"{run['file_name']} cleaned & imported: {run['score_before']['score']:.0f} → {run['score_after']['score']:.0f}", f"/app/data/runs/{run_id}")
     return {"ok": True, "imported": {k: v for k, v in stats.items() if k not in _PRIVATE_STATS}, "learned_rules": learned,
             "skipped": {"count": len(skipped), "sample": skipped[:20]},
+            # Items kept apart because the file's own identity columns disagreed, and
+            # merges or row drops that were proposed and never approved.
+            "identity_conflicts": {"count": stats.get("identity_conflicts", 0), "sample": identity_conflicts[:20]},
+            "customer_conflicts": {"count": stats.get("customer_conflicts", 0), "sample": customer_conflicts[:20]},
+            "not_applied": dict(held_back),
             "branches_created": branches_created,
             "employees_created": employees_created,
             "categories_created": categories_created,
@@ -1650,25 +1919,128 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                         "value": float(returns["value"]), "imported": True}}
 
 
+def UNCHANGED(column: str, param: int = 4) -> str:
+    """`column` still holds the value this import wrote, to within a tenth of a fils.
+
+    The stats keep what was written as a JSON number, so it comes back as a Python
+    float: 1.1 is the double nearest 1.1, which as numeric reads
+    1.10000000000000008881784197001. Compared with = against a numeric(12,3)
+    column holding 1.100 it never matches, so every guarded restore quietly did
+    nothing and the import's own value stayed — the opposite of an undo. The
+    comparison is a tolerance, not equality, for that reason.
+    """
+    return f"abs({column} - ${param}::numeric) < 0.0005"
+
+
+def _old_new(entry) -> tuple:
+    """(id, old, new) from a stats entry; runs imported before undo kept both have (id, old)."""
+    if len(entry) >= 3:
+        return entry[0], entry[1], entry[2]
+    return entry[0], entry[1], None
+
+
 @router.post("/runs/{run_id}/undo")
 async def undo_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
+    """Take this import back out: its rows, and everything it overwrote on the way.
+
+    Undo used to remove the sales, the customers and the unused products and restore
+    item costs and prices — and leave the rest of the import standing: stock per
+    branch, expiry batches and reorder levels stayed exactly as the file had set
+    them, and the second names it gave existing items stayed on.
+
+    Two rules decide what may be put back. A value is only restored while it is still
+    the one this import wrote: a cost someone corrected afterwards is a later, correct
+    fact and is left alone. And nothing that later work depends on is deleted — a
+    product with sales or purchase lines of its own, or a customer whose invoices came
+    from another file, is kept and reported, never quietly cut off from its history.
+    """
     run = await db.fetchrow("select * from cleaning_runs where id=$1 and org_id=$2", run_id, ctx.org_id)
     if not run or not run["imported_at"]:
         raise HTTPException(409, "Nothing to undo")
+    if run["reverted_at"]:
+        raise HTTPException(409, "Already undone")
+    st = run["stats"] or {}
+    imported = st.get("import") or {}
+    # An older run wrote stock without keeping what it replaced. Putting the file's
+    # own numbers back is not an undo, and guessing is worse than saying so.
+    if imported.get("stock_levels") and "old_stock" not in st:
+        raise HTTPException(409, {
+            "code": "undo_unsafe",
+            "en": "This import changed stock levels before Idrak started keeping what they were, "
+                  "so they cannot be put back. The sales and items it added can be removed from the file's page.",
+            "ar": "هذا الاستيراد غيّر كميات المخزون قبل ما إدراك يحفظ قيمها السابقة، فما بنقدر نرجّعها. "
+                  "المبيعات والأصناف اللي أضافها بتنشال من صفحة الملف."})
+    kept: dict[str, int] = {}
     async with db.transaction() as c:
         n1 = await c.execute("delete from sales where upload_id=$1 and org_id=$2", run["upload_id"], ctx.org_id)
-        n2 = await c.execute("delete from customers where upload_id=$1 and org_id=$2", run["upload_id"], ctx.org_id)
-        for pid, cost in (run["stats"] or {}).get("old_costs", []):
-            await c.execute("update products set cost=$2 where id=$1 and org_id=$3", pid, cost, ctx.org_id)
-        for pid, price in (run["stats"] or {}).get("old_prices", []):
-            await c.execute("update products set price=$2 where id=$1 and org_id=$3", pid, price, ctx.org_id)
-        await c.execute("delete from products p where p.upload_id=$1 and p.org_id=$2 and not exists (select 1 from sale_items si where si.product_id=p.id)", run["upload_id"], ctx.org_id)
-        await _remove_imported_purchases(c, ctx.org_id, run["stats"] or {})
+        # A customer this file created whose invoices came from another file keeps his
+        # history: deleting him would set those sales' customer to nobody.
+        held = await c.fetch("""select c2.id from customers c2 where c2.upload_id=$1 and c2.org_id=$2
+                                and exists (select 1 from sales s where s.customer_id=c2.id)""",
+                             run["upload_id"], ctx.org_id)
+        if held:
+            kept["customers"] = len(held)
+            n2 = await c.execute("delete from customers where upload_id=$1 and org_id=$2 and not (id = any($3::uuid[]))",
+                                 run["upload_id"], ctx.org_id, [r["id"] for r in held])
+        else:
+            n2 = await c.execute("delete from customers where upload_id=$1 and org_id=$2", run["upload_id"], ctx.org_id)
+        for entry in st.get("old_costs", []):
+            pid, old, new = _old_new(entry)
+            if new is None:
+                await c.execute("update products set cost=$2 where id=$1 and org_id=$3", pid, old, ctx.org_id)
+            else:
+                await c.execute(f"update products set cost=$2 where id=$1 and org_id=$3 and {UNCHANGED('cost')}",
+                                pid, old, ctx.org_id, new)
+        for entry in st.get("old_prices", []):
+            pid, old, new = _old_new(entry)
+            if new is None:
+                await c.execute("update products set price=$2 where id=$1 and org_id=$3", pid, old, ctx.org_id)
+            else:
+                await c.execute(f"update products set price=$2 where id=$1 and org_id=$3 and {UNCHANGED('price')}",
+                                pid, old, ctx.org_id, new)
+        for pid, old, new in (_old_new(e) for e in st.get("old_reorder", [])):
+            await c.execute("update products set reorder_level=$2 where id=$1 and org_id=$3"
+                            + (" and reorder_level=$4" if new is not None else ""),
+                            *( (pid, int(old), ctx.org_id, int(new)) if new is not None else (pid, int(old), ctx.org_id) ))
+        for bid, pid, was, wrote in st.get("old_stock", []):
+            if was is None:
+                # There was no stock row for this item at this branch before the import.
+                await c.execute("delete from inventory_levels where org_id=$1 and branch_id=$2 and product_id=$3"
+                                f" and {UNCHANGED('quantity', 4)}", ctx.org_id, bid, pid, wrote)
+            else:
+                await c.execute(f"""update inventory_levels set quantity=$4, updated_at=now()
+                                   where org_id=$1 and branch_id=$2 and product_id=$3 and {UNCHANGED('quantity', 5)}""",
+                                ctx.org_id, bid, pid, was, wrote)
+        for bid, pid, day, qty in st.get("batches_written", []):
+            await c.execute(f"""delete from inventory_batches where org_id=$1 and branch_id=$2 and product_id=$3
+                               and expiry_date=$4 and {UNCHANGED('quantity', 5)}""",
+                            ctx.org_id, bid, pid, dt.date.fromisoformat(day), qty)
+        for bid, pid, day, qty, received in st.get("old_batches", []):
+            await c.execute("""insert into inventory_batches(org_id,branch_id,product_id,quantity,expiry_date,received_at)
+                               values($1,$2,$3,$4,$5,$6)""", ctx.org_id, bid, pid, qty, dt.date.fromisoformat(day),
+                            dt.date.fromisoformat(received) if received else None)
+        for pid, alias in st.get("aliases_added", []):
+            await c.execute("delete from product_aliases where org_id=$1 and product_id=$2 and alias=$3 and source='import'",
+                            ctx.org_id, pid, alias)
+        # An item this file created that now carries purchase lines as well as sales is
+        # part of the history too, not just of this import.
+        stuck = _rowcount(await c.execute("""delete from products p where p.upload_id=$1 and p.org_id=$2
+                                             and not exists (select 1 from sale_items si where si.product_id=p.id)
+                                             and not exists (select 1 from purchase_items pi where pi.product_id=p.id)""",
+                                          run["upload_id"], ctx.org_id))
+        left = await c.fetchval("select count(*) from products where upload_id=$1 and org_id=$2",
+                                run["upload_id"], ctx.org_id)
+        if left:
+            kept["products"] = int(left)
+        await _remove_imported_purchases(c, ctx.org_id, st)
         await c.execute("update cleaning_runs set status='reverted', reverted_at=now() where id=$1", run_id)
         await c.execute("update uploads set status='cleaned', imported_rows=0 where id=$1", run["upload_id"])
     db.cache_clear()
-    await db.audit(ctx.org_id, ctx.user.id, "cleaning.undone", "upload", str(run["upload_id"]))
-    return {"ok": True, "sales_removed": int(n1.split()[-1]), "customers_removed": int(n2.split()[-1])}
+    await db.audit(ctx.org_id, ctx.user.id, "cleaning.undone", "upload", str(run["upload_id"]), {"kept": kept})
+    return {"ok": True, "sales_removed": _rowcount(n1), "customers_removed": _rowcount(n2),
+            "products_removed": stuck,
+            # What stayed, and why: later work depends on it.
+            "kept": kept}
 
 
 @router.post("/clear-all")

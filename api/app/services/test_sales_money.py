@@ -88,7 +88,8 @@ async def import_sales(headers, rows, fields):
     mapping[ENTITY_KEY] = {"entity": "sales", "fields": field_signature(mapping)}
     run_row = {"columns": headers, "mapping": mapping, "entity": "sales", "stats": {"entity": "sales"},
                "imported_at": None, "reverted_at": None, "upload_id": str(uuid.uuid4()), "file_name": "f.csv",
-               "batch_id": None, "score_before": {"score": 50}, "score_after": {"score": 90}}
+               "batch_id": None, "score_before": {"score": 50}, "score_after": {"score": 90},
+               "content_hash": data.content_hash(headers, rows)}
     async def fetchrow(sql, *a):
         if "cleaning_runs" in sql:
             return run_row

@@ -17,10 +17,13 @@ import { useSession } from "@/components/app/session";
 
 type Score = { score: number; dimensions: Record<string, number> };
 type Issue = { key: string; kind: "fix" | "flag"; title_en: string; title_ar: string; category: string; count: number; examples: { before: string; after: string; column: string }[] };
-type Cluster = { column: string; field: string; canonical: string; variants: { value: string; count: number }[]; rows: number };
+// What the file says a value is: barcode, item code, size, colour, strength — as written.
+type Identity = Record<string, string[]>;
+type Cluster = { column: string; field: string; canonical: string; variants: { value: string; count: number; identity?: Identity }[]; rows: number };
+type Conflict = { column: string; field: string; value: string; identity: Identity; rows: number; others: string[] };
 type Run = {
   id: string; upload_id: string; file_name: string; status: string; entity: string; score_before: Score; score_after: Score; columns: string[];
-  stats: { rows_before: number; rows_after: number; issues: Issue[]; clusters: Cluster[]; flag_count: number; memory_hits: number; import?: Record<string, number | string[]>; learned_rules?: number;
+  stats: { rows_before: number; rows_after: number; issues: Issue[]; clusters: Cluster[]; conflicts?: Conflict[]; flag_count: number; memory_hits: number; import?: Record<string, number | string[]>; learned_rules?: number;
     skipped?: { count: number; items: { row: number | null; reason: string; reason_ar: string; data: Record<string, string> }[] };
     branches_created?: string[];
     returns?: { lines: number; invoices: number; value: number; imported?: boolean } };
@@ -290,7 +293,7 @@ export default function RunPage() {
           </div>
         )}
 
-        {tab === "merges" && r && <Merges clusters={r.stats.clusters} onDecide={decide} disabled={imported || !can("manager")} />}
+        {tab === "merges" && r && <Merges clusters={r.stats.clusters} conflicts={r.stats.conflicts || []} onDecide={decide} disabled={imported || !can("manager")} />}
         {tab === "grid" && <DiffGrid runId={id} editable={!imported && can("manager")} onChanged={refresh} />}
         {tab === "review" && (
           <div className="grid gap-3 md:grid-cols-2">
@@ -313,16 +316,67 @@ function Fig({ n, l, icon }: { n: number; l: string; icon?: React.ReactNode }) {
   return <div><p className="num flex items-center gap-1.5 text-[24px] leading-none text-ink">{icon}{n.toLocaleString()}</p><p className="mt-1 text-[12px] text-ink-3">{l}</p></div>;
 }
 
-function Merges({ clusters, onDecide, disabled }: { clusters: Cluster[]; onDecide: (b: Record<string, unknown>) => void; disabled: boolean }) {
+const ID_LABELS: Record<string, [string, string]> = {
+  barcode: ["Barcode", "الباركود"], sku: ["Item code", "رمز الصنف"], size: ["Size", "المقاس"],
+  color: ["Colour", "اللون"], strength: ["Strength", "التركيز"],
+};
+
+function IdentityChips({ identity }: { identity?: Identity }) {
   const tx = useTx();
-  const [skipped, setSkipped] = useState<Set<string>>(new Set());
+  const entries = Object.entries(identity || {}).filter(([, v]) => v.length);
+  if (!entries.length) return null;
   return (
+    <span className="flex flex-wrap items-center gap-1">
+      {entries.map(([k, vals]) => (
+        <span key={k} className="rounded border border-line px-1.5 py-px text-[11px] text-ink-3">
+          <span className="text-ink-3">{tx(ID_LABELS[k]?.[0] || k, ID_LABELS[k]?.[1] || k)}: </span>
+          <span className="num font-mono text-ink-2">{vals.join(" · ")}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+// Names the file identifies differently. They are never merged (the import keeps them
+// as separate items); this is where the user sees what tells them apart.
+function Conflicts({ conflicts }: { conflicts: Conflict[] }) {
+  const tx = useTx();
+  if (!conflicts.length) return null;
+  return (
+    <Card className="mb-3 border-terra/40 p-4">
+      <p className="font-medium text-ink">{tx("Same name, different item", "نفس الاسم وصنف مختلف")}</p>
+      <p className="mt-0.5 text-[12.5px] text-ink-2">
+        {tx("Idrak kept these apart: the file gives them different identities. They are imported as separate items.",
+            "إدراك خلاهم منفصلين: الملف بيعطيهم هويات مختلفة. بينستوردوا كأصناف منفصلة.")}
+      </p>
+      <ul className="mt-3 space-y-2">
+        {conflicts.map((c) => (
+          <li key={`${c.column}::${c.value}`} className="flex flex-wrap items-center gap-2 text-[12.5px]">
+            <span className="truncate font-medium text-ink">{c.value}</span>
+            <IdentityChips identity={c.identity} />
+            <span className="num text-ink-3">{c.rows} {tx("rows", "صف")}</span>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
+function Merges({ clusters, conflicts, onDecide, disabled }: { clusters: Cluster[]; conflicts: Conflict[]; onDecide: (b: Record<string, unknown>) => void; disabled: boolean }) {
+  const tx = useTx();
+  // Nothing here is applied unless it is approved: the import writes a merge only
+  // for a group the user said yes to (api/app/cleaning/safety.py: REVIEW_REQUIRED).
+  const [decided, setDecided] = useState<Record<string, "approved" | "rejected">>({});
+  return (
+    <>
+      <Conflicts conflicts={conflicts} />
     <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
       {clusters.map((c) => {
         const key = `${c.column}::${c.canonical}`;
-        const off = skipped.has(key);
+        const state = decided[key];
+        const off = state === "rejected";
         return (
-          <Card key={key} className={clsx("p-4", off && "opacity-50")}>
+          <Card key={key} className={clsx("p-4", off && "opacity-50", state === "approved" && "border-olive")}>
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-[11.5px] uppercase tracking-wider text-ink-3">{c.column}</p>
@@ -332,21 +386,33 @@ function Merges({ clusters, onDecide, disabled }: { clusters: Cluster[]; onDecid
             </div>
             <ul className="mt-3 space-y-1">
               {c.variants.slice(0, 7).map((v) => (
-                <li key={v.value} className="flex items-center justify-between gap-2 text-[12.5px]">
-                  <span className={clsx("truncate font-mono", v.value === c.canonical ? "text-olive" : "text-ink-2")}>{v.value}</span>
-                  <span className="num text-ink-3">{v.count}</span>
+                <li key={v.value} className="text-[12.5px]">
+                  <span className="flex items-center justify-between gap-2">
+                    <span className={clsx("truncate font-mono", v.value === c.canonical ? "text-olive" : "text-ink-2")}>{v.value}</span>
+                    <span className="num text-ink-3">{v.count}</span>
+                  </span>
+                  {/* What the file says this spelling is, so two look-alike names can be told apart. */}
+                  <IdentityChips identity={v.identity} />
                 </li>
               ))}
               {c.variants.length > 7 && <li className="text-[12px] text-ink-3">+{c.variants.length - 7} {tx("more", "كمان")}</li>}
             </ul>
             {!disabled && (
-              <button onClick={() => { const n = new Set(skipped); if (off) { n.delete(key); onDecide({ group: key, status: "proposed" }); } else { n.add(key); onDecide({ group: key, status: "rejected" }); } setSkipped(n); }}
-                className="mt-3 text-[12.5px] text-ink-3 underline-offset-4 hover:text-terra hover:underline">{off ? tx("Merge again", "ادمج مرة ثانية") : tx("Don't merge these", "لا تدمج هدول")}</button>
+              <div className="mt-3 flex items-center gap-3 text-[12.5px]">
+                <button onClick={() => { setDecided({ ...decided, [key]: "approved" }); onDecide({ group: key, status: "approved" }); }}
+                  className={clsx("underline-offset-4 hover:underline", state === "approved" ? "text-olive" : "text-ink-3 hover:text-olive")}>
+                  {tx("Merge these", "ادمج هدول")}</button>
+                <button onClick={() => { setDecided({ ...decided, [key]: "rejected" }); onDecide({ group: key, status: "rejected" }); }}
+                  className={clsx("underline-offset-4 hover:underline", off ? "text-terra" : "text-ink-3 hover:text-terra")}>
+                  {tx("Keep apart", "خليهم منفصلين")}</button>
+                {!state && <span className="text-ink-3">{tx("not merged until you choose", "ما بينتدمجوا لحد ما تقرر")}</span>}
+              </div>
             )}
           </Card>
         );
       })}
     </div>
+    </>
   );
 }
 

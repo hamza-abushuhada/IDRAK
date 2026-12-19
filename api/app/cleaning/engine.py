@@ -64,11 +64,20 @@ FLAGS = {
     "money_outlier": ("Amounts far out of scale (fils or a typo?)", "مبالغ بعيدة جداً عن الباقي (فلس أو غلطة؟)"),
     "possible_fils": ("Amounts that look like fils — not converted, please check", "مبالغ شكلها بالفلس — ما انحوّلت، تأكد منها"),
     "missing_expiry": ("Expiry date is missing", "تاريخ الصلاحية ناقص"),
+    "identity_conflict": ("Same name, different barcode / code / size — kept as separate items",
+                          "نفس الاسم وباركود أو رمز أو حجم مختلف — بقيت أصنافاً منفصلة"),
 }
 PRIORITY = ["memory", "fils_to_jd", "fils_detected", "product_match", "person_match", "branch_map", "payment_map", "city_map",
             "value_merge", "hijri_date", "excel_date", "email_fix", "phone_e164", "date_format", "decimal_comma", "money_format",
             "quantity_format", "arabic_digits", "id_format", "title_case", "gender_map", "null_token", "whitespace"]
 CATEGORICAL = {"product", "person", "branch", "payment", "city", "area", "category", "company", "gender"}
+# Columns that give a row its own identity in the source system. Two identical rows
+# that also carry the same transaction id are the file repeating a record; without
+# one, identical rows may well be two real sales of the same item at the same price.
+LINE_IDENTITY = {"invoice_number"}
+# Columns that identify a product in the file itself. Read as written: a value here
+# that two rows state differently is proof they are different items.
+IDENTITY_FIELDS = {"barcode", "sku", "size", "color", "strength"}
 WEIGHTS = {"completeness": 0.25, "validity": 0.30, "uniqueness": 0.15, "consistency": 0.20, "timeliness": 0.10}
 
 
@@ -206,7 +215,44 @@ class Matcher:
         return None, 0
 
 
-def cluster_values(values: Counter, kind: str = "product") -> dict[str, tuple[str, float]]:
+def _norm_ids(values: frozenset[str] | set[str]) -> frozenset[str]:
+    return frozenset(match_key(v) or str(v).strip().lower() for v in values)
+
+
+def _ident_view(ident: dict[str, set[str]] | None) -> dict[str, list[str]]:
+    """A value's identity as the screen shows it: field -> the values seen, sorted."""
+    return {k: sorted(v)[:4] for k, v in sorted((ident or {}).items()) if v}
+
+
+def identities_clash(a: dict[str, set[str]] | None, b: dict[str, set[str]] | None) -> bool:
+    """Whether the file itself says these two values are different records.
+
+    An identity read off the row — barcode, item code, size, colour, strength — that
+    both sides state and that disagrees is proof, not a hint: merging two barcodes
+    into one item rewrites one item's sales, cost and stock as the other's. One side
+    silent is not a clash (a catalogue with the code and a till export without it).
+    """
+    if not a or not b:
+        return False
+    for key, mine in a.items():
+        theirs = b.get(key)
+        # Kept as the file wrote them, so the screen can show them; compared on the
+        # normalised form, so "MLK-FULL" and "mlk full" are one code.
+        if mine and theirs and not (_norm_ids(mine) & _norm_ids(theirs)):
+            return True
+    return False
+
+
+def _merge_identity(into: dict[str, set[str]] | None, more: dict[str, set[str]] | None) -> dict[str, set[str]] | None:
+    if not into:
+        return {k: set(v) for k, v in (more or {}).items()} or None
+    for key, vals in (more or {}).items():
+        into.setdefault(key, set()).update(vals)
+    return into
+
+
+def cluster_values(values: Counter, kind: str = "product",
+                   identity: dict[str, dict[str, set[str]]] | None = None) -> dict[str, tuple[str, float]]:
     """يجمع الأشكال المتقاربة من نفس القيمة تحت اسم واحد.
 
     كان يمرّ على كل مجموعة لكل قيمة: O(n²) مع حساب تشابه نصّي لكل زوج.
@@ -226,9 +272,14 @@ def cluster_values(values: Counter, kind: str = "product") -> dict[str, tuple[st
             continue
         mk, sk, nm, ar = match_key(disp), skeleton(disp), tuple(nums(disp)), is_arabic(disp)
         sig = V.signature(disp) if variants else None
+        ident = (identity or {}).get(raw)
         if kind == "branch":
             mk = place_key(disp)  # "Khalda", "خلدا", "فرع خلدا" are one exact key
         target, conf = exact.get(mk), 1.0
+        if target is not None and identities_clash(ident, target["ident"]):
+            # Same name spelled the same way, two identities: two records that happen to
+            # share a name. They stay apart (cleaning/safety.py: BLOCKED).
+            target = None
         # Business names bucket by their first distinctive word, so "مؤسسة الرائد"
         # meets "الرائد تجارة" (they start with different letters).
         bucket_key = " ".join(core_words(mk)) or mk if loose else mk
@@ -243,6 +294,8 @@ def cluster_values(values: Counter, kind: str = "product") -> dict[str, tuple[st
             for g in cands:
                 if sig is not None and not V.sig_compatible(sig, g["sig"]):
                     continue
+                if identities_clash(ident, g["ident"]):
+                    continue
                 if len(mk) > 4 and fuzz.ratio(mk, g["mk"]) >= (90 if loose else 93):
                     target, conf = g, 0.9
                     break
@@ -252,16 +305,19 @@ def cluster_values(values: Counter, kind: str = "product") -> dict[str, tuple[st
             if target is None and loose:
                 # "Irbid" inside "Irbid - University St" merges only when it fits one group:
                 # with two Irbid branches a bare "Irbid" can't be placed.
-                fits = [g for g in cands if min(len(mk), len(g["mk"])) >= 4 and subset_match(mk, g["mk"])]
+                fits = [g for g in cands if min(len(mk), len(g["mk"])) >= 4 and subset_match(mk, g["mk"])
+                        and not identities_clash(ident, g["ident"])]
                 if len({id(g) for g in fits}) == 1:
                     target, conf = fits[0], 0.75
         if target is None:
-            g = {"mk": mk, "sk": sk, "nums": nm, "ar": ar, "canon": disp, "members": [(raw, 1.0, cnt)], "sig": sig}
+            g = {"mk": mk, "sk": sk, "nums": nm, "ar": ar, "canon": disp, "members": [(raw, 1.0, cnt)], "sig": sig,
+                 "ident": {k: set(v) for k, v in (ident or {}).items()} or None}
             groups.append(g)
             by_nums.setdefault(nm, {}).setdefault(bucket_key[:1], []).append(g)
-            exact[mk] = g
+            exact.setdefault(mk, g)
         else:
             target["members"].append((raw, conf, cnt))
+            target["ident"] = _merge_identity(target["ident"], ident)
     out = {}
     for g in groups:
         canon = g["canon"]
@@ -291,6 +347,9 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
     flags: list[Flag] = []
     cell_rules: dict[tuple[int, int], list[str]] = defaultdict(list)
     clusters: list[dict] = []
+    # Names kept apart because the file identifies them differently, with the values
+    # that say so: the review screen shows them next to the name.
+    conflicts: list[dict] = []
 
     def record(ri, ci, new, rule, conf=1.0, group=None):
         if rule:
@@ -303,6 +362,31 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
             pass
 
     blank = {ri for ri, r in enumerate(raw) if all(not clean_text(v) for v in r)}
+
+    def _identity_of(name_col: str) -> dict[str, dict[str, set[str]]]:
+        """What each product name is identified by in THIS file, column by column.
+
+        Barcode, item code, size, colour and strength are read as written — nothing is
+        guessed and nothing is filled in. Two names the file identifies differently are
+        never merged, however alike they read (cleaning/safety.py: BLOCKED).
+        """
+        cols = {f: col_idx[h] for h, f in fields.items() if f in IDENTITY_FIELDS and h in col_idx}
+        if not cols:
+            return {}
+        out: dict[str, dict[str, set[str]]] = {}
+        ci = col_idx[name_col]
+        for ri in range(n):
+            if ri in blank:
+                continue
+            v = raw[ri][ci]
+            if not clean_text(v) or is_null(v):
+                continue
+            per = out.setdefault(v, {})
+            for f, fci in cols.items():
+                cell = clean_text(raw[ri][fci])
+                if cell and not is_null(raw[ri][fci]):
+                    per.setdefault(f, set()).add(cell)
+        return out
 
     def number(ri, ci):
         cell = rows[ri][ci] if ci < len(rows[ri]) else None
@@ -484,7 +568,32 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
                 matcher = Matcher(ctx.branches, loose=True, places=True)
             elif kind == "person" and f == "cashier" and ctx.employees:
                 matcher = Matcher(ctx.employees)
-            fallback = cluster_values(counts, kind) if kind in ("product", "person", "branch", "area", "category", "company") else {}
+            ident = _identity_of(h) if kind == "product" else {}
+            fallback = (cluster_values(counts, kind, ident)
+                        if kind in ("product", "person", "branch", "area", "category", "company") else {})
+            # Names the file's own identity columns keep apart: reported, so the user
+            # sees why two look-alike items were not joined.
+            if ident:
+                clashing = set()
+                for v, mine in ident.items():
+                    # One name, two barcodes or two item codes: the file is holding two
+                    # items under one name. They are imported as two (routers/data.py:
+                    # find_product) and the name cannot tell them apart, so say so.
+                    if any(len(mine.get(k, ())) > 1 for k in ("barcode", "sku")):
+                        clashing.add(v)
+                        continue
+                    for other, theirs in ident.items():
+                        if other != v and identities_clash(mine, theirs) and (
+                                match_key(v) == match_key(other) or fallback.get(v, (v,))[0] == fallback.get(other, (other,))[0]):
+                            clashing.add(v)
+                            break
+                for ri in range(n):
+                    if ri not in blank and raw[ri][ci] in clashing:
+                        flags.append(Flag(ri, h, raw[ri][ci], "identity_conflict"))
+                for v in sorted(clashing):
+                    conflicts.append({"column": h, "field": f, "value": v, "identity": _ident_view(ident.get(v)),
+                                      "rows": counts.get(v, 0),
+                                      "others": sorted(o for o in clashing if o != v and match_key(o) == match_key(v))[:5]})
             unknown: set[str] = set()
             for v in counts:
                 mk = match_key(v)
@@ -544,7 +653,10 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
             for canon, members in groups.items():
                 if len(members) > 1:
                     clusters.append({"column": h, "field": f, "canonical": canon,
-                                     "variants": [{"value": m, "count": c} for m, c in members.most_common()],
+                                     # What the file says each spelling is, so two
+                                     # look-alike names can be told apart on screen.
+                                     "variants": [{"value": m, "count": c, "identity": _ident_view(ident.get(m))}
+                                                  for m, c in members.most_common()],
                                      "rows": sum(members.values())})
 
     _pair_languages(headers, fields, col_idx, clean, blank, ctx, record, clusters)
@@ -602,23 +714,38 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
         grp = None
         if rule in ("product_match", "person_match", "branch_map", "value_merge", "payment_map", "city_map", "memory"):
             grp = f"{h}::{clean[ri][ci]}"
+        elif rule in ("fils_detected", "fils_to_jd"):
+            # One group per row, so a line's price, total, cost and discount are turned
+            # into dinars together or not at all. Approving the price and leaving the
+            # total in fils would read as a 1000x discount on that line.
+            grp = f"fils::{ri}"
         conf = 1.0
         changes.append(Change(ri, h, raw[ri][ci], clean[ri][ci], rule, RULES[rule][2], conf, grp))
 
+    # Identical rows: PROPOSED for review, never dropped on their own. Two lines that
+    # read the same are not proof of one transaction — a till that writes a line per
+    # unit repeats them for real, and dropping one took a sale's quantity and revenue
+    # with it. The import writes a duplicate_row only where the user approved it
+    # (cleaning/safety.py: REVIEW_REQUIRED).
+    # A file that numbers its own lines or transactions gives the repeat more weight:
+    # the same id twice is the file repeating itself, not a till writing a unit per line.
+    line_ids = [col_idx[x] for x, ff in fields.items() if ff in LINE_IDENTITY]
     seen = {}
-    dup = set()
+    dup: dict[int, int] = {}
     for ri in range(n):
         if ri in blank:
             continue
         key = tuple(clean[ri])
         if key in seen:
-            dup.add(ri)
+            dup[ri] = seen[key]
         else:
             seen[key] = ri
     for ri in sorted(blank):
         changes.append(Change(ri, "*", "(empty row)", "", "blank_row", "dedupe"))
     for ri in sorted(dup):
-        changes.append(Change(ri, "*", " | ".join(raw[ri][:5]), f"duplicate of row {seen[tuple(clean[ri])] + 2}", "duplicate_row", "dedupe"))
+        evidenced = bool(line_ids) and all(clean[ri][ci] for ci in line_ids)
+        changes.append(Change(ri, "*", " | ".join(raw[ri][:5]), f"duplicate of row {dup[ri] + 2}",
+                              "duplicate_row", "dedupe", 1.0 if evidenced else 0.5, f"*::duplicate::{dup[ri]}"))
 
     for f in REQUIRED.get(entity, []):
         h = next((x for x, ff in fields.items() if ff == f), None)
@@ -632,12 +759,14 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
         stand_ins = [] if (entity, f) == ("sales", "product") else \
             [col_idx[x] for x, ff in fields.items() if ff in STANDS_IN.get((entity, f), ())]
         for ri in range(n):
-            if ri in blank or ri in dup:
+            if ri in blank:
                 continue
             if not clean[ri][ci] and not any(clean[ri][si] for si in stand_ins):
                 flags.append(Flag(ri, h, "", "missing_required"))
 
-    removed = blank | dup
+    # Only the empty rows leave on their own; a proposed duplicate stays in the file
+    # until the user approves dropping it.
+    removed = set(blank)
     exp_h = next((x for x, ff in fields.items() if ff == "expiry_date"), None)
     if pack.expiry and exp_h is not None and entity in ("sales", "products", "purchases"):
         ei = col_idx[exp_h]
@@ -664,6 +793,7 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
         "flags": [asdict(fl) for fl in flags],
         "issues": issues,
         "clusters": sorted(clusters, key=lambda c: -c["rows"])[:60],
+        "conflicts": sorted(conflicts, key=lambda c: -c["rows"])[:60],
         "clean_rows": kept,
         "removed_rows": sorted(removed),
     }

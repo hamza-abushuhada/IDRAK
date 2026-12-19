@@ -1,0 +1,84 @@
+# The import-safety integration tests against a real PostgreSQL.
+#
+# api/app/routers/test_import_integration.py skips unless it is given a server,
+# and a skipped test proves nothing. This workflow gives it one: a PostgreSQL
+# service container that GitHub creates for the job and throws away with it. It
+# is reachable on localhost only, holds nothing, and needs no secret — the suite
+# creates its own database, applies db/migrations to it, runs on synthetic data
+# and drops it again.
+name: import safety
+
+on:
+  pull_request:
+    paths: ["api/**", ".github/workflows/import-safety.yml"]
+  push:
+    branches: ["fix/data-cleaning-import-safety"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres     # the throwaway container's own password
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: api/requirements.txt
+
+      - name: Install the API's dependencies
+        # pglast is not a runtime dependency: app/services/test_sql_parses.py skips
+        # without it, and a skipped test proves nothing, so the job installs it.
+        run: |
+          python -m pip install -r api/requirements.txt
+          python -m pip install "pglast==8.*"
+
+      - name: Every test, with no database
+        working-directory: api
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python -m unittest discover -s app -p "test_*.py" -t . -v 2>&1 | tail -40
+
+      - name: The integration tests, against the service container
+        working-directory: api
+        env:
+          PYTHONIOENCODING: utf-8
+          # Loopback, so the suite's own guard allows it without any consent
+          # variable. No production credential exists in this job.
+          IDRAK_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        run: python -m unittest app.routers.test_import_integration -v
+
+      - name: Fail if the integration tests were skipped
+        working-directory: api
+        env:
+          PYTHONIOENCODING: utf-8
+          IDRAK_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        run: |
+          python - <<'PY'
+          import unittest
+          loader = unittest.TestLoader()
+          suite = loader.loadTestsFromName("app.routers.test_import_integration")
+          result = unittest.TextTestRunner(verbosity=0).run(suite)
+          print(f"ran={result.testsRun} failures={len(result.failures)} "
+                f"errors={len(result.errors)} skipped={len(result.skipped)}")
+          assert not result.skipped, f"the real-database tests were skipped: {result.skipped[:1]}"
+          assert result.wasSuccessful(), "the real-database tests did not pass"
+          PY
