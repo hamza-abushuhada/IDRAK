@@ -23,25 +23,41 @@ SCREENS = {
              ["kpi-revenue", "kpi-profit", "kpi-basket", "kpi-margin", "kpi-transactions", "range-picker", "branch-picker", "chart-sales", "top-products", "branch-compare", "heatmap", "goal-progress", "category-mix"]),
     "/app/data": ("Data hub: upload Excel/CSV, import Google Sheets, upload history, cleaning memory rules", ["upload-dropzone", "google-sheet-import", "upload-history", "cleaning-memory", "sample-files"]),
     "/app/sales": ("Sales transactions list with filters", ["sales-filters", "sales-search", "sales-table"]),
-    "/app/products": ("Products & inventory: stock, margin, expiry, filters (below cost, low stock, dead stock, expiring)", ["product-search", "filter-below-cost", "filter-low-stock", "filter-dead", "filter-expiring", "products-table"]),
-    "/app/products/{id}": ("One product: price, cost, reorder level (editable), stock by branch, expiry batches, sales history, forecast",
-                           ["price-field", "cost-field", "reorder-level-field", "save-product", "stock-by-branch", "product-forecast", "expiry-batches", "sales-history"]),
-    "/app/customers": ("Customers with RFM segments", ["customer-segments", "customer-search", "customers-table"]),
+    "/app/products": ("Products & stock, a tabbed screen. Default tab: the product catalogue — price, cost, margin, expiry, filters (below cost, low stock, dead stock, expiring)",
+                      ["products-tabs", "product-search", "filter-below-cost", "filter-low-stock", "filter-dead", "filter-expiring", "products-table"]),
+    "/app/products?tab=inventory": ("Products & stock → Inventory tab: stock on hand, days of cover, stock value at cost, low/dead/expiring stock",
+                                    ["products-tabs", "inventory-search", "inventory-table"]),
+    "/app/products?tab=reorder": ("Products & stock → Reorder planner tab: suggested purchase orders per supplier, send PO email",
+                                  ["products-tabs", "reorder-cover-days", "reorder-summary", "reorder-suppliers", "send-po-button"]),
+    "/app/products?tab=basket": ("Products & stock → Bought together tab: basket analysis, products bought together, bundle ideas",
+                                 ["products-tabs", "basket-pairs"]),
+    "/app/products/{id}": ("One product: price, cost, reorder level (editable), stock by branch, expiry batches, sales history, forecast, and the what-if price simulator for this product",
+                           ["price-field", "cost-field", "reorder-level-field", "save-product", "stock-by-branch", "product-forecast", "expiry-batches", "sales-history",
+                            "sim-price", "sim-cost", "sim-discount", "sim-result"]),
+    "/app/customers": ("Customers, a tabbed screen. Default tab: an overview of how many customers there are, what they are worth, and who is slipping away",
+                       ["customers-tabs"]),
+    "/app/customers?tab=customers": ("Customers → directory tab: the customer list with RFM segments, search",
+                                     ["customers-tabs", "customer-segments", "customer-search", "customers-table"]),
+    "/app/customers?tab=insights": ("Customers → Insights tab: RFM segments explained, at-risk regulars, win-back messages",
+                                    ["customers-tabs", "rfm-segments", "at-risk-list"]),
     "/app/customers/{id}": ("One customer: visits, favourite products, spend", ["customer-profile", "customer-favorites", "customer-history"]),
     "/app/suppliers": ("Suppliers: spend, open orders, products", ["suppliers-table"]),
     "/app/suppliers/{id}": ("One supplier: purchase orders, cost trend", ["supplier-orders", "supplier-cost-trend"]),
-    "/app/employees": ("Employees/cashiers performance: sales, basket, discount rate, void rate", ["employees-table", "employee-flags"]),
-    "/app/branches": ("Branch comparison", ["branch-cards", "branch-trend"]),
-    "/app/insights/leaks": ("Money Leak Detector: dead stock, below-cost sales, cashier anomalies, shrinkage, expiring stock, supplier price rises, stock-outs",
-                            ["leaks-total", "leak-dead_stock", "leak-below_cost", "leak-cashier_anomaly", "leak-shrinkage", "leak-expiring", "leak-supplier_price", "leak-stockout"]),
-    "/app/insights/forecast": ("Demand forecast (Ramadan/Eid aware) per product or category", ["forecast-product-picker", "forecast-horizon", "forecast-chart", "ramadan-movers", "forecast-events"]),
-    "/app/insights/reorder": ("Reorder planner: suggested purchase orders per supplier, send PO email", ["reorder-cover-days", "reorder-summary", "reorder-suppliers", "send-po-button"]),
-    "/app/insights/customers": ("Customer intelligence: RFM segments, at-risk regulars, win-back", ["rfm-segments", "at-risk-list"]),
-    "/app/insights/basket": ("Basket analysis: products bought together, bundle ideas", ["basket-pairs"]),
-    "/app/insights/simulator": ("What-if price simulator", ["sim-scope", "sim-price", "sim-cost", "sim-discount", "sim-result"]),
-    "/app/goals": ("Monthly revenue goals per branch", ["goals-list", "new-goal-form"]),
-    "/app/alerts": ("Alert rules (low stock, sales drop, discounts, expiry)", ["alerts-list", "new-alert-form", "run-alerts"]),
-    "/app/compliance": ("Jordan e-invoice readiness check: tax number, invoice sequence, 16% tax math", ["compliance-score", "compliance-checklist", "compliance-issues"]),
+    "/app/operations": ("Operations, a tabbed screen. Default tab: branch comparison — revenue, basket, margin, staff, stock value per branch",
+                        ["operations-tabs", "branch-cards", "branch-trend"]),
+    "/app/operations?tab=employees": ("Operations → Employees tab: cashier performance — sales, basket, discount rate, void rate",
+                                      ["operations-tabs", "employees-table", "employee-flags"]),
+    "/app/insights": ("Insights, a tabbed screen. Default tab: an overview of the monthly money leak, this month's goal pace and the alerts firing now",
+                      ["insights-tabs", "overview-open-leaks"]),
+    "/app/insights?tab=leaks": ("Insights → Money leaks tab (Money Leak Detector): dead stock, below-cost sales, cashier anomalies, shrinkage, expiring stock, supplier price rises, stock-outs",
+                                ["insights-tabs", "leaks-total", "leak-dead_stock", "leak-below_cost", "leak-cashier_anomaly", "leak-shrinkage", "leak-expiring", "leak-supplier_price", "leak-stockout"]),
+    "/app/insights?tab=forecast": ("Insights → Forecast tab: demand forecast (Ramadan/Eid aware) per product or category",
+                                   ["insights-tabs", "forecast-product-picker", "forecast-horizon", "forecast-chart", "ramadan-movers", "forecast-events"]),
+    "/app/insights?tab=goals": ("Insights → Goals tab: monthly revenue goals per branch", ["insights-tabs", "goals-list", "new-goal-form"]),
+    "/app/insights?tab=alerts": ("Insights → Alerts tab: alert rules (low stock, sales drop, discounts, expiry)",
+                                 ["insights-tabs", "alerts-list", "new-alert-form", "run-alerts"]),
+    "/app/settings/compliance": ("Settings → Compliance: Jordan e-invoice readiness check — tax number, invoice sequence, 16% tax math",
+                                 ["compliance-score", "compliance-checklist", "compliance-issues"]),
     "/app/reports": ("Printable reports and weekly email digest", ["report-period", "print-button", "digest-button"]),
     "/app/settings": ("Business settings: name, tax number, rent, branches", ["org-name", "tax-number-field", "monthly-rent-field", "branches-list", "language-switch"]),
     "/app/settings/team": ("Team members, roles and invitations", ["invite-form", "members-list"]),
@@ -50,17 +66,49 @@ SCREENS = {
 }
 
 
+# Where a screen went when the sidebar was cut from 21 entries to 12. The
+# browser follows web/next.config.ts for these, but navigate_to validates the
+# path before any browser sees it, so it needs the same map: a model that still
+# says "/app/goals" should open the Goals tab, not be refused.
+MOVED_SCREENS = {
+    "/app/goals": "/app/insights?tab=goals",
+    "/app/alerts": "/app/insights?tab=alerts",
+    "/app/insights/leaks": "/app/insights?tab=leaks",
+    "/app/insights/forecast": "/app/insights?tab=forecast",
+    "/app/insights/reorder": "/app/products?tab=reorder",
+    "/app/insights/basket": "/app/products?tab=basket",
+    "/app/insights/simulator": "/app/products",
+    "/app/insights/customers": "/app/customers?tab=insights",
+    # Branches is Operations' default tab, so the bare path is the screen.
+    "/app/branches": "/app/operations",
+    "/app/employees": "/app/operations?tab=employees",
+    "/app/compliance": "/app/settings/compliance",
+}
+
+
 def valid_path(path: str) -> str | None:
-    path = (path or "").split("?")[0].rstrip("/") or "/app"
-    if not path.startswith("/app"):
-        path = "/app" + ("" if path.startswith("/") else "/") + path
-    if path in SCREENS:
-        return path
+    # Several screens are now one tabbed page each, so "?tab=..." is part of
+    # which screen you mean, not a filter we can drop. Only the exact "?tab="
+    # values listed in SCREENS survive; any other query is still stripped, so a
+    # model cannot steer the browser with an arbitrary query string.
+    raw = (path or "").strip()
+    if not raw.startswith("/app"):
+        raw = "/app" + ("" if raw.startswith("/") else "/") + raw
+    base, _, query = raw.partition("?")
+    base = base.rstrip("/") or "/app"
+    if query:
+        tabbed = f"{base}?{query}"
+        if tabbed in SCREENS:
+            return tabbed
+    if base in SCREENS:
+        return base
+    if base in MOVED_SCREENS:
+        return MOVED_SCREENS[base]
     for p in SCREENS:
         if "{id}" in p:
             pat = "^" + re.escape(p).replace(r"\{id\}", r"[0-9a-f-]{36}") + "$"
-            if re.match(pat, path):
-                return path
+            if re.match(pat, base):
+                return base
     return None
 
 
@@ -344,15 +392,23 @@ def slash_help(locale: str) -> str:
             "Or just ask: *Which product loses me the most money this month?*")
 
 
+# /goto shortcuts. The words stay what people type; the destinations follow the
+# new tabbed screens, so "/goto leaks" lands on the Money leaks tab rather than
+# on a path that only redirects there.
 GOTO_ALIASES = {"dashboard": "/app", "home": "/app", "data": "/app/data", "upload": "/app/data", "clean": "/app/data", "sales": "/app/sales", "products": "/app/products",
-                "inventory": "/app/products", "stock": "/app/products", "customers": "/app/customers", "suppliers": "/app/suppliers", "employees": "/app/employees",
-                "staff": "/app/employees", "branches": "/app/branches", "leaks": "/app/insights/leaks", "forecast": "/app/insights/forecast", "reorder": "/app/insights/reorder",
-                "rfm": "/app/insights/customers", "basket": "/app/insights/basket", "simulator": "/app/insights/simulator", 
-                "goals": "/app/goals", "alerts": "/app/alerts", "compliance": "/app/compliance", "tax": "/app/compliance",
+                "inventory": "/app/products?tab=inventory", "stock": "/app/products?tab=inventory", "customers": "/app/customers?tab=customers",
+                "suppliers": "/app/suppliers", "employees": "/app/operations?tab=employees",
+                "staff": "/app/operations?tab=employees", "branches": "/app/operations", "operations": "/app/operations",
+                "insights": "/app/insights", "leaks": "/app/insights?tab=leaks", "forecast": "/app/insights?tab=forecast", "reorder": "/app/products?tab=reorder",
+                "rfm": "/app/customers?tab=insights", "basket": "/app/products?tab=basket", "simulator": "/app/products",
+                "goals": "/app/insights?tab=goals", "alerts": "/app/insights?tab=alerts", "compliance": "/app/settings/compliance", "tax": "/app/settings/compliance",
                 "reports": "/app/reports", "settings": "/app/settings", "team": "/app/settings/team", "billing": "/app/settings/billing", "audit": "/app/settings/audit",
-                "الرئيسية": "/app", "البيانات": "/app/data", "المبيعات": "/app/sales", "الأصناف": "/app/products", "المخزون": "/app/products", "الزبائن": "/app/customers",
-                "الموردين": "/app/suppliers", "الموظفين": "/app/employees", "الفروع": "/app/branches", "الخسائر": "/app/insights/leaks", "التوقعات": "/app/insights/forecast",
-                "الطلبيات": "/app/insights/reorder", "الضريبة": "/app/compliance", "التقارير": "/app/reports", "الإعدادات": "/app/settings", "الفريق": "/app/settings/team"}
+                "الرئيسية": "/app", "البيانات": "/app/data", "المبيعات": "/app/sales", "الأصناف": "/app/products", "المخزون": "/app/products?tab=inventory",
+                "الزبائن": "/app/customers?tab=customers", "العملاء": "/app/customers?tab=customers",
+                "الموردين": "/app/suppliers", "الموظفين": "/app/operations?tab=employees", "الفروع": "/app/operations", "العمليات": "/app/operations",
+                "الخسائر": "/app/insights?tab=leaks", "التوقعات": "/app/insights?tab=forecast", "الرؤى": "/app/insights",
+                "الطلبيات": "/app/products?tab=reorder", "الضريبة": "/app/settings/compliance", "الامتثال": "/app/settings/compliance",
+                "التقارير": "/app/reports", "الإعدادات": "/app/settings", "الفريق": "/app/settings/team"}
 
 SLASH_PROMPTS = {
     "report": ("Give me a short summary of the last 7 days: revenue, profit, basket, best branch, top 3 products, and the top 2 money leaks.",

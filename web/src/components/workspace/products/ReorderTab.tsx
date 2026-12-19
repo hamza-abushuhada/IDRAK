@@ -6,7 +6,7 @@ import { useLocale, useTx } from "@/i18n";
 import { useApiMutation, useApiQuery } from "@/lib/useApi";
 import { num } from "@/lib/format";
 import { toast } from "@/components/ui/toast";
-import { AskIdrak, ErrorBox, LinkCell, Money, N, PageHeader, Stat, StatSkeleton, useName } from "@/components/app/kit";
+import { AskIdrak, ErrorBox, LinkCell, Money, N, Stat, StatSkeleton, useName } from "@/components/app/kit";
 import { useSession } from "@/components/app/session";
 import { Badge, Button, Card, Empty, Input, Skeleton, Tabs } from "@/components/ui";
 import { PageSkeleton, oneOf, useParamState } from "@/components/insights/common";
@@ -16,7 +16,8 @@ const COVERS = ["7", "14", "21", "30"] as const;
 type Edit = { qty: number; on: boolean };
 const lineKey = (l: ReorderLine) => `${l.product_id}|${l.branch_id}`;
 
-export default function ReorderPage() {
+/** Suggested purchase orders per supplier. Was /app/insights/reorder. */
+export default function ReorderTab() {
   return <Suspense fallback={<PageSkeleton />}><ReorderScreen /></Suspense>;
 }
 
@@ -29,19 +30,17 @@ function ReorderScreen() {
 
   return (
     <div>
-      <PageHeader
-        eyebrow={tx("Reorder planner", "مخطط الطلبيات")}
-        title={tx("What to order, from whom", "شو تطلب، ومن مين")}
-        subtitle={tx("Suggested quantities per supplier based on how fast each item sells at each branch. Adjust, then send the PO by email.",
+      <p className="mb-4 max-w-2xl text-[14px] text-ink-2">
+        {tx("Suggested quantities per supplier based on how fast each item sells at each branch. Adjust, then send the PO by email.",
           "كميات مقترحة لكل مورد حسب سرعة بيع كل صنف بكل فرع. عدّل اللي بدك، وابعث الطلبية بالإيميل.")}
-        actions={<AskIdrak q={tx("Which purchase orders are most urgent today, and is anything I'm ordering too much of?", "أي طلبيات أكثر استعجال اليوم، وفي إشي عم أطلب منه زيادة عن اللزوم؟")} />}
-      />
+      </p>
 
       <div className="mb-5 flex flex-wrap items-center gap-3">
         <span className="text-[13px] text-ink-2">{tx("Order enough for", "اطلب كمية تكفي")}</span>
         <div data-basira="reorder-cover-days">
           <Tabs value={cover} onChange={(v) => setCover(v)} items={COVERS.map((c) => ({ value: c, label: tx(`${c} days`, `${c} يوم`) }))} />
         </div>
+        <AskIdrak className="ms-auto" q={tx("Which purchase orders are most urgent today, and is anything I'm ordering too much of?", "أي طلبيات أكثر استعجال اليوم، وفي إشي عم أطلب منه زيادة عن اللزوم؟")} />
       </div>
 
       {q.error ? <ErrorBox error={q.error} retry={() => q.refetch()} /> : (

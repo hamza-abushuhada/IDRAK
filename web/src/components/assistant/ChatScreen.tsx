@@ -34,16 +34,30 @@ const SUGGESTIONS = [
   { icon: ShoppingBasket, en: "What should I reorder before Ramadan?", ar: "شو لازم أطلب قبل رمضان؟" },
 ];
 
+// What to call a screen on the card the user taps. Keys with a "?tab=" are the
+// tabs of a merged page; `screenName` tries the full path first and falls back
+// to the page itself, so an unknown tab still reads as the right screen.
 const SCREENS: Record<string, [string, string]> = {
   "/app": ["Dashboard", "لوحة التحكم"], "/app/data": ["Data hub", "البيانات والتنظيف"], "/app/sales": ["Sales", "المبيعات"],
-  "/app/products": ["Products & stock", "الأصناف والمخزون"], "/app/customers": ["Customers", "الزبائن"], "/app/suppliers": ["Suppliers", "الموردين"],
-  "/app/employees": ["Employees", "الموظفين"], "/app/branches": ["Branches", "الفروع"], "/app/insights/leaks": ["Money leaks", "وين عم تخسر"],
-  "/app/insights/forecast": ["Forecast", "توقّع الطلب"], "/app/insights/reorder": ["Reorder planner", "مخطط الطلبيات"],
-  "/app/insights/customers": ["Customer insights", "تحليل الزبائن"], "/app/insights/basket": ["Bought together", "بينباعوا مع بعض"],
-  "/app/insights/simulator": ["Price simulator", "محاكي الأسعار"],
-  "/app/goals": ["Goals", "الأهداف"], "/app/alerts": ["Alerts", "التنبيهات"], "/app/compliance": ["E-invoice readiness", "جاهزية الفوترة"],
+  "/app/products": ["Products & stock", "الأصناف والمخزون"],
+  "/app/products?tab=inventory": ["Inventory", "المخزون"],
+  "/app/products?tab=reorder": ["Reorder planner", "مخطط الطلبيات"],
+  "/app/products?tab=basket": ["Bought together", "بينباعوا مع بعض"],
+  "/app/customers": ["Customers", "الزبائن"],
+  "/app/customers?tab=customers": ["Customers", "قائمة الزبائن"],
+  "/app/customers?tab=insights": ["Customer insights", "تحليل الزبائن"],
+  "/app/suppliers": ["Suppliers", "الموردين"],
+  "/app/operations": ["Operations", "العمليات"],
+  "/app/operations?tab=branches": ["Branches", "الفروع"],
+  "/app/operations?tab=employees": ["Employees", "الموظفين"],
+  "/app/insights": ["Insights", "الرؤى والتحليلات"],
+  "/app/insights?tab=leaks": ["Money leaks", "وين عم تخسر"],
+  "/app/insights?tab=forecast": ["Forecast", "توقّع الطلب"],
+  "/app/insights?tab=goals": ["Goals", "الأهداف"],
+  "/app/insights?tab=alerts": ["Alerts", "التنبيهات"],
   "/app/reports": ["Reports", "التقارير"], "/app/settings": ["Settings", "الإعدادات"], "/app/settings/team": ["Team", "الفريق"],
   "/app/settings/billing": ["Billing", "الاشتراك"], "/app/settings/audit": ["Audit log", "سجل التدقيق"],
+  "/app/settings/compliance": ["Compliance", "الامتثال"],
 };
 const DETAIL: Record<string, [string, string]> = {
   products: ["Product", "صنف"], customers: ["Customer", "زبون"], suppliers: ["Supplier", "مورد"],
@@ -55,7 +69,8 @@ const MD = {
 
 function screenName(path: string, ar: boolean): string {
   const p = path.split("?")[0];
-  const hit = SCREENS[p];
+  // A merged page's tab is named by its own entry; without one, the page's.
+  const hit = SCREENS[path] || SCREENS[p];
   if (hit) return ar ? hit[1] : hit[0];
   const d = DETAIL[p.split("/")[2] || ""];
   return d ? (ar ? d[1] : d[0]) : p;
@@ -318,7 +333,7 @@ function BlockView({ b, last, streaming }: { b: Block; last: boolean; streaming:
           </ul>
         )}
         {d.note && <p className="mt-2.5 text-[13px] text-ink-3">{d.note}</p>}
-        <button onClick={() => router.push(`/${locale}/app/insights/reorder`)}
+        <button onClick={() => router.push(`/${locale}/app/products?tab=reorder`)}
           className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-ink px-3.5 py-1.5 text-[12.5px] text-paper transition hover:bg-terra">
           {tx("Review & send in the reorder planner", "راجعها وابعثها من مخطط الطلبيات")}<ArrowUpRight size={13} className="rtl:-scale-x-100" />
         </button>

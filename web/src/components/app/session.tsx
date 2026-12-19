@@ -18,6 +18,10 @@ type Ctx = {
   org: Org | null;
   role: Role | null;
   loading: boolean;
+  // Set once we have stopped trying to reach the API. Signed in, but the
+  // server never answered — the shell must say so instead of spinning.
+  unreachable: boolean;
+  retry: () => void;
   switchOrg: (id: string) => void;
   refresh: () => Promise<Me | null>;
   signOut: () => Promise<void>;
@@ -32,6 +36,8 @@ export function SessionProvider({ children, requireOrg = true }: { children: Rea
   const [me, setMe] = useState<Me | null>(null);
   const [orgId, setOrg] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [unreachable, setUnreachable] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const router = useRouter();
   const pathname = usePathname();
   const locale = useLocale();
@@ -63,22 +69,30 @@ export function SessionProvider({ children, requireOrg = true }: { children: Rea
         router.replace(`/${locale}/login?next=${encodeURIComponent(pathname)}`);
         return;
       }
+      // The API is serverless and can be cold, so a first failure is not yet
+      // news. Keep trying for about a minute — then stop and say so. Spinning
+      // on forever tells the user nothing and offers them no way out.
       let m = await refresh();
       for (let i = 0; !m && alive && i < 20; i++) {
         await new Promise((r) => setTimeout(r, 3000));
         m = await refresh();
       }
+      if (!alive) return;
       setLoading(false);
-      if (m && requireOrg && m.orgs.length === 0) router.replace(`/${locale}/onboarding`);
+      if (!m) { setUnreachable(true); return; }
+      if (requireOrg && m.orgs.length === 0) router.replace(`/${locale}/onboarding`);
     });
     const { data: sub } = supabase().auth.onAuthStateChange((_e, s) => setSession(s));
     return () => { alive = false; sub.subscription.unsubscribe(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [attempt]);
 
   const org = me?.orgs.find((o) => o.id === orgId) ?? null;
   const value: Ctx = {
-    session, me, org, role: org?.role ?? null, loading, refresh,
+    session, me, org, role: org?.role ?? null, loading, refresh, unreachable,
+    // Reset here rather than in the effect, so the effect never sets state as
+    // it runs; bumping `attempt` is what makes it run again.
+    retry: () => { setUnreachable(false); setLoading(true); setAttempt((n) => n + 1); },
     switchOrg: (id) => { setOrgId(id); setOrg(id); qc.clear(); router.push(`/${locale}/app`); },
     signOut: async () => { await supabase().auth.signOut(); setOrgId(null); qc.clear(); router.replace(`/${locale}/login`); },
     can: (min) => !!org && RANK[org.role] >= RANK[min],

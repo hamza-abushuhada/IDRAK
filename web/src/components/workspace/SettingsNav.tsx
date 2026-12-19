@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import clsx from "clsx";
-import { Building2, CreditCard, ScrollText, Users } from "lucide-react";
+import { Building2, CreditCard, ScrollText, ShieldCheck, Users } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { useSession } from "@/components/app/session";
 
@@ -10,6 +10,9 @@ const TABS = [
   { href: "/app/settings", en: "Business", ar: "المشروع", icon: Building2 },
   { href: "/app/settings/team", en: "Team", ar: "الفريق", icon: Users },
   { href: "/app/settings/billing", en: "Billing", ar: "الاشتراك", icon: CreditCard },
+  // E-invoice readiness, which used to sit in the sidebar as its own entry.
+  // Accountant and up, exactly as before.
+  { href: "/app/settings/compliance", en: "Compliance", ar: "الامتثال", icon: ShieldCheck, min: "accountant" as const },
   { href: "/app/settings/audit", en: "Audit log", ar: "سجل النشاط", icon: ScrollText, min: "manager" as const },
 ];
 

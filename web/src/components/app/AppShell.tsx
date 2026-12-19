@@ -6,17 +6,23 @@ import { useEffect, useState } from "react";
 import clsx from "clsx";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
-  BarChart3, Bell, Building2, Calculator, ChevronDown, ClipboardCheck, Coins, Database, FileText, Gauge, Goal, LineChart, LogOut, Menu, PackageSearch,
-  Receipt, Settings, ShieldCheck, ShoppingBasket, Sparkles, Store, Truck, UserRound, Users, X, Siren, Crown, Languages, PlugZap,
+  Bell, Building2, ChevronDown, Database, FileText, Gauge, LogOut, Lightbulb, Menu, PackageSearch,
+  Receipt, Settings, Sparkles, Store, Truck, Users, X, Crown, Languages, PlugZap,
 } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { Logo } from "@/components/Logo";
 import { Loader2 } from "lucide-react";
 import { useSession } from "./session";
 import { useApiQuery, useApiMutation } from "@/lib/useApi";
+import { API_URL } from "@/lib/api";
 import { timeAgo } from "@/lib/format";
 
 type Item = { href: string; en: string; ar: string; icon: React.ComponentType<{ size?: number; className?: string }>; min?: "cashier" | "accountant" | "manager" | "owner" };
+// Twelve entries in five groups. Every screen the app had is still here: the
+// ones that left the sidebar became tabs inside the entry they belong to
+// (Products & stock, Customers, Operations, Insights) or a section of Settings.
+// `/app/*` routes that no longer have an entry redirect to their new tab, so
+// old links and bookmarks keep working — see next.config.ts.
 const NAV: { en: string; ar: string; items: Item[] }[] = [
   {
     en: "Overview", ar: "نظرة عامة", items: [
@@ -25,37 +31,28 @@ const NAV: { en: string; ar: string; items: Item[] }[] = [
     ],
   },
   {
-    en: "Data", ar: "البيانات", items: [
-      { href: "/app/data", en: "Data hub & cleaning", ar: "البيانات والتنظيف", icon: Database, min: "manager" },
-      { href: "/app/integrations", en: "IDRAK Connect", ar: "ربط أنظمة نقاط البيع", icon: PlugZap, min: "manager" },
-    ],
-  },
-  {
-    en: "Business", ar: "الشغل", items: [
+    en: "Business", ar: "الأعمال", items: [
       { href: "/app/sales", en: "Sales", ar: "المبيعات", icon: Receipt },
       { href: "/app/products", en: "Products & stock", ar: "الأصناف والمخزون", icon: PackageSearch },
       { href: "/app/customers", en: "Customers", ar: "الزبائن", icon: Users },
       { href: "/app/suppliers", en: "Suppliers", ar: "الموردين", icon: Truck },
-      { href: "/app/employees", en: "Employees", ar: "الموظفين", icon: UserRound },
-      { href: "/app/branches", en: "Branches", ar: "الفروع", icon: Store },
+      { href: "/app/operations", en: "Operations", ar: "العمليات", icon: Store },
     ],
   },
   {
-    en: "Decide", ar: "القرارات", items: [
-      { href: "/app/insights/leaks", en: "Money leaks", ar: "وين عم تخسر", icon: Siren },
-      { href: "/app/insights/forecast", en: "Forecast", ar: "توقّع الطلب", icon: LineChart },
-      { href: "/app/insights/reorder", en: "Reorder planner", ar: "مخطط الطلبيات", icon: ShoppingBasket },
-      { href: "/app/insights/customers", en: "Customer insights", ar: "تحليل الزبائن", icon: BarChart3 },
-      { href: "/app/insights/basket", en: "Bought together", ar: "بيننباعوا مع بعض", icon: Coins },
-      { href: "/app/insights/simulator", en: "Price simulator", ar: "محاكي الأسعار", icon: Calculator },
-      { href: "/app/goals", en: "Goals", ar: "الأهداف", icon: Goal },
-      { href: "/app/alerts", en: "Alerts", ar: "التنبيهات", icon: Bell },
+    en: "Intelligence", ar: "التحليلات", items: [
+      { href: "/app/insights", en: "Insights", ar: "الرؤى والتحليلات", icon: Lightbulb },
+      { href: "/app/reports", en: "Reports", ar: "التقارير", icon: FileText },
+    ],
+  },
+  {
+    en: "Data", ar: "البيانات", items: [
+      { href: "/app/data", en: "Data hub & cleaning", ar: "مركز البيانات والتنظيف", icon: Database, min: "manager" },
+      { href: "/app/integrations", en: "IDRAK Connect", ar: "إدراك Connect", icon: PlugZap, min: "manager" },
     ],
   },
   {
     en: "Admin", ar: "الإدارة", items: [
-      { href: "/app/compliance", en: "E-invoice readiness", ar: "جاهزية الفوترة", icon: ShieldCheck, min: "accountant" },
-      { href: "/app/reports", en: "Reports", ar: "التقارير", icon: FileText },
       { href: "/app/settings", en: "Settings", ar: "الإعدادات", icon: Settings },
     ],
   },
@@ -68,7 +65,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const tx = useTx();
   const pathname = usePathname();
   const router = useRouter();
-  const { me, org, role, switchOrg, signOut, loading } = useSession();
+  const { me, org, role, switchOrg, signOut, loading, unreachable, retry } = useSession();
   const [mobileNav, setMobileNav] = useState(false);
   const rel = pathname.replace(/^\/(ar|en)/, "") || "/";
   const onAssistant = rel === "/app/assistant";
@@ -88,6 +85,32 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     document.cookie = `basira_locale=${other};path=/;max-age=31536000`;
     router.push(pathname.replace(/^\/(ar|en)/, `/${other}`) + window.location.search);
   };
+
+  // We are signed in but the API never answered. Say what happened and offer a
+  // way forward: a dead spinner leaves the user with nothing to do but reload.
+  if (!loading && unreachable) {
+    return (
+      <div className="grid min-h-dvh place-items-center bg-paper px-5">
+        <div className="w-full max-w-md text-center">
+          <div className="mb-6 flex justify-center"><Logo locale={locale} /></div>
+          <h1 className="text-[20px] font-semibold text-ink">{tx("We can't reach the server", "ما قدرنا نوصل للسيرفر")}</h1>
+          <p className="mt-2 text-[14px] leading-relaxed text-ink-2">
+            {tx("Your workspace couldn't load. This is usually a connection problem — your data is safe and nothing was changed.",
+                "ما قدرنا نفتح مساحة شغلك. غالباً مشكلة اتصال — بياناتك بأمان وما تغيّر إشي.")}
+          </p>
+          <div className="mt-6 flex items-center justify-center gap-3">
+            <button onClick={retry} className="rounded-full bg-ink px-5 py-2.5 text-[14px] font-medium text-paper hover:opacity-90">
+              {tx("Try again", "جرّب مرة ثانية")}
+            </button>
+            <button onClick={signOut} className="rounded-full border border-line px-5 py-2.5 text-[14px] text-ink-2 hover:bg-[#FFFCF7]">
+              {tx("Sign out", "تسجيل خروج")}
+            </button>
+          </div>
+          <p className="mt-6 text-[12px] text-ink-3" dir="ltr">{API_URL}</p>
+        </div>
+      </div>
+    );
+  }
 
   if (loading || !me || !org) {
     return (

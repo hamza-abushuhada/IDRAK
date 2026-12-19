@@ -4,7 +4,7 @@ import { useLocale, useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
 import { date, jd, num, pct } from "@/lib/format";
 import { toast } from "@/components/ui/toast";
-import { AskIdrak, ErrorBox, LinkCell, Money, N, PageHeader, Section, Table, useName } from "@/components/app/kit";
+import { AskIdrak, ErrorBox, LinkCell, Money, N, Section, Table, useName } from "@/components/app/kit";
 import { useSession } from "@/components/app/session";
 import { Badge, Button, Card, Skeleton } from "@/components/ui";
 import { ShareBar, copyText } from "@/components/insights/common";
@@ -27,7 +27,8 @@ const SEG: Record<string, { tone: "olive" | "terra" | "saffron" | "sky" | "neutr
     doEn: "One last offer; don't spend much here.", doAr: "عرض أخير، وما تصرف عليهم كثير." },
 };
 
-export default function CustomerInsightsPage() {
+/** RFM segments, at-risk regulars and win-back. Was /app/insights/customers. */
+export default function CustomerInsightsTab() {
   const tx = useTx();
   const locale = useLocale();
   const nm = useName();
@@ -52,13 +53,13 @@ export default function CustomerInsightsPage() {
 
   return (
     <div>
-      <PageHeader
-        eyebrow={tx("Customer insights", "تحليل الزبائن")}
-        title={tx("Who your customers are", "مين زباينك")}
-        subtitle={tx("Customers grouped by how recently, how often and how much they buy (last 180 days) — so you know whom to thank and whom to win back.",
-          "الزباين مقسّمين حسب آخر زيارة، وكم مرة بيجوا، وقدّيش بيصرفوا (آخر 180 يوم) — عشان تعرف مين تشكر ومين ترجّع.")}
-        actions={<AskIdrak q={tx("Which customers am I about to lose, and what should I offer them to come back?", "مين الزباين اللي رح أخسرهم، وشو أعرض عليهم عشان يرجعوا؟")} />}
-      />
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+        <p className="max-w-2xl text-[14px] text-ink-2">
+          {tx("Customers grouped by how recently, how often and how much they buy (last 180 days) — so you know whom to thank and whom to win back.",
+            "الزباين مقسّمين حسب آخر زيارة، وكم مرة بيجوا، وقدّيش بيصرفوا (آخر 180 يوم) — عشان تعرف مين تشكر ومين ترجّع.")}
+        </p>
+        <AskIdrak q={tx("Which customers am I about to lose, and what should I offer them to come back?", "مين الزباين اللي رح أخسرهم، وشو أعرض عليهم عشان يرجعوا؟")} />
+      </div>
       {q.error ? <ErrorBox error={q.error} retry={() => q.refetch()} /> : (
         <>
           <div data-basira="rfm-segments" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">

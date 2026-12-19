@@ -7,7 +7,7 @@ import { useLocale, useTx } from "@/i18n";
 import { useApiMutation, useApiQuery } from "@/lib/useApi";
 import { date } from "@/lib/format";
 import Chart, { axisStyle, PALETTE } from "@/components/app/Chart";
-import { AskIdrak, Delta, ErrorBox, Money, N, PageHeader, Section, useName } from "@/components/app/kit";
+import { AskIdrak, Delta, ErrorBox, Money, N, Section, useName } from "@/components/app/kit";
 import { useSession } from "@/components/app/session";
 import { Button, Card, Empty, Select, Skeleton } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
@@ -20,7 +20,8 @@ type Branch = {
 type Unassigned = { id: string; stock_value: number; stock_items: number };
 type Resp = { items: Branch[]; trend: { name: string; w: string; rev: number }[]; unassigned?: Unassigned[] };
 
-export default function BranchesPage() {
+/** Branch-by-branch performance. Was /app/branches. */
+export default function BranchesTab() {
   return <Suspense><Branches /></Suspense>;
 }
 
@@ -66,12 +67,12 @@ function Branches() {
 
   return (
     <div>
-      <PageHeader
-        eyebrow={tx("Business · Branches", "الشغل · الفروع")}
-        title={tx("Branches", "الفروع")}
-        subtitle={tx("Side by side: how each branch sells, earns and grows over the last 30 days.", "جنب بعض: كيف كل فرع عم يبيع ويربح ويكبر بآخر 30 يوم.")}
-        actions={<AskIdrak q={tx("Which branch is underperforming and why?", "أي فرع أداؤه أضعف وليش؟")} />}
-      />
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+        <p className="max-w-2xl text-[14px] text-ink-2">
+          {tx("Side by side: how each branch sells, earns and grows over the last 30 days.", "جنب بعض: كيف كل فرع عم يبيع ويربح ويكبر بآخر 30 يوم.")}
+        </p>
+        <AskIdrak q={tx("Which branch is underperforming and why?", "أي فرع أداؤه أضعف وليش؟")} />
+      </div>
 
       {error ? <ErrorBox error={error} retry={refetch} /> : (
         <>
