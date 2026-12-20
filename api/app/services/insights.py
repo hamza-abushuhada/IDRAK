@@ -94,6 +94,46 @@ def _branch_filter(branch_id, idx):
     return (f" and s.branch_id = ${idx}", [branch_id]) if branch_id else ("", [])
 
 
+async def headline(org_id: str, start: dt.date, end: dt.date, branch_id: str | None = None) -> dict:
+    """The headline money figures of one window: the Dashboard's own numbers.
+
+    Lifted out of `dashboard()` unchanged so the Reports Centre can ask for the
+    very same figures instead of writing its own sums. Two readings of "net
+    sales for September" cannot disagree if only one query computes it.
+
+    Keys: gross_sales, returns_value, revenue (= net sales), tx, discounts,
+    voids, returns, customers, gross_profit, profit (net of returns), units,
+    net_sales, returns_profit, basket, margin, gross_margin_before_returns,
+    units_per_tx.
+    """
+    bf, bargs = _branch_filter(branch_id, 4)
+    r = await db.fetchrow(f"""
+        with s as (select s.*, {N.SIGN} sg, {N.LAB_FLIP} lab_flip
+                   from sales s where s.org_id=$1 and amman_date(s.sold_at) between $2 and $3 {bf})
+        select (select coalesce(sum(total),0) from s where status='completed' or lab_flip) gross_sales,
+               (select coalesce(sum(total),0) from s where status='returned') returns_value,
+               (select coalesce(sum(total*sg),0) from s) revenue,
+               (select count(*) from s where status='completed') tx,
+               (select coalesce(sum(discount),0) from s where status='completed') discounts,
+               (select count(*) from s where status='void') voids,
+               (select count(*) from s where status='returned') returns,
+               (select count(distinct customer_id) from s where status='completed') customers,
+               ((select coalesce(sum(s.subtotal - s.discount),0) from s where s.status='completed' or s.lab_flip)
+                - (select coalesce(sum(si.unit_cost*si.quantity),0) from sale_items si join s on s.id=si.sale_id where s.status='completed' or s.lab_flip)) gross_profit,
+               ((select coalesce(sum((s.subtotal - s.discount)*s.sg),0) from s)
+                - (select coalesce(sum(si.unit_cost*si.quantity*s.sg),0) from sale_items si join s on s.id=si.sale_id)) profit,
+               (select coalesce(sum(si.quantity*s.sg),0) from sale_items si join s on s.id=si.sale_id) units
+    """, org_id, start, end, *bargs)
+    # revenue = NET sales (after returns); basket = average ticket of completed sales.
+    r["net_sales"] = r["revenue"]
+    r["returns_profit"] = r["gross_profit"] - r["profit"]
+    r["basket"] = r["gross_sales"] / r["tx"] if r["tx"] else 0
+    r["margin"] = 100 * r["profit"] / r["revenue"] if r["revenue"] else 0
+    r["gross_margin_before_returns"] = 100 * r["gross_profit"] / r["gross_sales"] if r["gross_sales"] else 0
+    r["units_per_tx"] = r["units"] / r["tx"] if r["tx"] else 0
+    return r
+
+
 @db.cached(180)
 async def dashboard(org_id: str, days: int = 30, branch_id: str | None = None,
                     start: dt.date | None = None, end: dt.date | None = None) -> dict:
@@ -111,31 +151,7 @@ async def dashboard(org_id: str, days: int = 30, branch_id: str | None = None,
     bf, bargs = _branch_filter(branch_id, 4)
 
     async def kpis(a, b):
-        r = await db.fetchrow(f"""
-            with s as (select s.*, {N.SIGN} sg, {N.LAB_FLIP} lab_flip
-                       from sales s where s.org_id=$1 and amman_date(s.sold_at) between $2 and $3 {bf})
-            select (select coalesce(sum(total),0) from s where status='completed' or lab_flip) gross_sales,
-                   (select coalesce(sum(total),0) from s where status='returned') returns_value,
-                   (select coalesce(sum(total*sg),0) from s) revenue,
-                   (select count(*) from s where status='completed') tx,
-                   (select coalesce(sum(discount),0) from s where status='completed') discounts,
-                   (select count(*) from s where status='void') voids,
-                   (select count(*) from s where status='returned') returns,
-                   (select count(distinct customer_id) from s where status='completed') customers,
-                   ((select coalesce(sum(s.subtotal - s.discount),0) from s where s.status='completed' or s.lab_flip)
-                    - (select coalesce(sum(si.unit_cost*si.quantity),0) from sale_items si join s on s.id=si.sale_id where s.status='completed' or s.lab_flip)) gross_profit,
-                   ((select coalesce(sum((s.subtotal - s.discount)*s.sg),0) from s)
-                    - (select coalesce(sum(si.unit_cost*si.quantity*s.sg),0) from sale_items si join s on s.id=si.sale_id)) profit,
-                   (select coalesce(sum(si.quantity*s.sg),0) from sale_items si join s on s.id=si.sale_id) units
-        """, org_id, a, b, *bargs)
-        # revenue = NET sales (after returns); basket = average ticket of completed sales.
-        r["net_sales"] = r["revenue"]
-        r["returns_profit"] = r["gross_profit"] - r["profit"]
-        r["basket"] = r["gross_sales"] / r["tx"] if r["tx"] else 0
-        r["margin"] = 100 * r["profit"] / r["revenue"] if r["revenue"] else 0
-        r["gross_margin_before_returns"] = 100 * r["gross_profit"] / r["gross_sales"] if r["gross_sales"] else 0
-        r["units_per_tx"] = r["units"] / r["tx"] if r["tx"] else 0
-        return r
+        return await headline(org_id, a, b, branch_id)
 
 
     q_series = db.fetch(f"""

@@ -6,6 +6,11 @@ PyJWT[crypto]==2.10.1
 httpx==0.28.1
 python-multipart==0.0.20
 openpyxl==3.1.5
+# Report exports: fpdf2 writes the PDF, uharfbuzz shapes the Arabic in it.
+# Without uharfbuzz the Arabic prints as unjoined letters in the wrong order,
+# so it is a hard dependency here, not an optional extra.
+fpdf2==2.8.5
+uharfbuzz==0.57.0
 rapidfuzz==3.11.0
 numpy==2.2.1
 anthropic==2.20.0
