@@ -1,5 +1,6 @@
 import datetime as dt
 import re
+from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -100,7 +101,7 @@ async def _build(report_id: str, ctx: Ctx, *, period: str, start: dt.date | None
         compare = "none"
     f = await R.resolve(ctx.org_id, preset=period, start=start, end=end,
                         compare=compare, branch_id=branch_id)
-    doc = await R.BUILDERS[report_id](ctx.org_id, f, page=max(1, page),
+    doc = await R.BUILDERS[report_id](ctx.org_id, f, page=page,
                                       granularity=granularity, stock_view=stock_view)
     return spec, f, doc
 
@@ -126,7 +127,7 @@ async def view(report_id: str,
                end: dt.date | None = None,
                compare: str = "previous",
                branch_id: str | None = None,
-               page: int = Query(1, ge=1, le=500),
+               page: Annotated[int, Query(ge=1, le=500)] = 1,
                granularity: str = "day",
                stock_view: str = "all",
                ctx: Ctx = Depends(require("view_dashboard"))):

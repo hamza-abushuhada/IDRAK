@@ -130,9 +130,11 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
         appdb.cache_clear()
 
     def _ctx(self, org, role="owner", can=None):
+        """A signed-in user of `org` — its own owner, never the other shop's."""
+        owner = next(s["user"] for s in (self.shop, self.other) if s["org"] == org)
         return types.SimpleNamespace(
             org_id=str(org), role=role,
-            user=types.SimpleNamespace(id=str(self.user)),
+            user=types.SimpleNamespace(id=str(owner)),
             can=can or (lambda p: True))
 
     # ── the synthetic shop ───────────────────────────────────────────────────
@@ -144,14 +146,14 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
         answers can be worked out by hand in the tests below.
         """
         async with self.pool.acquire() as c:
-            self.user = await c.fetchval(
+            user = await c.fetchval(
                 "insert into auth.users(id) values(gen_random_uuid()) returning id")
             org = await c.fetchval(
                 "insert into organizations(name, currency) values($1,'JOD') returning id", name)
             await c.execute("insert into profiles(id,full_name) values($1,'Synthetic User')"
-                            " on conflict do nothing", self.user)
+                            " on conflict do nothing", user)
             await c.execute("insert into memberships(org_id,user_id,role) values($1,$2,'owner')",
-                            org, self.user)
+                            org, user)
             main = await c.fetchval(
                 "insert into branches(org_id,name,name_ar,city) values($1,'Main','الرئيسي','Amman')"
                 " returning id", org)
@@ -226,7 +228,7 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
             await c.execute("insert into purchase_items(org_id,purchase_id,product_id,quantity,"
                             " unit_cost,line_total) values($1,$2,$3,100,0.900,90.000)",
                             org, pur, prods[0])
-        return {"org": org, "main": main, "second": second, "quiet": quiet,
+        return {"org": org, "user": user, "main": main, "second": second, "quiet": quiet,
                 "products": prods, "employee": emp, "customer": cust, "supplier": sup}
 
     # ── helpers ─────────────────────────────────────────────────────────────
@@ -270,7 +272,7 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
         a = await self.view("business_overview")
         b = await self.view("sales_performance")
         self.assertEqual(money(self.kpi(a, "net_sales")["value"]),
-                         money(self.kpi(b, "revenue")["value"]))
+                         money(self.kpi(b, "net_sales")["value"]))
 
     # ── 2. returns, voids and the money contract ────────────────────────────
 
@@ -307,15 +309,15 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
             await c.execute("update products set cost = cost * 3 where org_id=$1", org)
         appdb.cache_clear()
         after = await self.view("profitability")
-        self.assertEqual(money(self.kpi(before, "profit")["value"]),
-                         money(self.kpi(after, "profit")["value"]),
+        self.assertEqual(money(self.kpi(before, "gross_profit")["value"]),
+                         money(self.kpi(after, "gross_profit")["value"]),
                          "tripling the catalogue cost changed a past month's profit")
 
     async def test_profit_is_revenue_less_the_cost_of_what_was_sold(self):
         doc = await self.view("profitability")
         rev = money(self.kpi(doc, "revenue")["value"])
         cogs = money(self.kpi(doc, "cogs")["value"])
-        profit = money(self.kpi(doc, "profit")["value"])
+        profit = money(self.kpi(doc, "gross_profit")["value"])
         self.assertEqual(rev - cogs, profit)
 
     async def test_a_product_sold_below_cost_is_named(self):
@@ -332,8 +334,8 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
     async def test_a_narrower_period_cannot_report_more_sales(self):
         wide = await self.view("sales_performance", period="last_30")
         narrow = await self.view("sales_performance", period="last_7")
-        self.assertLess(money(self.kpi(narrow, "revenue")["value"]),
-                        money(self.kpi(wide, "revenue")["value"]))
+        self.assertLess(money(self.kpi(narrow, "net_sales")["value"]),
+                        money(self.kpi(wide, "net_sales")["value"]))
 
     async def test_today_covers_one_day_and_says_so(self):
         doc = await self.view("sales_performance", period="today")
@@ -342,16 +344,16 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_branches_add_up_to_the_business(self):
         whole = await self.view("sales_performance")
-        total = money(self.kpi(whole, "revenue")["value"])
+        total = money(self.kpi(whole, "net_sales")["value"])
         parts = Decimal("0")
         for key in ("main", "second", "quiet"):
             one = await self.view("sales_performance", branch_id=str(self.shop[key]))
-            parts += money(self.kpi(one, "revenue")["value"])
+            parts += money(self.kpi(one, "net_sales")["value"])
         self.assertEqual(parts, total)
 
     async def test_a_branch_that_sold_nothing_reports_a_real_zero(self):
         doc = await self.view("sales_performance", branch_id=str(self.shop["quiet"]))
-        self.assertEqual(money(self.kpi(doc, "revenue")["value"]), Decimal("0.000"))
+        self.assertEqual(money(self.kpi(doc, "net_sales")["value"]), Decimal("0.000"))
         self.assertEqual(self.kpi(doc, "tx")["value"], 0)
 
     async def test_the_comparison_window_is_resolved_and_printed(self):
@@ -453,7 +455,7 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
                 for k in doc["kpis"]:
                     if k["unavailable"] or k["value"] is None:
                         continue
-                    self.assertIn(str(D.raw_value(k["value"], k["fmt"])), text,
+                    self.assertIn(str(D.raw_value(k["value"], k["format"])), text,
                                   f"{report_id}: {k['key']} is on screen but not in the file")
 
     async def test_an_export_carries_every_row_not_just_the_page_on_screen(self):
@@ -490,10 +492,36 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
 
     # ── 6. the preserved weekly digest ──────────────────────────────────────
 
-    async def test_the_weekly_summary_endpoint_still_answers(self):
-        """Phase 1's weekly report is not replaced by the centre."""
+    async def test_the_weekly_summary_keeps_the_shape_it_had_before(self):
+        """Phase 1's weekly report is not replaced, and not reshaped either.
+
+        The digest email and the old print sheet read this response. Its top
+        level is `org / period_days / dashboard / leaks / reorder / compliance`,
+        with the figures under `dashboard.kpis` — exactly as on main, where
+        `build_summary` is untouched by this branch.
+        """
         out = await RT.summary(days=7, ctx=self.ctx)
-        self.assertIn("kpis", out)
+        self.assertEqual(set(out), {"org", "period_days", "dashboard", "leaks",
+                                    "reorder", "compliance"})
+        self.assertEqual(out["period_days"], 7)
+        self.assertIn("kpis", out["dashboard"])
+        self.assertIn("range", out["dashboard"])
+
+    async def test_the_weekly_summary_and_the_overview_report_agree(self):
+        """Two readers of the same week must not disagree about that week.
+
+        The weekly digest and Business Overview are separate code paths with
+        separate shapes, but both end up at `insights.headline`, so over one
+        window they have to return the same net sales.
+        """
+        out = await RT.summary(days=7, ctx=self.ctx)
+        week = out["dashboard"]["range"]
+        doc = await self.view("business_overview", period="custom",
+                              start=dt.date.fromisoformat(week["start"]),
+                              end=dt.date.fromisoformat(week["end"]),
+                              compare="none")
+        self.assertEqual(money(self.kpi(doc, "net_sales")["value"]),
+                         money(out["dashboard"]["kpis"]["revenue"]))
 
 
 if __name__ == "__main__":

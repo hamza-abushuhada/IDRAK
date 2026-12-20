@@ -370,7 +370,7 @@ async def expiring_batches(org_id: str, anchor: dt.date, within_days: int = 30,
         from inventory_batches ib join products p on p.id=ib.product_id
         join branches b on b.id=ib.branch_id
         where ib.org_id=$1 and ib.quantity > 0 and ib.expiry_date is not null
-          and ib.expiry_date <= $2::date + $3 {bf}
+          and ib.expiry_date <= $2::date + $3::int {bf}
         order by ib.expiry_date limit 200""", org_id, anchor, within_days, *ba)
 
 
@@ -390,7 +390,7 @@ async def slow_movers(org_id: str, anchor: dt.date, branch_id: str | None = None
                sum(il.quantity*p.cost) value,
                coalesce((select sum(si.quantity*{N.SIGN}) from sale_items si join sales s on s.id=si.sale_id
                          where si.product_id=p.id and {N.COUNTED}
-                           and amman_date(s.sold_at) > $2::date - $3),0) sold
+                           and amman_date(s.sold_at) > $2::date - $3::int),0) sold
         from inventory_levels il join products p on p.id=il.product_id
         where il.org_id=$1 and il.quantity > 0 and p.created_at < now() - interval '60 days' {bf}
         group by 1,2,3 having sum(il.quantity*p.cost) > 5
