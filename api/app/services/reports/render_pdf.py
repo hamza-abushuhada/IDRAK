@@ -308,7 +308,7 @@ class ReportPDF(FPDF):
             return ltr(str(v), self.rtl)
         if col.fmt == "text":
             return str(v)
-        return fmt_value(v, col.fmt, self.locale)
+        return fmt_value(v, col.fmt, self.locale, col.decimals)
 
     def _column_widths(self, cols) -> list[float]:
         """Text columns get the room; a number column never needs 40mm, and a

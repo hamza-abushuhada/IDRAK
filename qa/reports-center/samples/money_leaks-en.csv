@@ -1,0 +1,34 @@
+﻿Money Leaks
+Al Nashama Market
+Period / الفترة,2026-11-19 .. 2026-12-18,Last 30 days
+Branch / الفرع,All branches / كل الفروع
+Compared with / المقارنة,2026-10-20 .. 2026-11-18
+Generated / أُعدّ في,2026-12-20T05:02:40+03:00
+Currency / العملة,JOD
+
+Key figures / المؤشرات
+Measure,Value,Change %
+Losses measured from the data,"No past loss can be measured: IDRAK stores one undated stock balance per branch and product, so there is no second count to compare against.",
+Estimated monthly loss rate,1392.5,
+Estimated over a year,16710.0,
+Capital tied up in stock,2458.0,
+
+3 products are sold below cost — about JD 413 lost every month
+Product,Cost,Price,"Shortfall, 90 days",Since
+Laundry detergent 3L,4.1,3.85,1237.5,2026-10-02
+
+4 best sellers are out of stock
+Product,Branch,Daily sales
+"Arabic bread, large",Downtown,18.4
+
+"JD 2,140 is stuck in 23 items that barely sell"
+Product,On hand,Value at cost,Sold in 60 days
+Paracetamol 500mg,140,322.0,2
+
+9 batches expire within 14 days (JD 318 at cost)
+Product,Branch,Quantity,Expires,Value at cost
+Labneh 500g,Sweifieh,40,2026-12-27,86.0
+
+Notes / ملاحظات
+"Monthly figures are rates estimated from recent behaviour, not amounts already lost. Tied-up capital is a balance, not a loss, and the two are never added together."
+This report reads the whole business and is not narrowed by the period or branch filter.

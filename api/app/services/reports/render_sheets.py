@@ -20,7 +20,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from .document import Document, Section, Table, fmt_value, pick, raw_value, xlsx_number_format
+from .document import Document, Section, Table, pick, raw_value, xlsx_number_format
 
 # Excel and Sheets treat a leading one of these as the start of a formula.
 _RISKY = ("=", "+", "-", "@", "\t", "\r")
@@ -84,8 +84,12 @@ def to_csv(doc: Document, locale: str = "en") -> bytes:
     w.writerow([csv_safe("Key figures / المؤشرات")])
     w.writerow(["Measure", "Value", "Change %"])
     for k in doc.kpis:
+        # The figure goes in as a NUMBER, exactly as the detail tables below do
+        # and as the workbook does, so the file can be summed and so no
+        # precision is lost to the rounding the screen uses for reading. The
+        # currency is named once in the header block above.
         value = (pick(k.unavailable, locale) if k.unavailable is not None
-                 else fmt_value(k.value, k.fmt, locale))
+                 else raw_value(k.value, k.fmt))
         # The delta goes through as a number, not a string: csv_safe would
         # otherwise escape "-3.2" as a formula and leave a stray apostrophe.
         w.writerow([csv_safe(pick(k.label, locale)), csv_safe(value),
@@ -243,7 +247,7 @@ def to_xlsx(doc: Document, locale: str = "en") -> bytes:
             for ci, col in enumerate(table.columns, start=1):
                 v = _cell(data, col, locale)
                 cell = sh.cell(row, ci, raw_value(v, col.fmt))
-                nf = xlsx_number_format(col.fmt)
+                nf = xlsx_number_format(col.fmt, col.decimals)
                 if nf and isinstance(cell.value, (int, float)):
                     cell.number_format = nf
                 cell.border = _BORDER
@@ -255,7 +259,7 @@ def to_xlsx(doc: Document, locale: str = "en") -> bytes:
                 v = _cell(table.totals_row, col, locale)
                 cell = sh.cell(row, ci, raw_value(v, col.fmt))
                 cell.font = Font(bold=True)
-                nf = xlsx_number_format(col.fmt)
+                nf = xlsx_number_format(col.fmt, col.decimals)
                 if nf and isinstance(cell.value, (int, float)):
                     cell.number_format = nf
             row += 1

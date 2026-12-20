@@ -1,0 +1,31 @@
+﻿Employee Performance
+Al Nashama Market
+Period / الفترة,2026-11-19 .. 2026-12-18,Last 30 days
+Branch / الفرع,All branches / كل الفروع
+Compared with / المقارنة,2026-10-20 .. 2026-11-18
+Generated / أُعدّ في,2026-12-20T05:02:39+03:00
+Currency / العملة,JOD
+
+Key figures / المؤشرات
+Measure,Value,Change %
+Employees with sales,4,
+Receipts attributed,2754,
+Receipts with no employee,214,
+Net sales in the period,48916.406,
+Average basket,20.422,
+
+Sales by employee
+Employee,Branch,Receipts,Net sales,Change,Basket,Discounts,Discount rate,Returns,Voided
+Yousef Barakat,Downtown,661,12255.139,0.0,18.822639939485626,558.369,4.487860042365372,186.626,3
+Rania Suleiman,Irbid Centre,793,10491.477,0.0,13.431583858764185,77.214,0.7249292711857374,159.769,6
+Lama Haddad,Downtown,598,9412.747,0.0,15.980080267558527,120.595,1.2619703795109463,143.341,10
+Omar Qasem,Sweifieh,702,4016.063,0.0,5.808007122507123,221.827,5.440642045157719,61.158,2
+
+Sales with no employee recorded
+"These receipts carry no employee, usually because the source file or POS feed did not record one. They are shown apart so no employee's figures absorb them."
+Group,Receipts,Net sales
+No employee recorded,214,1840.25
+
+Notes / ملاحظات
+"These are sales recorded against each employee, not a measure of their work. A cashier on a busy shift rings more receipts than one on a quiet shift, and nothing here accounts for hours, role or the branch's traffic. Treat a discount or void rate as a question to ask, never as a finding about conduct or productivity."
+"Net figures are after returns. A return is recorded as its own document, so it is subtracted once and never twice."

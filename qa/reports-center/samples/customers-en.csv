@@ -1,0 +1,42 @@
+﻿Customers
+Al Nashama Market
+Period / الفترة,2026-11-19 .. 2026-12-18,Last 30 days
+Branch / الفرع,All branches / كل الفروع
+Compared with / المقارنة,2026-10-20 .. 2026-11-18
+Generated / أُعدّ في,2026-12-20T05:02:38+03:00
+Currency / العملة,JOD
+
+Key figures / المؤشرات
+Measure,Value,Change %
+Known customers,157,0.0
+New customers,23,0.0
+Repeat customers,96,0.0
+Purchases per customer,3.898,0.0
+Average spend per customer,117.328,0.0
+Sales with no customer recorded,77.5,
+
+Known customers against anonymous sales
+"A receipt with no customer attached is not an anonymous customer — it is a sale that cannot be attributed to anyone, and it is counted on its own line."
+Group,Receipts,Net sales
+Attached to a known customer,612,18420.5
+No customer recorded,2104,41280.75
+
+Top customers by spend
+Names come from the business's own customer records.
+Customer,Purchases,Net spend,Last purchase
+Dina Marar,19,987.641,2026-12-16
+Nadia Ismail,6,319.2,2026-12-16
+Tareq Odeh,7,293.332,2026-12-16
+Hala Nasser,10,231.194,2026-12-16
+Samer Khoury,7,103.398,2026-12-16
+
+Customer segments
+"Segments are computed over the whole customer history, not the selected period."
+Segment,Customers,Spend in last 90 days
+Champions,24,4120.0
+Loyal,58,6310.0
+At risk,31,1890.0
+New,44,1210.0
+
+Notes / ملاحظات
+A customer counts as new when their first-seen date falls inside the period.

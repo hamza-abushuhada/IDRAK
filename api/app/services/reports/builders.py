@@ -191,11 +191,35 @@ async def business_overview(org_id: str, f: Filters, **_) -> Document:
     d.add_unavailable(t("Net accounting profit", "صافي الربح المحاسبي"),
                       t("Operating expenses are not recorded in IDRAK.",
                         "المصاريف التشغيلية غير مسجّلة في إدراك."))
-    return d
+    return d.prune()
 
 
 async def _none_headline() -> dict:
     return {}
+
+
+def _n(v) -> float:
+    """A figure for a sentence. A missing aggregate reads as nothing.
+
+    PostgreSQL returns NULL, not 0, for a sum over no rows. In a KPI that NULL
+    has to stay a NULL so the renderers can print "no data" — but inside a
+    sentence that is only written when there IS data, reading it as 0 is safe
+    and keeps one missing column from taking the whole report down.
+    """
+    return float(v or 0)
+
+
+def _nothing_sold(cur: dict) -> bool:
+    """No counted sale in the window at all — not a quiet one, an empty one."""
+    return not (cur.get("tx") or 0) and not (cur.get("revenue") or 0)
+
+
+def _no_sales_line(f: Filters) -> dict:
+    return t(f"No sales are recorded between {f.period.start:%d %b %Y} and {f.period.end:%d %b %Y}. "
+             f"The figures below are empty because there is nothing to measure, not because they "
+             f"came out at zero.",
+             f"لا توجد مبيعات مسجّلة بين {f.period.start:%Y-%m-%d} و{f.period.end:%Y-%m-%d}. "
+             f"الأرقام أدناه فارغة لأنه لا يوجد ما يُقاس، لا لأنها طلعت أصفاراً.")
 
 
 def _overview_summary(cur, prev, f: Filters, best, monthly_leaks) -> list[dict]:
@@ -318,12 +342,13 @@ async def sales_performance(org_id: str, f: Filters, granularity: str = "day",
     if f.prev:
         d.sections.append(_comparison_section(cur, prev, f))
 
-    d.summary = [t(f"Gross sales JD {cur['gross_sales']:,.0f} less returns JD {cur['returns_value']:,.0f} "
-                   f"gives net sales of JD {cur['revenue']:,.0f} over {f.period.days} days.",
-                   f"مبيعات إجمالية {cur['gross_sales']:,.0f} د.أ ناقص مرتجعات {cur['returns_value']:,.0f} د.أ "
-                   f"= صافي مبيعات {cur['revenue']:,.0f} د.أ خلال {f.period.days} يوماً.")]
+    d.summary = [_no_sales_line(f)] if _nothing_sold(cur) else [
+        t(f"Gross sales JD {_n(cur['gross_sales']):,.0f} less returns JD {_n(cur['returns_value']):,.0f} "
+          f"gives net sales of JD {_n(cur['revenue']):,.0f} over {f.period.days} days.",
+          f"مبيعات إجمالية {_n(cur['gross_sales']):,.0f} د.أ ناقص مرتجعات {_n(cur['returns_value']):,.0f} د.أ "
+          f"= صافي مبيعات {_n(cur['revenue']):,.0f} د.أ خلال {f.period.days} يوماً.")]
     d.notes = [RETURNS_NOTE, GROSS_PROFIT_NOTE]
-    return d
+    return d.prune()
 
 
 def _comparison_section(cur: dict, prev: dict, f: Filters) -> Section:
@@ -441,10 +466,11 @@ async def profitability(org_id: str, f: Filters, page: int = 1, **_) -> Document
                                  Col("loss", t("Shortfall", "الفارق"), "money")],
                         rows=_bilingual_rows(under))))
 
-    d.summary = [t(f"Net revenue JD {cur['revenue']:,.0f} less cost of goods JD {cogs:,.0f} "
-                   f"leaves a gross profit of JD {cur['profit']:,.0f}, a {cur['margin']:.1f}% margin.",
-                   f"صافي الإيرادات {cur['revenue']:,.0f} د.أ ناقص تكلفة البضاعة {cogs:,.0f} د.أ "
-                   f"= إجمالي ربح {cur['profit']:,.0f} د.أ بهامش {cur['margin']:.1f}%.")]
+    d.summary = [_no_sales_line(f)] if _nothing_sold(cur) else [
+        t(f"Net revenue JD {_n(cur['revenue']):,.0f} less cost of goods JD {_n(cogs):,.0f} "
+          f"leaves a gross profit of JD {_n(cur['profit']):,.0f}, a {_n(cur['margin']):.1f}% margin.",
+          f"صافي الإيرادات {_n(cur['revenue']):,.0f} د.أ ناقص تكلفة البضاعة {_n(cogs):,.0f} د.أ "
+          f"= إجمالي ربح {_n(cur['profit']):,.0f} د.أ بهامش {_n(cur['margin']):.1f}%.")]
 
     d.notes = [GROSS_PROFIT_NOTE, HISTORICAL_COST_NOTE, RETURNS_NOTE]
     if nocost and nocost.get("lines_without_cost"):
@@ -460,7 +486,7 @@ async def profitability(org_id: str, f: Filters, page: int = 1, **_) -> Document
                         "accounting profit cannot be produced from this data.",
                         "الإيجار والرواتب والمصاريف والضرائب غير مسجّلة في إدراك، فلا يمكن استخراج "
                         "صافي ربح محاسبي من هذه البيانات."))
-    return d
+    return d.prune()
 
 
 # ── 4. Inventory (a snapshot of now, never of a past date) ───────────────────
@@ -553,11 +579,17 @@ async def inventory(org_id: str, f: Filters, stock_view: str = "all", page: int 
                                  Col("total", t("Value at cost", "القيمة بالتكلفة"), "money")],
                         rows=rows)))
 
-    d.summary = [t(f"JD {summary['value']:,.0f} of stock is on the shelf across "
-                   f"{int(summary['products']):,} products, with {int(summary['lines_out']):,} lines out of "
-                   f"stock and {int(summary['lines_low']):,} low.",
-                   f"{summary['value']:,.0f} د.أ مخزون متوفر على {int(summary['products']):,} صنفاً، "
-                   f"منها {int(summary['lines_out']):,} نافد و{int(summary['lines_low']):,} منخفض.")]
+    if not (summary or {}).get("products"):
+        d.summary = [t("No products are on record for this business yet, so there is no stock to value.",
+                       "لا توجد أصناف مسجّلة لهذه المؤسسة بعد، فلا يوجد مخزون ليُقيَّم.")]
+    else:
+        d.summary = [t(f"JD {_n(summary['value']):,.0f} of stock is on the shelf across "
+                       f"{int(_n(summary['products'])):,} products, with "
+                       f"{int(_n(summary['lines_out'])):,} lines out of stock and "
+                       f"{int(_n(summary['lines_low'])):,} low.",
+                       f"{_n(summary['value']):,.0f} د.أ مخزون متوفر على "
+                       f"{int(_n(summary['products'])):,} صنفاً، منها "
+                       f"{int(_n(summary['lines_out'])):,} نافد و{int(_n(summary['lines_low'])):,} منخفض.")]
     d.notes = [
         t("These figures are the stock balance RIGHT NOW. IDRAK stores one undated balance per "
           "branch and product, so a stock level on a past date cannot be reconstructed — the period "
@@ -570,7 +602,7 @@ async def inventory(org_id: str, f: Filters, stock_view: str = "all", page: int 
     d.add_unavailable(t("Historical stock levels", "أرصدة المخزون التاريخية"),
                       t("No dated stock counts are stored, so stock as at a past date is not available.",
                         "لا توجد سجلات جرد مؤرّخة، فرصيد المخزون في تاريخ سابق غير متوفر."))
-    return d
+    return d.prune()
 
 
 # ── 5. Customers ─────────────────────────────────────────────────────────────
@@ -663,7 +695,7 @@ async def customers(org_id: str, f: Filters, page: int = 1, **_) -> Document:
                    "لا توجد مبيعات في هذه الفترة.")]
     d.notes = [t("A customer counts as new when their first-seen date falls inside the period.",
                  "يُعدّ العميل جديداً عندما يقع تاريخ أول ظهور له داخل الفترة.")]
-    return d
+    return d.prune()
 
 
 # ── 6. Branch Performance ────────────────────────────────────────────────────
@@ -722,8 +754,11 @@ async def branch_performance(org_id: str, f: Filters, **_) -> Document:
                        f"{best.get('name_ar') or best['name']} بـ {best['revenue']:,.0f} د.أ "
                        f"({best['share']:.0f}% من المؤسسة).")]
         if len(selling) > 1:
-            d.summary.append(t(f"{worst['name']} was lowest at JD {worst['revenue']:,.0f}.",
-                               f"أدنى الفروع {worst.get('name_ar') or worst['name']} بـ {worst['revenue']:,.0f} د.أ."))
+            d.summary.append(t(f"{worst['name']} was lowest at JD {_n(worst['revenue']):,.0f}.",
+                               f"أدنى الفروع {worst.get('name_ar') or worst['name']} بـ "
+                               f"{_n(worst['revenue']):,.0f} د.أ."))
+    else:
+        d.summary = [_no_sales_line(f)]
     idle = [b for b in brs if not b["tx"]]
     if idle:
         d.notes.append(t(f"{len(idle)} branch(es) recorded no sales in this period and show as zero, "
@@ -731,7 +766,7 @@ async def branch_performance(org_id: str, f: Filters, **_) -> Document:
                          f"{len(idle)} فرعاً لم تسجّل أي مبيعات في هذه الفترة وتظهر بصفر، وهو عدد فواتير "
                          f"صفري حقيقي وليس بيانات ناقصة."))
     d.notes += [RETURNS_NOTE, GROSS_PROFIT_NOTE]
-    return d
+    return d.prune()
 
 
 async def _empty_list() -> list:
@@ -811,7 +846,7 @@ async def employee_performance(org_id: str, f: Filters, **_) -> Document:
           "نسبة الخصم أو الإلغاء كسؤال تسأله، لا كنتيجة عن سلوك أو إنتاجية."),
         RETURNS_NOTE,
     ]
-    return d
+    return d.prune()
 
 
 # ── 8. Suppliers ─────────────────────────────────────────────────────────────
@@ -882,7 +917,7 @@ async def suppliers(org_id: str, f: Filters, **_) -> Document:
                       t("Only an order date and a received date exist, with no promised date to "
                         "measure against.",
                         "يتوفر تاريخ الطلب وتاريخ الاستلام فقط، بلا تاريخ موعود يُقاس عليه."))
-    return d
+    return d.prune()
 
 
 # ── 9. Money Leaks (the existing engine, presented without mixing figures) ───
@@ -965,7 +1000,7 @@ async def money_leaks(org_id: str, f: Filters, **_) -> Document:
         t("This report reads the whole business and is not narrowed by the period or branch filter.",
           "هذا التقرير يقرأ المؤسسة كاملة ولا يتأثر بفلتر الفترة أو الفرع."),
     ]
-    return d
+    return d.prune()
 
 
 def _leak_table(item: dict) -> Table:
@@ -1043,13 +1078,17 @@ async def sales_channels(org_id: str, f: Filters, **_) -> Document:
 
     unclassified = next((c for c in chans if c["channel"] in ("direct", "unknown")), None)
     classified_rev = sum(c["revenue"] or 0 for c in chans if c["channel"] not in ("direct", "unknown"))
+    # The denominator is the channel rows' OWN total, not the headline figure.
+    # Every counted sale appears in exactly one of these rows, so the share is a
+    # share of something by construction and can never read above 100%.
+    channel_rev = sum(c["revenue"] or 0 for c in chans)
 
     d.kpis = [
         Kpi("net_sales", t("Net sales", "صافي المبيعات"), cur["revenue"], "money"),
         Kpi("channels", t("Channels recorded", "قنوات مسجّلة"),
             sum(1 for c in chans if c["channel"] not in ("direct", "unknown")), "int"),
         Kpi("classified", t("Sales with a channel recorded", "مبيعات لها قناة مسجّلة"),
-            round(100 * classified_rev / cur["revenue"], 1) if cur["revenue"] else None, "pct"),
+            round(100 * classified_rev / channel_rev, 1) if channel_rev else None, "pct"),
         Kpi("unclassified", t("Sales with no channel", "مبيعات بلا قناة"),
             (unclassified or {}).get("revenue"), "money", inverse=True),
     ]
@@ -1101,7 +1140,7 @@ async def sales_channels(org_id: str, f: Filters, **_) -> Document:
                    f"carry a recorded channel.",
                    f"{(100 * classified_rev / cur['revenue']) if cur['revenue'] else 0:.0f}% من صافي "
                    f"المبيعات لها قناة مسجّلة.")]
-    return d
+    return d.prune()
 
 
 BUILDERS = {

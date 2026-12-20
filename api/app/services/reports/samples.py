@@ -238,6 +238,34 @@ def _leaks() -> list[dict]:
     ]
 
 
+def _split(head: dict, key: str, shares: list[tuple[str, float]],
+           providers: dict[str, str] | None = None) -> list[dict]:
+    """Divide one headline between channels or sources, losing nothing.
+
+    The last slice takes the remainder, so the rows always add back up to the
+    headline exactly — the property the real queries have and the reports rely
+    on when they call a row's share a share of net sales.
+    """
+    rev, tx = head["revenue"] or 0, head["tx"] or 0
+    profit, rets = head["profit"] or 0, head["returns"] or 0
+    out, used_rev, used_tx, used_profit, used_rets = [], 0.0, 0, 0.0, 0
+    for i, (name, share) in enumerate(shares):
+        last = i == len(shares) - 1
+        r = round(rev - used_rev, 3) if last else round(rev * share, 3)
+        n = tx - used_tx if last else int(tx * share)
+        pf = round(profit - used_profit, 3) if last else round(profit * share, 3)
+        rt = rets - used_rets if last else int(rets * share)
+        used_rev += r
+        used_tx += n
+        used_profit += pf
+        used_rets += rt
+        row = {key: name, "tx": n, "revenue": r, "profit": pf, "returns": rt}
+        if providers is not None:
+            row["provider"] = providers.get(name, "")
+        out.append(row)
+    return out
+
+
 # ── the stand-in itself ──────────────────────────────────────────────────────
 
 @contextmanager
@@ -263,6 +291,15 @@ def synthetic_business():
         drift = 1.0 + ((start.toordinal() % 17) - 8) / 100.0
         scale = max(0.15, span / 30.0) * (0.42 if branch_id else 1.0) * drift
         return _headline(scale)
+
+    async def channels(org_id, start, end, branch_id=None):
+        return _split(await headline(org_id, start, end, branch_id), "channel",
+                      [("in_store", 0.858), ("online", 0.087), ("direct", 0.055)])
+
+    async def sources(org_id, start, end, branch_id=None):
+        return _split(await headline(org_id, start, end, branch_id), "source",
+                      [("pos", 0.858), ("import", 0.087), ("manual", 0.055)],
+                      providers={"pos": "loyverse"})
 
     patches = [
         mock.patch.object(I, "window_end", lambda org_id: a(anchor)),
@@ -305,14 +342,11 @@ def synthetic_business():
             [{"d": m, "spend": v, "orders": n} for m, v, n in
              [("2026-08", 8200.0, 7), ("2026-09", 9100.0, 8), ("2026-10", 8750.0, 7),
               ("2026-11", 10400.0, 9), ("2026-12", 6300.0, 5)]])),
-        mock.patch.object(Q, "channels", lambda o, s, e, b=None: a([
-            {"channel": "in_store", "tx": 2411, "revenue": 51200.5, "profit": 12840.0, "returns": 31},
-            {"channel": "online", "tx": 186, "revenue": 5180.25, "profit": 1390.5, "returns": 7},
-            {"channel": "direct", "tx": 119, "revenue": 3320.0, "profit": 780.25, "returns": 2}])),
-        mock.patch.object(Q, "sources", lambda o, s, e, b=None: a([
-            {"source": "pos", "provider": "loyverse", "tx": 2411, "revenue": 51200.5, "profit": 12840.0},
-            {"source": "import", "provider": "", "tx": 186, "revenue": 5180.25, "profit": 1390.5},
-            {"source": "manual", "provider": "", "tx": 119, "revenue": 3320.0, "profit": 780.25}])),
+        # Split from the same headline the rest of the reports read, because in
+        # the real query every counted sale lands in exactly one channel and in
+        # exactly one source — so these rows have to add back up to net sales.
+        mock.patch.object(Q, "channels", channels),
+        mock.patch.object(Q, "sources", sources),
         mock.patch.object(Q, "payment_methods", lambda o, s, e, b=None: a([
             {"method": "cash", "tx": 1890, "revenue": 38110.0},
             {"method": "card", "tx": 702, "revenue": 18420.75},
@@ -354,3 +388,86 @@ def synthetic_business():
     finally:
         for p in reversed(patches):
             p.stop()
+
+
+# ── the same business, with nothing in it ────────────────────────────────────
+
+def _hollow(v):
+    """What a query returns for a business with no data.
+
+    PostgreSQL does not drop the columns of an aggregate when no rows match: it
+    returns one row with every key present and NULL in it. A report has to read
+    that and print "no data", not crash and not print a confident zero — so the
+    hollow shape keeps the keys and empties the values.
+    """
+    if isinstance(v, list):
+        return []
+    if isinstance(v, dict):
+        return {k: _hollow(x) for k, x in v.items()}
+    if isinstance(v, bool):
+        return False
+    if isinstance(v, (int, float)):
+        return None
+    return v
+
+
+@contextmanager
+def empty_business():
+    """A brand-new shop: a name, a currency, and not one sale.
+
+    Built by hollowing out the synthetic business, so it stays in step with it
+    automatically — a source added to one is a source emptied in the other.
+    """
+    from .. import insights as I
+    from . import builders as B
+    from . import queries as Q
+
+    with synthetic_business() as anchor:
+        async def hollow_call(fn, *a, **k):
+            return _hollow(await fn(*a, **k))
+
+        def wrap(fn):
+            def go(*a, **k):
+                return hollow_call(fn, *a, **k)
+            return go
+
+        async def none(*a, **k):
+            return None
+
+        async def zero(*a, **k):
+            return 0
+
+        async def false(*a, **k):
+            return False
+
+        keep = {"window_end", "_org_row"}
+        extra = [
+            mock.patch.object(I, "data_end", none),
+            mock.patch.object(B, "_data_range",
+                              lambda o: _ready({"first_day": None, "last_day": None})),
+            mock.patch.object(Q, "has_expiry_data", false),
+        ]
+        for mod in (I, Q):
+            for name in dir(mod):
+                fn = getattr(mod, name)
+                if name.startswith("_") or name in keep or not callable(fn):
+                    continue
+                if not getattr(fn, "__module__", "").startswith("app."):
+                    continue
+                if name.endswith("_count"):
+                    extra.append(mock.patch.object(mod, name, zero))
+                elif any(p.attribute == name for p in extra):
+                    continue
+                else:
+                    extra.append(mock.patch.object(mod, name, wrap(fn)))
+        for p in extra:
+            p.start()
+        try:
+            yield anchor
+        finally:
+            for p in reversed(extra):
+                p.stop()
+
+
+async def _ready(v):
+    return v
