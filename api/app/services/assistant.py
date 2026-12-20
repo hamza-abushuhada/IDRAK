@@ -58,7 +58,17 @@ SCREENS = {
                                  ["insights-tabs", "alerts-list", "new-alert-form", "run-alerts"]),
     "/app/settings/compliance": ("Settings → Compliance: Jordan e-invoice readiness check — tax number, invoice sequence, 16% tax math",
                                  ["compliance-score", "compliance-checklist", "compliance-issues"]),
-    "/app/reports": ("Printable reports and weekly email digest", ["report-period", "print-button", "digest-button"]),
+    "/app/reports": ("Reports Centre: ten reports — business overview, sales, profitability, inventory, "
+                     "customers, branches, employees, suppliers, money leaks, sales channels — each with its "
+                     "own period and branch filters, PDF/Excel/CSV export and print; plus the weekly email digest",
+                     ["report-catalog", "report-card-business_overview", "report-card-sales_performance",
+                      "report-card-profitability", "report-card-inventory", "report-card-customers",
+                      "report-card-branch_performance", "report-card-employee_performance",
+                      "report-card-suppliers", "report-card-money_leaks", "report-card-sales_channels",
+                      "digest-button"]),
+    "/app/reports?report=business_overview": ("A single report, open: its filters, figures, charts, tables "
+                                              "and the export menu", ["report-filters", "report-sheet",
+                                                                      "report-export"]),
     "/app/settings": ("Business settings: name, tax number, rent, branches", ["org-name", "tax-number-field", "monthly-rent-field", "branches-list", "language-switch"]),
     "/app/settings/team": ("Team members, roles and invitations", ["invite-form", "members-list"]),
     "/app/settings/billing": ("Plan, usage and billing", ["plan-card", "usage-meters"]),

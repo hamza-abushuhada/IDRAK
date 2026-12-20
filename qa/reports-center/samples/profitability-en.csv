@@ -1,0 +1,64 @@
+﻿Profitability
+Al Nashama Market
+Period / الفترة,2026-11-19 .. 2026-12-18,Last 30 days
+Branch / الفرع,All branches / كل الفروع
+Compared with / المقارنة,2026-10-20 .. 2026-11-18
+Generated / أُعدّ في,2026-12-20T05:02:37+03:00
+Currency / العملة,JOD
+
+Key figures / المؤشرات
+Measure,Value,Change %
+Net revenue,48916.406,14.0
+Cost of goods sold,38887.079,14.0
+Gross profit,10029.327,14.0
+Gross margin,20.5,0.0
+Profit given back in returns,401.173,14.0
+Discounts given,990.859,14.0
+
+Profit by product
+Product,Units,Net revenue,Cost of goods,Gross profit,Margin
+Laundry detergent 3L,602.0,4562.558,2775.28,1787.278,39.2
+Toothpaste 100ml,486.0,3821.418,2808.421,1012.997,26.5
+Instant coffee 200g,610.0,3512.99,2293.702,1219.288,34.7
+Full-fat milk 1L,429.0,2975.973,2654.443,321.53,10.8
+"Arabic bread, large",440.0,2789.6,2140.55,649.05,23.3
+Paracetamol 500mg,439.0,2443.474,2105.537,337.937,13.8
+Chicken breast 1kg,199.0,1271.013,995.275,275.738,21.7
+Tomatoes 1kg,118.0,1157.698,933.767,223.931,19.3
+Olive oil 1L,722.0,1142.204,756.434,385.77,33.8
+Basmati rice 5kg,76.0,896.42,813.017,83.403,9.3
+Labneh 500g,204.0,669.528,375.693,293.835,43.9
+Mineral water 6×1.5L,53.0,348.528,199.37,149.158,42.8
+
+Profit by category
+Category,Net revenue,Cost of goods,Gross profit,Margin
+Household,8383.976,5583.701,2800.275,33.4
+Beverages,3861.518,2493.072,1368.446,35.4
+Dairy,3645.501,3030.1360000000004,615.365,16.9
+Bakery,2789.6,2140.55,649.05,23.3
+Pharmacy,2443.474,2105.537,337.937,13.8
+Pantry,2038.6239999999998,1569.451,469.173,23.0
+Meat,1271.013,995.275,275.738,21.7
+Produce,1157.698,933.767,223.931,19.3
+
+Profit by branch
+Branch,Net revenue,Gross profit,Margin
+Sweifieh,21861.755,5158.645,23.59666458616886
+Downtown,17048.417,3058.771,17.941671651978012
+Irbid Centre,10313.884,1874.989,18.1792717467057
+Zarqa (new),0,0,
+
+Sold below cost
+"2 products sold under their recorded cost in this period, a shortfall of JD 91."
+Product,Units,Avg price,Avg cost,Shortfall
+Laundry detergent 3L,310,3.85,4.1,77.5
+Instant coffee 200g,88,5.2,5.35,13.2
+
+Not available from this data / غير متوفر من هذه البيانات
+Operating expenses and net profit,"Rent, wages, utilities and tax are not recorded in IDRAK, so a net accounting profit cannot be produced from this data."
+
+Notes / ملاحظات
+"Profit here is GROSS profit: net sales minus the cost of the goods sold. IDRAK holds no record of rent, wages, utilities or tax, so this is not an accounting net profit."
+"Cost of goods uses the cost recorded on each sale line at the time of sale, not today's catalogue cost."
+"Net figures are after returns. A return is recorded as its own document, so it is subtracted once and never twice."
+"412 of 9,204 sale lines carry no cost (4.5%), covering JD 2,810 of revenue. Profit on those lines is overstated by whatever the goods actually cost."

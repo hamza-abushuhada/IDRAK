@@ -1,0 +1,31 @@
+﻿Sales Channels
+Al Nashama Market
+Period / الفترة,2026-11-19 .. 2026-12-18,Last 30 days
+Branch / الفرع,All branches / كل الفروع
+Compared with / المقارنة,2026-10-20 .. 2026-11-18
+Generated / أُعدّ في,2026-12-20T05:02:40+03:00
+Currency / العملة,JOD
+
+Key figures / المؤشرات
+Measure,Value,Change %
+Net sales,48916.406,
+Channels recorded,2,
+Sales with a channel recorded,94.5,
+Sales with no channel,2690.403,
+
+Sales by channel
+"Each completed sale belongs to exactly one channel, so these rows add up to net sales with nothing counted twice. A sale is only placed in a channel when the source recorded one — nothing is inferred."
+Channel,Receipts,Net sales,Share,Change,Gross profit,Margin
+In store,2081,41970.276,85.8,14.0,8605.163,20.502993594800284
+Online store,211,4255.727,8.7,14.0,872.551,20.50298339155684
+Not classified,134,2690.403,5.5,14.0,551.613,20.502987842341838
+
+How the data reached IDRAK
+"This is provenance, NOT a sales channel. A spreadsheet is a way of getting data in; it is not a place customers buy from, and several files can describe the very same shop."
+Source,Receipts,Net sales,Share,Gross profit
+POS connection — loyverse,2081,41970.276,85.8,8605.163
+Imported from a file,211,4255.727,8.7,872.551
+Entered directly,134,2690.403,5.5,551.613
+
+Notes / ملاحظات
+"JD 2,690 of net sales carry no channel. They are shown as 'Not classified' rather than assigned to a channel on a guess."

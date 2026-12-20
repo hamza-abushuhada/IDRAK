@@ -1,0 +1,59 @@
+﻿Inventory
+Al Nashama Market
+Period / الفترة,2026-11-19 .. 2026-12-18,Last 30 days
+Branch / الفرع,All branches / كل الفروع
+Compared with / المقارنة,2026-10-20 .. 2026-11-18
+Generated / أُعدّ في,2026-12-20T05:02:38+03:00
+Currency / العملة,JOD
+
+Key figures / المؤشرات
+Measure,Value,Change %
+Units on hand,18420.0,
+Stock value at cost,42180.75,
+Out of stock,37,
+Low stock,64,
+Tied up in slow movers,533.2,
+Suggested reorder value,3120.5,
+
+Stock on hand
+Product,Branch,On hand,Reorder level,Unit cost,Value at cost
+Laundry detergent 3L,Downtown,10,10,1.2,12.0
+Toothpaste 100ml,Sweifieh,17,10,1.6,27.2
+Instant coffee 200g,Irbid Centre,24,10,2.0,48.0
+Full-fat milk 1L,Downtown,31,10,2.4,74.4
+"Arabic bread, large",Sweifieh,38,10,2.8,106.4
+Paracetamol 500mg,Irbid Centre,45,10,3.2,144.0
+Chicken breast 1kg,Downtown,52,10,3.6,187.2
+Tomatoes 1kg,Sweifieh,59,10,4.0,236.0
+Olive oil 1L,Irbid Centre,66,10,4.4,290.4
+Basmati rice 5kg,Downtown,73,10,4.8,350.4
+Labneh 500g,Sweifieh,80,10,5.2,416.0
+Mineral water 6×1.5L,Irbid Centre,87,10,5.6,487.2
+Showing rows 1–12 of 843
+
+Slow-moving stock
+"Stock older than 60 days that sold 3 units or less, or under 5% of what is on the shelf, in the last 60 days."
+Product,On hand,Sold in 60 days,Value at cost
+Paracetamol 500mg,140,2,322.0
+Toothpaste 100ml,96,1,211.2
+
+Approaching expiry
+Batches expiring within 30 days.
+Product,Branch,Quantity,Expires,Value at cost
+Labneh 500g,Sweifieh,40,2026-12-27,86.0
+Full-fat milk 1L,Downtown,72,2027-01-04,64.8
+
+Reorder suggestions
+Based on the last 28 days of sales and 14 days of cover.
+Supplier,Items,Critical,Value at cost
+Amman Household,2,0,3684.928
+Jordan Dairy Co.,3,1,2753.456
+Petra Distribution,4,2,2550.765
+Levant Foods,5,3,988.236
+
+Not available from this data / غير متوفر من هذه البيانات
+Historical stock levels,"No dated stock counts are stored, so stock as at a past date is not available."
+
+Notes / ملاحظات
+"These figures are the stock balance RIGHT NOW. IDRAK stores one undated balance per branch and product, so a stock level on a past date cannot be reconstructed — the period filter does not change the stock figures on this report."
+"Stock value uses the product's current cost, which a purchase import rewrites."

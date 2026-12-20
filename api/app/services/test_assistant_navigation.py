@@ -6,7 +6,9 @@ the browser ever sees it, so the check has to understand both spellings: the new
 pin that down, and pin down that an arbitrary query is still dropped.
 """
 
+import re
 import unittest
+from pathlib import Path
 
 from app.services.assistant import MOVED_SCREENS, SCREENS, elements_for, valid_path
 
@@ -71,6 +73,51 @@ class Elements(unittest.TestCase):
     def test_an_old_path_offers_the_new_screen_s_fields(self):
         self.assertIn("goals-list", elements_for("/app/goals"))
         self.assertIn("compliance-score", elements_for("/app/compliance"))
+
+    def test_the_reports_centre_offers_a_card_for_every_report(self):
+        fields = elements_for("/app/reports")
+        from .reports import SPECS
+        for spec in SPECS:
+            self.assertIn(f"report-card-{spec.id}", fields)
+        # The weekly digest is still on this screen and the assistant still
+        # knows where it is.
+        self.assertIn("digest-button", fields)
+
+    def test_an_open_report_offers_its_filters_and_its_export_menu(self):
+        fields = elements_for("/app/reports?report=business_overview")
+        self.assertIn("report-filters", fields)
+        self.assertIn("report-export", fields)
+
+
+class ElementsExistInTheApp(unittest.TestCase):
+    """Every element the assistant promises must be on the screen it names.
+
+    `assistant.py` was changed before this phase and merged without the API
+    being redeployed, so its picture of the app and the app itself can drift
+    apart silently. A name here that no `data-basira` carries is the assistant
+    telling a merchant to click something that is not there.
+    """
+
+    WEB = Path(__file__).resolve().parents[3] / "web" / "src"
+
+    def _hooks(self) -> set[str]:
+        found = set()
+        for f in self.WEB.rglob("*.tsx"):
+            for m in re.finditer(r'data-basira=(?:"([^"]+)"|\{`([^`$]*))', f.read_text(encoding="utf-8")):
+                found.add(m.group(1) or m.group(2))
+        return found
+
+    def test_every_element_the_reports_centre_promises_is_in_the_page(self):
+        hooks = self._hooks()
+        if not hooks:
+            self.skipTest("the web source is not beside the api in this checkout")
+        promised = set(elements_for("/app/reports")) | set(
+            elements_for("/app/reports?report=business_overview"))
+        # Card hooks are built from the report id, so the literal in the source
+        # is the prefix; everything else is written out in full.
+        missing = {e for e in promised
+                   if e not in hooks and not (e.startswith("report-card-") and "report-card-" in hooks)}
+        self.assertFalse(missing, f"the assistant points at elements the page does not have: {missing}")
 
 
 if __name__ == "__main__":
