@@ -199,41 +199,60 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
 
 ## Stage 3 — WooCommerce connector
 
-### T3.1 — Auth and store binding
+### T3.1 — Auth and store binding — **done (2026-12-22, Batch 5)**
 - **Goal:** link a WooCommerce store in the fewest merchant steps, read-only.
-- **Files:** new `api/app/services/pos/woocommerce_auth.py`; new
-  `api/db/migrations/023_woocommerce.sql` (`pos_wc_credentials` keyed by normalised store origin,
-  mirroring `pos_oauth_credentials`); `integrations.py`; new callback page under
-  `web/src/app/[locale]/app/integrations/woocommerce/callback/`.
-- **Reuse:** the signed-intent pattern, Fernet encryption, advisory-lock binding and currency guard
-  from `loyverse_oauth.py` — almost line for line.
-- **Changes:** `/wc-auth/v1/authorize` with `scope=read`; the unauthenticated `callback_url`
-  endpoint must be bound to a signed, single-use, 10-minute intent and **must return HTTP 200** or
-  WooCommerce deletes the key.
-- **Blocked by:** T0.1.
-- **Risks:** **SSRF — the store URL is user-supplied.** Validate scheme/host, block private and
-  link-local ranges, no redirects, cap response size, re-validate on every request. This is the
-  largest new security surface in Phase 3 and needs its own review.
-- **Acceptance:** a real store links in one approval with a read-only key; the secret never appears
-  in a log or an API response; a second org cannot bind the same store.
-- **Tests:** intent binding and expiry; callback replay rejected; SSRF host rejection; 200-response
-  requirement.
+- **Files:** new `api/app/services/pos/woocommerce_auth.py`, new
+  `api/app/services/pos/net_guard.py` (the outbound guard), new
+  `api/db/migrations/023_woocommerce.sql` (`pos_wc_credentials` keyed by the normalised store
+  origin, plus `pos_wc_intents`), `app/routers/integrations.py`, `registry.py`, new callback page
+  under `web/src/app/[locale]/app/integrations/woocommerce/callback/`, `connect/pending.ts`.
+- **Flow as built:** `begin` validates the address through the guard, refuses a store already bound
+  to another business, confirms a WooCommerce store by its unauthenticated API index, and records a
+  signed intent (one organization, one user, one origin, ten minutes). The owner approves at
+  `https://{store}/wc-auth/v1/authorize` with **`scope=read`**. The store posts the key to the
+  unauthenticated callback, which claims the intent in the same statement that reads it, refuses
+  anything but `read` — and because refusing means not answering 200, WooCommerce deletes that key
+  itself — and stores the pair Fernet-encrypted. `finish`, under the owner's session, re-checks the
+  intent, reads the store's currency, refuses a mismatch, binds the origin to this organization
+  only and creates the connection.
+- **SSRF controls (net_guard):** https only, no userinfo, no path/query/fragment, public host only
+  (single-label and `.internal`/`.local`/`.localhost`/`.home.arpa`/`.lan` names refused by name,
+  metadata names and addresses refused twice over), every resolved address validated — a name that
+  answers with one public and one private address is refused whole — and the connection made to an
+  address validated in the same call by a network backend that resolves, checks and connects as one
+  step, which is what closes the rebinding race while TLS still verifies the merchant's hostname.
+  No redirects, bounded connect/read/total timeouts, a 4 MB response cap enforced while reading,
+  the credential refused for any origin but the bound store, and failure closed throughout.
+- **Acceptance (met, synthetic):** a store links in one approval with a read-only key; no secret
+  appears in a log, an API response or the browser; a second business cannot bind the same store.
+- **Tests:** `test_woocommerce.py` (51, including the guard and intent suites),
+  `test_woocommerce_pg.py` (32).
+- **Still blocked by T0.2:** no real store has been linked, so "WooCommerce really deletes the key
+  when the callback is not 200" is the reference's word, not an observation.
 
-### T3.2 — Order mapping and the reconciliation gate
+### T3.2 — Order mapping and the reconciliation gate — **done (2026-12-22, Batch 5)**
 - **Goal:** orders, line items, taxes, discounts, payments, refunds → IDRAK sales.
-- **Files:** new `api/app/services/pos/woocommerce.py`; `registry.py`; `pos_providers` seed.
-- **Changes:** mapping exactly as TECHNICAL_DESIGN §4 — realised-sale gate on `date_paid` + status,
-  `prices_include_tax` handling, line-level discounts with `Sale.discount = 0`, shipping excluded
-  from `sale_items`, and a **reconciliation gate** that refuses to import an order whose
-  recomputed total does not match `order.total`.
-- **Blocked by:** T3.1, T0.2 (which statuses count), U (shipping treatment).
-- **Risks:** tax configuration varies per store — both `prices_include_tax` branches must be tested;
-  **cost is absent in core WooCommerce**, so margin analytics depend on IDRAK's own cost.
-- **Acceptance:** a paid order imports once with correct totals; an unpaid order is not counted as
-  realised; a refund becomes a `returned` sale; a mismatching order lands in `pos_sync_errors`
-  instead of being imported.
-- **Tests:** both tax modes; partial and full refund; cancelled order; coupon discount; an order
-  whose total deliberately does not reconcile.
+- **Files:** new `api/app/services/pos/woocommerce.py`; `registry.py`; `pos_providers` seed in
+  migration 023; `model.py` (`SaleLine.cost_known`).
+- **Mapping as built:** realised only when `date_paid_gmt` is set *and* the status is `processing`
+  or `completed`; `cancelled` → void, `refunded` → returned; `pending`, `on-hold`, `failed`,
+  `trash` and `checkout-draft` map to nothing at all. `prices_include_tax` honoured both ways, so
+  the same order comes to the same money either way. Line discount = `subtotal - total`, with
+  `Sale.discount = 0`, so a coupon is never deducted twice. Shipping and fees stay out of
+  `sale_items` and inside the reconciliation sum. The gate refuses to import an order whose parts
+  do not come to `order.total` within tolerance. A refund becomes a `returned` sale of its own, and
+  a refund that names no line item is reported rather than spread across the order by guesswork.
+  Only gateway ids WooCommerce itself ships are named (`cod`, `cheque`, `bacs`, `paypal`); any
+  other id is `other`, never `card`, with the gateway's own id and title kept beside it.
+- **Acceptance (met, synthetic):** a paid order imports once with correct totals; an unpaid order
+  is not realised; a refund becomes a `returned` sale; a mismatching order is raised for review
+  rather than imported.
+- **Deviation, deliberate:** WooCommerce core keeps no cost of goods, and `sale_items.unit_cost` is
+  `not null` with `gross_profit` computed from it, so every available option either fabricates
+  margin (a zero or today's cost) or changes a financial formula. The mapping therefore states
+  `cost_known=False` and **no WooCommerce order is written to `sales` in this batch**: the write
+  path waits for T3.3 and for the owner's decision on historical cost (HANDOFF §15.5).
+- **Tests:** the mapping, payment, refund and eligibility suites in `test_woocommerce.py`.
 
 ### T3.3 — Incremental sync, webhooks and polling
 - **Goal:** keep a store in sync continuously.

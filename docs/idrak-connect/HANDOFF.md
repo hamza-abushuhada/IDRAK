@@ -632,3 +632,157 @@ and now records the new behaviour under `test_payment_method_follows_the_stated_
   original scopes) needs real-platform validation.
 - **Frontend lint debt** — stale generated build output plus 22 pre-existing source findings.
 - **Snapshot ordering depends on the source's clock**, as §14.2 states.
+
+## 15. Batch 5 status — T3.1 and T3.2 (2026-12-22)
+
+### 15.1 What is implemented
+
+**T3.1 — store linking, read-only.** WooCommerce has no OAuth: the owner approves on their own
+store and then the **store** posts the new key to a URL IDRAK nominates. The reference is explicit
+that this callback must answer HTTP 200 or WooCommerce deletes the key it just made, which shapes
+the whole flow.
+
+`begin` validates the merchant's address through the outbound guard, refuses a store already bound
+to another business, confirms a WooCommerce store by reading its unauthenticated API index, and
+records a signed intent — one organization, one user, one store origin, ten minutes — in
+`pos_wc_intents`. The owner goes to `https://{store}/wc-auth/v1/authorize` with **`scope=read`**:
+`write` and `read_write` are never asked for, so the key cannot change anything in their store.
+
+The callback endpoint cannot be authenticated, because the request comes from the store, not the
+owner's browser. What binds it to a real approval is the signed intent travelling as `user_id`: the
+signature covers the nonce, the organization, the user, the origin and the expiry; the nonce is
+claimed in the same statement that reads it (`used_at is null`), so a replay finds nothing left to
+claim; and an expired intent claims nothing either. A key whose `key_permissions` is anything but
+`read` is refused and not stored — and since refusing means not answering 200, WooCommerce deletes
+that key at the source, which is the safest possible end for a key IDRAK did not want.
+
+`finish` runs under the owner's own session when the store sends them back. It re-checks the intent
+against the signed-in user and business, reads the store's currency, refuses a mismatch with the
+business, binds the origin to this organization only and creates the connection. The key pair is
+Fernet-encrypted the moment it arrives and appears in no log line, API response, error message or
+browser; nothing echoes a consumer secret back, not even truncated.
+
+**T3.2 — order mapping.** Realised sales, both tax modes, line-level discounts, shipping and fees
+outside the products, a reconciliation gate and refunds — all as §15.3 sets out, all pure and
+tested, and deliberately not yet wired into the writing pipeline (§15.5).
+
+### 15.2 SSRF threat model and the controls built (`net_guard.py`)
+
+Every other connector talks to a host the server configures. WooCommerce is the first where the
+*merchant* says where to connect, so the URL is hostile input. What an attacker would try, and what
+stops it:
+
+| Attempt | Control |
+|---|---|
+| `http://`, `file://`, a URL with a path or `?`/`#`, userinfo `https://u:p@host` | Only `https`, host-only URLs are accepted; userinfo, query, fragment and any path beyond `/` are refused |
+| `localhost`, `127.8.8.8`, `10.x`, `192.168.x`, `172.16.x`, `100.64/10`, `0.0.0.0`, multicast, reserved | Every address class is refused: loopback, private, link-local, site-local, multicast, reserved, unspecified and anything not globally routable |
+| `169.254.169.254`, `fd00:ec2::254`, `100.100.100.200`, `192.0.0.192`, `metadata.google.internal` | Refused by address **and** by name, so a name made to resolve there is refused before resolution too |
+| `[::1]`, `[::ffff:127.0.0.1]`, `2002:7f00:1::` (6to4), Teredo | IPv6 is decoded for an embedded v4 address, which is then judged on its own merits |
+| `shop.internal`, `shop.local`, `db.home.arpa`, `intranet` | Internal suffixes and single-label names are refused: a public store always has a dot |
+| A zone answering with one public and one private address | Every resolved address is validated; one bad answer refuses the name whole, so the next connection cannot be the one that lands inside |
+| DNS rebinding — validate, then connect to a changed answer | The network backend resolves, validates and connects in **one call**, so the socket connects to the address just checked. TLS still verifies the merchant's hostname, because httpcore starts TLS with the request origin's host |
+| A redirect bouncing the key to another origin | Redirects are never followed; a 3xx is an error, and the request origin is checked against the bound store before the credential is sent |
+| A hostile store that hangs or floods | Bounded connect (8 s), read (20 s) and total (30 s) timeouts, and a 4 MB cap enforced **while** the body is read |
+| Anything unexpected — resolution failure, an address family we cannot judge | Fails closed: the destination is refused, not allowed |
+
+**Security test results:** 14 guard tests plus 9 client tests in `test_woocommerce.py`, including the
+rebinding property (the backend connects to exactly the address it validated), the mixed-answer
+refusal, fail-closed resolution, redirect refusal, the oversized body, and the refusal to send the
+key to another origin before any request leaves. All pass.
+
+**Known limitation:** the guard cannot help a store whose own DNS is hijacked to another *public*
+address; TLS certificate verification is what stands there, and it is on (`verify=True`,
+`trust_env=False`, so no environment proxy or CA override applies).
+
+### 15.3 Financial mapping decisions
+
+- **Realised sales.** An order is a sale only when `date_paid_gmt` is set **and** the status is
+  `processing` or `completed`. Being paid is not enough on its own and a live status is not enough
+  either. `pending`, `on-hold`, `failed`, `trash` and `checkout-draft` map to nothing — not an
+  error, not revenue. `cancelled` → `void`, `refunded` → `returned`. An undocumented status is
+  refused rather than assumed. **Which statuses count remains the owner's decision** (T0.2);
+  widening the set later is additive, because nothing ineligible was written meanwhile.
+- **Tax.** `prices_include_tax` honoured: true → the line price is gross and the sale's tax is 0;
+  false → the line price is net and the tax is the sum of the line taxes. The fixture proves both
+  modes come to the same 30.16.
+- **Discounts.** The line discount is `subtotal - total`, in the same gross or net terms as the
+  price, and `Sale.discount` stays 0, so a coupon is counted exactly once. Tested against the
+  order's own `coupon_lines` total.
+- **Shipping and fees** are not products: out of `sale_items`, so product revenue and margin are
+  never inflated by postage, and inside the reconciliation sum, so nothing is dropped unnoticed.
+  Removing either from the fixture breaks the gate, which is what proves it.
+- **Reconciliation gate.** Lines + shipping + fees, each with its own tax, must equal `order.total`
+  within 0.011. An order that does not add up is raised for review and **not imported**.
+- **Refunds.** A refund is a `returned` sale of its own (`{order}-r{refund}`), with the refunded
+  quantities as the store states them. Where the refund states an `amount`, it must agree with the
+  lines: the reference says `amount` wins even when it disagrees, so a disagreement is exactly what
+  must not be imported quietly. A refund that names no line item cannot be attributed to products
+  and is reported instead of being spread across the order by guesswork.
+- **Payment methods.** Only gateway ids WooCommerce itself ships are named: `cod` → cash,
+  `cheque` → check, `bacs` → other, `paypal` → online. Every third-party gateway id is `other`,
+  never `card`: an id says nothing about the instrument. The gateway's own id and title are kept in
+  the payment breakdown (T2.3's table), so nothing the store said is discarded.
+- **Currency.** Read from the store's own settings, falling back to the currency an order records
+  when a read key may not manage the store. When neither answers, the connection is refused rather
+  than a currency guessed.
+
+### 15.4 Migration
+
+`api/db/migrations/023_woocommerce.sql` — additive: `pos_wc_credentials` (one row per store origin,
+RLS on, privileges revoked, `org_id` restricted so a binding outlives a disconnect) and
+`pos_wc_intents` (nonce, organization, user, origin, expiry, `used_at`, RLS on, revoked), plus the
+`pos_providers` catalogue row, which is deliberately `coming_soon` and not implemented for users.
+Numbering verified against the directory: 018–022 are taken, 023 is this one, **024 stays reserved
+for T4.1**. Applied to the disposable container only — not to staging, not to production.
+
+### 15.5 The open decision that blocks importing WooCommerce sales
+
+WooCommerce core has **no cost of goods**. `sale_items.unit_cost` is `numeric(12,3) not null` and
+the margin view computes `line_total - unit_cost * quantity` from it. So for a WooCommerce sale
+every available option is wrong:
+
+- writing **0** reports the entire sale as margin — which TECHNICAL_DESIGN §4 forbids outright;
+- writing **today's product cost** states a cost the sale did not have — also forbidden there;
+- writing the cost **as at the sale date** is what the design asks for, but IDRAK keeps no product
+  cost history, so there is nothing to read;
+- making the column nullable would change an existing financial formula, which this batch may not do.
+
+Rather than pick one, the mapping states the truth — `SaleLine.cost_known = False`, a new additive
+field that defaults to `True` so every existing connector is untouched and no content fingerprint
+changes — and **no WooCommerce order is written to `sales` in this batch**. The adapter's
+`fetch_changes` raises `NotImplementedError('T3.3')`, no sync job is enqueued when a store is
+linked, and the connection is created with `autosync: off`.
+
+**Decision needed from the owner before T3.3 can import:** either (a) add a product cost history and
+read the cost as at the sale date, (b) accept a documented "cost unknown" representation and the
+reporting change that follows, or (c) accept today's product cost for online sales with that stated
+in the margin reports. Nothing here presumes the answer.
+
+### 15.6 Verified test results (2026-12-22, PostgreSQL 16.16, synthetic data only)
+
+- `python -m unittest app.services.pos.test_woocommerce` → **51 passed**, 0 failed, 0 skipped.
+- `python -m unittest app.services.pos.test_woocommerce_pg` → **32 passed**, 0 failed, 0 skipped.
+- Full backend suite → **922 run, 0 failed, 0 skipped** (519 s).
+- CI guard loader, verbatim → **400 tests, OK**; `test_woocommerce` and `test_woocommerce_pg` are
+  now required modules.
+- `npx tsc --noEmit` → exit 0; `npm run build` → exit 0; `npx eslint` over the two frontend files
+  this batch changed → **no findings**. The repository-wide lint debt (stale `web/.next-pairing-ui`
+  output and 22 pre-existing source findings) is untouched and still open.
+
+### 15.7 Release blockers (all still open)
+
+- **T0.1 / T0.2** need a real merchant account and a real WooCommerce store. Everything here runs
+  over a mocked transport, so no real-platform behaviour is verified — including the 200-or-deleted
+  callback rule, whether a `read` key may read `settings/general`, and how much history a store
+  serves.
+- **Real Loyverse catalogue, inventory, payment and webhook behaviour** is still unverified.
+- **Vercel cron registration is unverified** — `idrak-api`'s production deployment is still `main`
+  at `a22c382`, which predates every cron entry.
+- **Cross-source duplicate sales detection is T4.1**; **conflict review has no surface** until then.
+- **Migrations 018–023 are applied nowhere but the disposable container.**
+- **Parked-connection cumulative recovery limits** need a release-level review.
+- **Only Loyverse uses the durable queue**; WooCommerce has no sync path until T3.3.
+- **The legacy core-scope assumption** needs real-platform validation.
+- **Frontend lint debt** — stale generated build output plus 22 pre-existing source findings.
+- **Snapshot ordering depends on the source's clock** (§14.2).
+- **Historical cost for WooCommerce sales** — §15.5, the one new blocker from this batch.
