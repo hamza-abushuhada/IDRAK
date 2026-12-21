@@ -112,6 +112,12 @@ async def _adapter_for(connection, org_id):
         return loyverse.LoyverseAdapter(token, connection.get('config') or {},
                                         before_request=reserve_request,
                                         single_window=bool(connection.get('_queue_lease')))
+    if connection['provider_code'] == 'woocommerce':
+        from . import woocommerce, woocommerce_auth
+        creds = await woocommerce_auth.credentials(connection, org_id)
+        cfg = connection.get('config') or {}
+        return woocommerce.WooCommerceAdapter(cfg.get('origin') or creds['origin'],
+                                             creds['consumer_key'], creds['consumer_secret'], cfg)
     if connection['provider_code'] == 'lab_web' and (connection.get('config') or {}).get('store_api_key'):
         from . import store_key
         from .adapter import SourceTemporaryError

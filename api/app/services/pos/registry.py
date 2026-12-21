@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 try:
-    from . import demo, lab, loyverse
+    from . import demo, lab, loyverse, woocommerce
 except ImportError:  # pragma: no cover
     import demo  # type: ignore
     import lab  # type: ignore
@@ -19,6 +19,7 @@ REGISTRY: dict[str, type] = {
     "lab_pos": lab.LabPOSAdapter,
     "lab_web": lab.LabWebAdapter,
     "loyverse": loyverse.LoyverseAdapter,
+    "woocommerce": woocommerce.WooCommerceAdapter,
 }
 
 

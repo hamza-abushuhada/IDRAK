@@ -92,6 +92,12 @@ class SaleLine:
     unit_price: Decimal
     unit_cost: Decimal = Decimal("0")
     discount: Decimal = Decimal("0")
+    # False when the source does not state a cost at all (WooCommerce core keeps
+    # no COGS). It is not a cost of zero: a zero cost would report the whole sale
+    # as margin. Default True, so every source that does state one — Loyverse,
+    # the Lab, the file import — behaves exactly as before, and it is deliberately
+    # left out of canonical() so no content fingerprint changes.
+    cost_known: bool = True
 
     def line_total(self) -> Decimal:
         return q3(self.quantity * self.unit_price - self.discount)

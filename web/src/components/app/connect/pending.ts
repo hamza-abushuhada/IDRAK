@@ -4,20 +4,29 @@
 // user and business. Tab-scoped (sessionStorage), short-lived, read once.
 const KEY = "idrak-connect-pending";
 const LOYVERSE_KEY = "idrak-loyverse-pending";
+const WOO_KEY = "idrak-woocommerce-pending";
 const FLASH = "idrak-connect-flash";
 
 export type Pending = { intent: string; state: string; org: string; user: string; expires_at: number;
                         /** Months of history the owner chose before leaving (T2.4). */
-                        import_months?: number };
+                        import_months?: number;
+                        /** The WooCommerce store this tab asked to link (host[:port]), for the return check. */
+                        store?: string };
 export type Flash = { name: string; ok: boolean };
 
-export function savePending(value: Pending, provider: "lab" | "loyverse" = "lab") {
-  sessionStorage.setItem(provider === "loyverse" ? LOYVERSE_KEY : KEY, JSON.stringify(value));
+export type Provider = "lab" | "loyverse" | "woocommerce";
+
+function keyFor(provider: Provider) {
+  return provider === "loyverse" ? LOYVERSE_KEY : provider === "woocommerce" ? WOO_KEY : KEY;
+}
+
+export function savePending(value: Pending, provider: Provider = "lab") {
+  sessionStorage.setItem(keyFor(provider), JSON.stringify(value));
 }
 
 /** Returns the pending request once and removes it, so a return can't be replayed. */
-export function takePending(provider: "lab" | "loyverse" = "lab"): Pending | null {
-  const key = provider === "loyverse" ? LOYVERSE_KEY : KEY;
+export function takePending(provider: Provider = "lab"): Pending | null {
+  const key = keyFor(provider);
   const raw = sessionStorage.getItem(key);
   sessionStorage.removeItem(key);
   try {
@@ -25,6 +34,7 @@ export function takePending(provider: "lab" | "loyverse" = "lab"): Pending | nul
     if (!v || typeof v.intent !== "string" || typeof v.state !== "string" || typeof v.org !== "string" || typeof v.user !== "string") return null;
     if (typeof v.expires_at !== "number" || v.expires_at * 1000 < Date.now()) return null;
     if (v.import_months !== undefined && !Number.isInteger(v.import_months)) return null;
+    if (v.store !== undefined && typeof v.store !== "string") return null;
     return v;
   } catch { return null; }
 }

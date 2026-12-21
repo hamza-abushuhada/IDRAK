@@ -17,7 +17,7 @@ from ..auth import Ctx, require
 from ..services.pos import jobs, pipeline, registry
 from ..services.pos import pairing
 from ..services.pos import autosync
-from ..services.pos import loyverse_oauth
+from ..services.pos import loyverse_oauth, woocommerce_auth
 from ..services.pos import store_key
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
@@ -69,6 +69,52 @@ async def loyverse_connect(body: LoyverseConnectIn, background: BackgroundTasks,
                                           import_months=body.import_months, import_since=body.import_since)
     background.add_task(jobs.run_one, ctx.org_id, result["connection_id"])
     return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+
+
+class WooBeginIn(BaseModel):
+    # The merchant's own store address. Treated as hostile input throughout:
+    # validated by the outbound guard before anything is stored or contacted.
+    store_url: str
+    locale: str = "ar"
+
+
+class WooFinishIn(BaseModel):
+    intent: str
+
+
+@router.post('/woocommerce/begin')
+async def woocommerce_begin(body: WooBeginIn, ctx: Ctx = Depends(require("manage_integrations"))):
+    """Validate a store address and hand back its own read-only approval URL."""
+    return JSONResponse(await woocommerce_auth.begin(body.store_url, ctx),
+                        headers={'Cache-Control': 'no-store'})
+
+
+@router.post('/woocommerce/callback')
+async def woocommerce_callback(request: Request):
+    """The store posts the new key here. Unauthenticated by design — WooCommerce,
+    not the owner's browser, makes this request — so it is bound to a signed,
+    single-use, ten-minute intent, and it must answer HTTP 200 or WooCommerce
+    deletes the key. A key that is not read-only is refused for exactly that
+    reason: refusing makes the store delete it."""
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > 65536:
+            raise HTTPException(413, 'Too large')
+    import json as _json
+    try:
+        payload = _json.loads(bytes(raw) or b'{}')
+    except ValueError:
+        raise HTTPException(400, 'Invalid WooCommerce callback') from None
+    result = await woocommerce_auth.callback(payload)
+    return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+
+
+@router.post('/woocommerce/connect')
+async def woocommerce_connect(body: WooFinishIn, ctx: Ctx = Depends(require("manage_integrations"))):
+    """The owner is back from their store: check the key's currency and connect."""
+    return JSONResponse(await woocommerce_auth.finish(body.intent, ctx),
+                        headers={'Cache-Control': 'no-store'})
 
 
 @router.post('/loyverse/webhook')
@@ -166,7 +212,9 @@ async def integration_status(ctx: Ctx = Depends(require("view_dashboard"))):
             # Hidden from users until a real Loyverse integration is proven (server flag + credentials).
             "loyverse_available": loyverse_oauth.available(),
             # Online store by API key: Staging first (IDRAK_STORE_API_KEYS=on), then production.
-            "store_key_available": store_key.available_for(ctx.org_id)}
+            "store_key_available": store_key.available_for(ctx.org_id),
+            # Hidden until a real store has been linked (T0.2): server flag + callback URLs.
+            "woocommerce_available": woocommerce_auth.available()}
 
 
 class RenameIn(BaseModel):
@@ -378,6 +426,8 @@ async def _stop_at_source(conn, org_id: str) -> None:
     """Stop the source side too (sales stay): Loyverse webhooks + tokens, store API key + notifications."""
     if conn["provider_code"] == "loyverse":
         await loyverse_oauth.disconnect(dict(conn), org_id)
+    elif conn["provider_code"] == "woocommerce":
+        await woocommerce_auth.disconnect(dict(conn), org_id)
     elif (conn["config"] or {}).get("store_api_key"):
         await store_key.disconnect(dict(conn), org_id)
 
@@ -539,6 +589,6 @@ async def _detail(conn_id: str, org_id: str) -> dict | None:
     if conn["provider_code"] == "loyverse":
         # What this consent actually permits, so the client is told to reconnect
         # instead of meeting a 403 it cannot interpret (T2.1).
-        from ..services.pos import loyverse_oauth
+        from ..services.pos import loyverse_oauth, woocommerce_auth
         conn["permissions"] = await loyverse_oauth.connection_scopes(dict(conn), org_id)
     return conn
