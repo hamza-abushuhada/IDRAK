@@ -28,7 +28,12 @@ EVENT_INVENTORY = "inventory"  # حركة مخزون
 
 EVENT_TYPES = frozenset({EVENT_SALE, EVENT_SALE_VOID, EVENT_REFUND, EVENT_PRODUCT, EVENT_INVENTORY})
 
-VALID_PAYMENTS = frozenset({"cash", "card", "cliq", "wallet", "online"})
+# Additive only. "check" and "other" exist because Loyverse states CHECK and
+# merchant-defined OTHER payment types, which are neither cash nor card; "mixed"
+# is a receipt settled by two different methods, and "unspecified" a receipt that
+# states no payment at all. None of these is guessed: each is what the source said.
+VALID_PAYMENTS = frozenset({"cash", "card", "cliq", "wallet", "online",
+                            "check", "other", "mixed", "unspecified"})
 
 
 class InvalidEvent(ValueError):
@@ -97,6 +102,15 @@ class SaleLine:
                 "discount": str(q3(self.discount)), "line_total": str(self.line_total())}
 
 
+def _payment_canonical(p: dict) -> dict:
+    """One tender, stable for hashing: amounts as fixed strings, times as ISO UTC."""
+    paid_at = p.get("paid_at")
+    return {"source_type": p.get("source_type"), "source_type_id": p.get("source_type_id"),
+            "source_name": p.get("source_name"), "method": p.get("method"),
+            "amount": str(q3(p.get("amount") or 0)),
+            "paid_at": _to_utc(paid_at).isoformat() if paid_at else None}
+
+
 @dataclass
 class Sale:
     external_id: str
@@ -113,6 +127,9 @@ class Sale:
     store_id: str | None = None
     customer_external_id: str | None = None
     customer_email: str | None = None
+    # Every tender the source reported, in order, rounding included. The sale keeps
+    # one payment_method; this keeps the parts, so a split payment loses nothing.
+    payments: list = field(default_factory=list)
 
     def subtotal(self) -> Decimal:
         return q3(sum((l.line_total() for l in self.lines), Decimal("0")))
@@ -130,6 +147,9 @@ class Sale:
                 "cashier": (self.cashier or "").strip() or None,
                 "customer_phone": (self.customer_phone or "").strip() or None,
                 "payment_method": self.payment_method, "status": self.status,
+                # Only when the source reports tenders, so a source that reports
+                # none hashes exactly as it did before this field existed.
+                **({"payments": [_payment_canonical(p) for p in self.payments]} if self.payments else {}),
                 "discount": str(q3(self.discount)), "tax": str(q3(self.tax)),
                 "lines": [l.canonical() for l in self.lines]}
 

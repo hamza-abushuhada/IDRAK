@@ -100,10 +100,18 @@ class MappingTests(unittest.TestCase):
             with self.assertRaises(model.InvalidEvent):
                 loyverse.map_receipt(bad, STORES)
 
-    def test_payment_method_by_largest_non_rounding_payment(self):
-        card = synthetic(payments=[{"type": "CASH", "money_amount": 2}, {"type": "NONINTEGRATEDCARD", "money_amount": 15.52}])
+    def test_payment_method_follows_the_stated_types(self):
+        """T2.3 replaced "the largest tender decides": a receipt settled by two
+        different methods is `mixed`, and one that states no tender claims nothing.
+        The parts are kept either way (see test_payments)."""
+        split = synthetic(payments=[{"type": "CASH", "money_amount": 2},
+                                    {"type": "NONINTEGRATEDCARD", "money_amount": 15.52}])
+        self.assertEqual(loyverse.map_receipt(split, STORES).payload.payment_method, "mixed")
+        card = synthetic(payments=[{"type": "NONINTEGRATEDCARD", "money_amount": 17.52},
+                                   {"type": "CASHROUNDING", "money_amount": 0.01}])
         self.assertEqual(loyverse.map_receipt(card, STORES).payload.payment_method, "card")
-        self.assertEqual(loyverse.map_receipt(synthetic(payments=[]), STORES).payload.payment_method, "cash")
+        self.assertEqual(loyverse.map_receipt(synthetic(payments=[]), STORES).payload.payment_method,
+                         "unspecified")
 
 
 class SignatureTests(unittest.TestCase):

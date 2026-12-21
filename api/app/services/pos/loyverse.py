@@ -96,19 +96,79 @@ def _iso(value: str) -> dt.datetime:
     return d.astimezone(dt.timezone.utc)
 
 
+# Payment types as the reference states them (GET /payment_types.type, and the same
+# enum inline on a receipt's payments[]). CASH is cash; CHECK is a cheque, which is
+# neither; everything else in the enum is a card product — the non-integrated card
+# type plus the integrated card gateways. OTHER is a payment type the merchant
+# defined themselves: its name is reported, its nature is not, so it is recorded as
+# `other` rather than guessed into card.
+PAYMENT_METHODS = {
+    'CASH': 'cash',
+    'CHECK': 'check',
+    'NONINTEGRATEDCARD': 'card',
+    'WORLDPAY': 'card', 'COINEY': 'card', 'IZETTLE': 'card', 'SUMUP': 'card', 'TYRO': 'card',
+    'CHECURITY': 'card', 'SMARTPAY': 'card', 'YOCO': 'card', 'NICEPAY': 'card', 'PAYGATE': 'card',
+    'EZETAP': 'card', 'FIRSTDATA': 'card', 'SOFTBANK': 'card', 'ONEPAY': 'card', 'KICC': 'card',
+    'MERCADOPAGO': 'card',
+    'OTHER': 'other',
+}
+# A rounding line is not a tender: it adjusts the cash total to the smallest coin.
+ROUNDING_TYPE = 'CASHROUNDING'
+
+
+def payment_method_for(source_type) -> str:
+    """The IDRAK method for one documented Loyverse payment type.
+
+    A type the reference does not list — a value added after this was written —
+    is recorded as `other`, never assumed to be a card.
+    """
+    return PAYMENT_METHODS.get(str(source_type or '').strip().upper(), 'other')
+
+
+def payment_breakdown(payments: list) -> list[dict]:
+    """Every payment the receipt reports, in order, with nothing dropped.
+
+    Rounding is kept too, marked by its own source type, so the parts still add up
+    to the receipt total. `payment_type_id` is the source's own identifier.
+    """
+    out = []
+    for p in payments or []:
+        if not isinstance(p, dict):
+            raise model.InvalidEvent('receipt payment is not an object')
+        source_type = str(p.get('type') or '').strip().upper() or None
+        out.append({
+            'source_type': source_type,
+            'source_type_id': str(p.get('payment_type_id') or '') or None,
+            'source_name': str(p.get('name') or '') or None,
+            'method': None if source_type == ROUNDING_TYPE else payment_method_for(source_type),
+            'amount': _d(p.get('money_amount')),
+            'paid_at': _iso(p.get('paid_at')) if p.get('paid_at') else None,
+        })
+    return out
+
+
 def _payment(payments: list) -> str:
-    """Largest non-rounding payment decides the IDRAK payment method."""
-    best, amount = None, Decimal('-1')
+    """The sale's single payment method, from the types the source states.
+
+    One tender decides it. Several tenders of the same method still decide it. Two
+    different methods on one receipt are `mixed`: calling a half-cash sale a card
+    sale would be a guess, and the parts are kept in pos_sale_payments either way.
+    Rounding never decides anything.
+    """
+    totals: dict[str, Decimal] = {}
     for p in payments or []:
         t = str(p.get('type') or '').upper()
-        if t == 'CASHROUNDING':
+        if t == ROUNDING_TYPE:
             continue
-        a = abs(_d(p.get('money_amount')))
-        if a > amount:
-            best, amount = t, a
-    if best is None:
-        return 'cash'
-    return 'cash' if best == 'CASH' else 'card'
+        method = payment_method_for(t)
+        totals[method] = totals.get(method, Decimal('0')) + abs(_d(p.get('money_amount')))
+    paying = {m: a for m, a in totals.items() if a > 0} or totals
+    if not paying:
+        # No payment line at all: the receipt states nothing, so nothing is claimed.
+        return 'unspecified'
+    if len(paying) > 1:
+        return 'mixed'
+    return next(iter(paying))
 
 
 def _cashier(employee_id, employees: dict | None) -> str | None:
@@ -156,7 +216,8 @@ def map_receipt(r: dict, stores: dict, allowed: set | None = None,
     sale = model.Sale(external_id=number, invoice_number=number, occurred_at=when, lines=lines,
                       branch=(stores.get(store) or {}).get('name') if store else None, store_id=store,
                       customer_external_id=r.get('customer_id') or None, cashier=_cashier(r.get('employee_id'), employees),
-                      payment_method=_payment(r.get('payments')), discount=Decimal('0'), tax=added_tax, status=status)
+                      payment_method=_payment(r.get('payments')), discount=Decimal('0'), tax=added_tax,
+                      status=status, payments=payment_breakdown(r.get('payments')))
     if r.get('cancelled_at'):
         void = model.Sale(external_id=number, invoice_number=number, occurred_at=when, lines=lines or [
             model.SaleLine(product=model.ProductRef(name='Cancelled receipt'), quantity=Decimal('1'), unit_price=Decimal('0'))],
@@ -421,6 +482,19 @@ class LoyverseAdapter(adapter.POSAdapter):
             if ev is not None:
                 events.append(ev)
         return events, {'inventory_updated_at_min': _fmt(started), 'inventory_checked_at': _fmt(self._now())}
+
+    def fetch_stores(self) -> dict:
+        """store_id -> name, for every store the merchant has now (T2.3).
+
+        A store added at the source after the connection was made is otherwise
+        invisible: its receipts would raise an unmapped-store conflict forever.
+        Deleted stores are not returned by default and are left alone here.
+        """
+        out = {}
+        for st in self.client.stores():
+            if isinstance(st, dict) and st.get('id') and not st.get('deleted_at'):
+                out[str(st['id'])] = str(st.get('name') or '').strip() or str(st['id'])
+        return out
 
     def fetch_employees(self) -> dict:
         """`employee_id` -> name, for attribution. Deleted employees are kept:
