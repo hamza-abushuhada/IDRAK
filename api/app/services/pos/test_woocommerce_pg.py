@@ -15,6 +15,7 @@ import json
 import os
 import unittest.mock as mock
 import uuid
+from decimal import Decimal
 
 import httpx
 from cryptography.fernet import Fernet
@@ -447,3 +448,276 @@ class BackwardCompatibilityTests(StoreCase):
 if __name__ == '__main__':
     import unittest
     unittest.main()
+
+
+# --------------------------------------------------------------------------
+# T3.3 / T3.4 — reading on a schedule, the catalogue, stock, and the gate that
+# keeps a WooCommerce sale out of the financial tables until the cost policy is
+# settled.
+# --------------------------------------------------------------------------
+class SyncCase(StoreCase):
+    """A linked store whose products, variations and orders are under test control."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        from app.services.pos.test_woocommerce import DOC_PRODUCT, DOC_VARIABLE, DOC_VARIATION
+        self.products = [DOC_PRODUCT, DOC_VARIABLE]
+        self.variations = [DOC_VARIATION]
+        self.connection = await self.link()
+
+    def handle(self, request):
+        path = request.url.path
+        self.calls.append((request.method, path))
+        if '/variations' in path:
+            return httpx.Response(200, json=self.variations)
+        if path.endswith('/products'):
+            return httpx.Response(200, json=self.products)
+        return super().handle(request)
+
+    async def row(self) -> dict:
+        return dict(await self.pool.fetchrow(
+            'select * from pos_connections where id=$1 and org_id=$2',
+            self.connection['connection_id'], self.org))
+
+    async def counts(self) -> dict:
+        out = {}
+        for table in ('sales', 'sale_items', 'products', 'inventory_levels', 'pos_source_records'):
+            out[table] = await self.pool.fetchval(
+                f'select count(*) from {table} where org_id=$1', self.org)
+        return out
+
+    def patched(self):
+        """The pipeline builds its own adapter from the stored key; the only thing
+        replaced is the transport, so the credential path is the real one."""
+        from app.services.pos import woocommerce
+        real = woocommerce.WooCommerceAdapter.__init__
+
+        def init(zelf, origin, ck, cs, config=None, transport=None, **kw):
+            return real(zelf, origin, ck, cs, config, self.transport, **kw)
+
+        return mock.patch.object(woocommerce.WooCommerceAdapter, '__init__', init)
+
+
+class BlockedSalesTests(SyncCase):
+    async def test_a_woocommerce_sale_never_reaches_the_financial_tables(self):
+        from app.services.pos import pipeline
+        before = await self.counts()
+        with self.patched():
+            result = await pipeline.run_sync(str(self.org), str(self.user), await self.row(),
+                                             trigger='manual')
+        self.assertEqual(result['status'], 'skipped')
+        self.assertEqual(result['error'], 'cost_policy_pending')
+        self.assertEqual(await self.counts(), before)
+        self.assertEqual(before['sales'], 0)
+        self.assertEqual(before['sale_items'], 0)
+
+    async def test_the_gate_holds_even_when_events_are_handed_straight_to_the_pipeline(self):
+        """The guard sits where every path meets, not only at run_sync: a sale
+        offered directly — as reconciliation recovery would — is still refused."""
+        from app.services.pos import pipeline, woocommerce
+        ev = woocommerce.map_order(DOC_ORDER, branch='Online', store_id=STORE)
+        self.assertIsNotNone(ev)
+        result = await pipeline.apply_events(str(self.org), await self.row(), [ev])
+        self.assertEqual(result['imported'], 0)
+        self.assertEqual(result['skipped'], 1)
+        self.assertEqual(await self.pool.fetchval(
+            'select count(*) from sales where org_id=$1', self.org), 0)
+        # No source record either: once the policy is settled the order imports
+        # as new, not as an unexplained duplicate.
+        self.assertEqual(await self.pool.fetchval(
+            "select count(*) from pos_source_records where org_id=$1 and entity='sale'", self.org), 0)
+
+    async def test_no_sync_job_is_queued_for_a_blocked_source(self):
+        from app.services.pos import jobs
+        self.assertIsNone(await jobs.enqueue(str(self.org), self.connection['connection_id']))
+        self.assertIsNone(await jobs.enqueue(str(self.org), self.connection['connection_id'],
+                                             kind='initial_import', trigger='initial'))
+        self.assertEqual(await self.pool.fetchval(
+            'select count(*) from pos_jobs where org_id=$1', self.org), 0)
+
+    async def test_the_catalogue_and_stock_passes_are_still_scheduled(self):
+        """Sales are held back; the catalogue and the stock are not. A store whose
+        last pass is old enough is queued, so what is safe stays current."""
+        from app.services.pos import jobs
+        for kind in ('catalog', 'inventory'):
+            queued = await jobs.schedule_streams_due(kind, every='1 second')
+            self.assertGreaterEqual(queued, 1)
+        rows = await self.pool.fetch(
+            'select kind from pos_jobs where org_id=$1 and connection_id=$2 order by kind',
+            self.org, self.connection['connection_id'])
+        self.assertEqual([r['kind'] for r in rows], ['catalog', 'inventory'])
+
+    async def test_the_scheduler_does_not_pick_up_a_blocked_connection(self):
+        from app.services.pos import jobs
+        await self.pool.execute(
+            """update pos_connections set config = config || '{"autosync":"15m"}'::jsonb,
+                   last_sync_at = now() - interval '2 hours' where id=$1""",
+            self.connection['connection_id'])
+        await jobs.schedule_due()
+        self.assertEqual(await self.pool.fetchval(
+            'select count(*) from pos_jobs where org_id=$1', self.org), 0)
+
+
+class CataloguePassTests(SyncCase):
+    async def test_products_and_variations_are_imported_without_a_cost(self):
+        from app.services.pos import pipeline
+        with self.patched():
+            result = await pipeline.run_stream(str(self.org), await self.row(), 'catalog')
+        self.assertEqual(result['fetched'], 2)          # the simple product and one variation
+        rows = await self.pool.fetch(
+            'select name, sku, barcode, cost, price from products where org_id=$1 order by sku', self.org)
+        self.assertEqual([r['sku'] for r in rows], ['SOAP-1', 'ZA-250'])
+        self.assertEqual([str(r['barcode'] or '') for r in rows], ['6291000000011', '6291000000028'])
+        # No cost was stated by the source, so none was invented: the column keeps
+        # its own default and nothing claims the sale had a cost of zero.
+        self.assertTrue(all(Decimal(r['cost']) == 0 for r in rows))
+        self.assertEqual([Decimal(r['price']) for r in rows], [Decimal('9.000'), Decimal('5.000')])
+
+    async def test_a_second_pass_changes_nothing_and_an_edit_is_an_update(self):
+        from app.services.pos import pipeline
+        with self.patched():
+            first = await pipeline.run_stream(str(self.org), await self.row(), 'catalog')
+            again = await pipeline.run_stream(str(self.org), await self.row(), 'catalog')
+        self.assertEqual(first['imported'], 2)
+        self.assertEqual(again['imported'], 0)
+        self.assertEqual(again['skipped'], 2)           # same fingerprint, nothing rewritten
+        self.products = [{**self.products[0], 'price': '11.00',
+                          'date_modified_gmt': '2026-04-01T06:00:00'}, self.products[1]]
+        with self.patched():
+            third = await pipeline.run_stream(str(self.org), await self.row(), 'catalog')
+        self.assertEqual(third['updated'], 1)
+        self.assertEqual(await self.pool.fetchval(
+            "select price from products where org_id=$1 and sku='SOAP-1'", self.org), Decimal('11.000'))
+        self.assertEqual(await self.pool.fetchval(
+            'select count(*) from products where org_id=$1', self.org), 2)
+
+    async def test_an_excel_product_keeps_the_cost_its_owner_recorded(self):
+        """A match to a product IDRAK already holds must not touch its cost: the
+        WooCommerce event states no cost at all, so the stored one stands."""
+        from app.services.pos import pipeline
+        await self.pool.execute(
+            """insert into products(org_id, name, sku, cost, price)
+               values($1,'Olive soap','SOAP-1',4.250,9.000)""", self.org)
+        with self.patched():
+            await pipeline.run_stream(str(self.org), await self.row(), 'catalog')
+        row = await self.pool.fetchrow(
+            "select cost, price, pos_connection_id from products where org_id=$1 and sku='SOAP-1'", self.org)
+        self.assertEqual(Decimal(row['cost']), Decimal('4.250'))
+        self.assertEqual(await self.pool.fetchval(
+            "select count(*) from products where org_id=$1 and sku='SOAP-1'", self.org), 1)
+
+    async def test_the_catalogue_cursor_moves_and_the_order_checkpoint_does_not(self):
+        from app.services.pos import pipeline
+        with self.patched():
+            await pipeline.run_stream(str(self.org), await self.row(), 'catalog')
+        cursor = (await self.row())['cursor'] or {}
+        self.assertIn('catalog_updated_at_min', cursor)
+        self.assertNotIn('updated_at_min', cursor)
+
+
+class StockPassTests(SyncCase):
+    async def test_stock_is_set_where_the_store_manages_it(self):
+        from app.services.pos import pipeline
+        with self.patched():
+            await pipeline.run_stream(str(self.org), await self.row(), 'catalog')
+            result = await pipeline.run_stream(str(self.org), await self.row(), 'inventory')
+        self.assertEqual(result['fetched'], 2)
+        rows = await self.pool.fetch(
+            """select p.sku, il.quantity from inventory_levels il
+               join products p on p.id = il.product_id
+               where il.org_id=$1 order by p.sku""", self.org)
+        self.assertEqual([(r['sku'], Decimal(r['quantity'])) for r in rows],
+                         [('SOAP-1', Decimal('40.000')), ('ZA-250', Decimal('7.000'))])
+
+    async def test_an_unmanaged_product_gets_no_stock_row_at_all(self):
+        from app.services.pos import pipeline
+        self.products = [{**self.products[0], 'manage_stock': False, 'stock_status': 'outofstock',
+                          'stock_quantity': None}]
+        self.variations = []
+        with self.patched():
+            await pipeline.run_stream(str(self.org), await self.row(), 'catalog')
+            result = await pipeline.run_stream(str(self.org), await self.row(), 'inventory')
+        self.assertEqual(result['fetched'], 0)
+        self.assertEqual(await self.pool.fetchval(
+            'select count(*) from inventory_levels where org_id=$1', self.org), 0)
+
+    async def test_replaying_a_balance_does_not_adjust_stock_twice(self):
+        from app.services.pos import pipeline
+        with self.patched():
+            await pipeline.run_stream(str(self.org), await self.row(), 'catalog')
+            await pipeline.run_stream(str(self.org), await self.row(), 'inventory')
+            again = await pipeline.run_stream(str(self.org), await self.row(), 'inventory')
+        self.assertEqual(again['imported'], 0)
+        self.assertEqual(await self.pool.fetchval(
+            """select il.quantity from inventory_levels il join products p on p.id=il.product_id
+               where il.org_id=$1 and p.sku='SOAP-1'""", self.org), Decimal('40.000'))
+
+    async def test_a_new_balance_sets_the_level_rather_than_adding_to_it(self):
+        from app.services.pos import pipeline
+        with self.patched():
+            await pipeline.run_stream(str(self.org), await self.row(), 'catalog')
+            await pipeline.run_stream(str(self.org), await self.row(), 'inventory')
+            self.products = [{**self.products[0], 'stock_quantity': 31}, self.products[1]]
+            await pipeline.run_stream(str(self.org), await self.row(), 'inventory')
+        self.assertEqual(await self.pool.fetchval(
+            """select il.quantity from inventory_levels il join products p on p.id=il.product_id
+               where il.org_id=$1 and p.sku='SOAP-1'""", self.org), Decimal('31.000'))
+
+
+class SyncIsolationTests(SyncCase):
+    async def test_one_store_cannot_write_into_another_business(self):
+        from app.services.pos import pipeline
+        other = await self.pool.fetchval(
+            "insert into organizations(name, currency) values('Other co','JOD') returning id")
+        self.addAsyncCleanup(self.pool.execute, 'delete from organizations where id=$1', other)
+        self.addAsyncCleanup(self.pool.execute,
+                             'delete from pos_wc_credentials where org_id=$1', other)
+        with self.patched():
+            await pipeline.run_stream(str(self.org), await self.row(), 'catalog')
+        self.assertEqual(await self.pool.fetchval(
+            'select count(*) from products where org_id=$1', other), 0)
+        self.assertGreater(await self.pool.fetchval(
+            'select count(*) from products where org_id=$1', self.org), 0)
+
+    async def test_a_lease_that_has_moved_on_commits_nothing(self):
+        """The catalogue pass is fenced exactly like a sync window: a worker whose
+        connection has been disconnected under it writes nothing at all."""
+        from app.services.pos import jobs, pipeline, woocommerce
+        from app.services.pos.test_woocommerce import DOC_PRODUCT
+        row = await self.row()
+        row['_queue_lease'] = {'job_id': str(uuid.uuid4()), 'lease': 1}
+        await self.pool.execute("update pos_connections set status='disconnected' where id=$1",
+                                self.connection['connection_id'])
+        ev = woocommerce.product_event(DOC_PRODUCT)
+        with self.assertRaises(jobs.LostLease):
+            await pipeline.apply_events(str(self.org), row, [ev], catalogue=True)
+        self.assertEqual(await self.pool.fetchval(
+            'select count(*) from products where org_id=$1', self.org), 0)
+
+    async def test_the_queue_never_leases_a_disconnected_store(self):
+        """What keeps a disconnected store from being read is the queue: no job is
+        claimed for it, so the pass is never started in the first place."""
+        from app.services.pos import jobs
+        await self.pool.execute(
+            """update pos_connections set config = config || '{"autosync":"15m"}'::jsonb,
+                   status='disconnected' where id=$1""", self.connection['connection_id'])
+        self.assertIsNone(await jobs.enqueue_stream(str(self.org), self.connection['connection_id'],
+                                                    'catalog'))
+        self.assertEqual(await self.pool.fetchval(
+            'select count(*) from pos_jobs where org_id=$1', self.org), 0)
+
+
+class LoyverseRegressionTests(SyncCase):
+    async def test_the_loyverse_connection_is_untouched_by_all_of_this(self):
+        """The fixture's Loyverse connection must behave exactly as before: its
+        sales are not blocked, and nothing about WooCommerce reaches it."""
+        from app.services.pos import jobs, pipeline
+        self.assertFalse(pipeline.sales_blocked('loyverse'))
+        self.assertFalse(pipeline.sales_blocked('lab_pos'))
+        self.assertFalse(pipeline.sales_blocked('demo'))
+        self.assertTrue(pipeline.sales_blocked('woocommerce'))
+        job = await jobs.enqueue(str(self.org), str(self.connection_id))
+        self.assertIsNotNone(job)                       # a Loyverse sync still queues
+        row = dict(await self.pool.fetchrow(
+            'select * from pos_jobs where id=$1', job))
+        self.assertEqual(row['kind'], 'incremental')

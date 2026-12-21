@@ -78,6 +78,43 @@ def inclusive(**over) -> dict:
             'line_items': [{**li} for li in DOC_ORDER['line_items']], **over}
 
 
+# A simple product and a variable one, as the products endpoint reports them.
+DOC_PRODUCT = {
+    'id': 93, 'name': 'Olive soap', 'slug': 'olive-soap', 'type': 'simple', 'status': 'publish',
+    'date_created_gmt': '2026-01-05T08:00:00', 'date_modified_gmt': '2026-03-01T06:00:00',
+    'sku': 'SOAP-1', 'global_unique_id': '6291000000011', 'price': '9.00', 'regular_price': '9.00',
+    'sale_price': '', 'manage_stock': True, 'stock_quantity': 40, 'stock_status': 'instock',
+    'backorders': 'no', 'categories': [{'id': 9, 'name': 'Soap', 'slug': 'soap'}],
+    'tags': [], 'images': [], 'attributes': [], 'variations': [], 'meta_data': [],
+}
+
+DOC_VARIABLE = {
+    'id': 22, 'name': 'Zaatar jar', 'slug': 'zaatar', 'type': 'variable', 'status': 'publish',
+    'date_created_gmt': '2026-01-06T08:00:00', 'date_modified_gmt': '2026-03-01T06:30:00',
+    'sku': 'ZA', 'global_unique_id': '', 'price': '5.00', 'regular_price': '',
+    'manage_stock': True, 'stock_quantity': 12, 'stock_status': 'instock',
+    'categories': [{'id': 10, 'name': 'Pantry', 'slug': 'pantry'}],
+    'attributes': [{'id': 1, 'name': 'Size', 'position': 0, 'visible': True, 'variation': True,
+                    'options': ['250g', '500g']}],
+    'variations': [23, 24], 'meta_data': [],
+}
+
+DOC_VARIATION = {
+    'id': 23, 'date_created_gmt': '2026-01-06T08:00:00', 'date_modified_gmt': '2026-03-01T06:30:00',
+    'sku': 'ZA-250', 'global_unique_id': '6291000000028', 'price': '5.00', 'regular_price': '5.00',
+    'status': 'publish', 'manage_stock': True, 'stock_quantity': 7, 'stock_status': 'instock',
+    'attributes': [{'id': 1, 'name': 'Size', 'option': '250g'}], 'meta_data': [],
+}
+
+
+def product(**over) -> dict:
+    return {**DOC_PRODUCT, **over}
+
+
+def variation(**over) -> dict:
+    return {**DOC_VARIATION, **over}
+
+
 class GuardTests(unittest.TestCase):
     """Every rule the brief sets for a merchant-supplied address."""
 
@@ -271,11 +308,9 @@ class ClientTests(unittest.TestCase):
         with self.assertRaises(model.InvalidEvent):
             events[1].validate()       # the mismatching one is reportable, not importable
 
-    def test_incremental_sync_is_not_pretended_to_exist(self):
+    def test_initial_import_runs_through_the_cursor_not_a_separate_pass(self):
         adapter = woo.WooCommerceAdapter(f'https://{STORE}', 'ck', 'cs', {},
-                                         transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})))
-        with self.assertRaises(NotImplementedError):
-            adapter.fetch_changes(None)
+                                         transport=httpx.MockTransport(lambda r: httpx.Response(200, json=[])))
         self.assertEqual(adapter.initial_events(), [])
 
 
@@ -570,3 +605,320 @@ class IntentTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class IncrementalTests(unittest.TestCase):
+    """T3.3: windows, overlap, checkpoints, refunds and update detection."""
+
+    def _adapter(self, handler, config=None, cursor=None, **kw):
+        now = dt.datetime(2026, 3, 10, 12, 0, tzinfo=dt.timezone.utc)
+        adp = woo.WooCommerceAdapter(f'https://{STORE}', 'ck', 'cs', config or {},
+                                     transport=httpx.MockTransport(handler),
+                                     now=lambda: now, **kw)
+        return adp, now
+
+    def _ctx(self, cursor=None, config=None):
+        from app.services.pos import adapter as ad
+        return ad.AdapterContext(org_id='org', config=config or {}, cursor=cursor or {})
+
+    def test_a_window_is_read_whole_and_the_checkpoint_is_the_window_end(self):
+        seen = []
+
+        def handler(request):
+            seen.append(dict(request.url.params))
+            if request.url.path.endswith('/orders'):
+                page = int(request.url.params.get('page', 1))
+                if page == 1:
+                    rows = [order(id=700 + i, number=str(700 + i)) for i in range(woo.PER_PAGE)]
+                    return httpx.Response(200, json=rows, headers={'X-WP-TotalPages': '2'})
+                return httpx.Response(200, json=[order(id=999, number='999')],
+                                      headers={'X-WP-TotalPages': '2'})
+            return httpx.Response(200, json=[])
+
+        adp, now = self._adapter(handler, config={'import_since': '2026-03-09T12:00:00'})
+        events, cursor = adp.fetch_changes(self._ctx(config={'import_since': '2026-03-09T12:00:00'}))
+        self.assertEqual(len(events), woo.PER_PAGE + 1)        # both pages, nothing lost
+        self.assertEqual(cursor['updated_at_min'], '2026-03-10T12:00:00')
+        self.assertFalse(adp.has_more)
+        self.assertEqual(seen[0]['dates_are_gmt'], 'true')
+        self.assertEqual(seen[0]['orderby'], 'modified')
+        self.assertEqual(seen[0]['order'], 'asc')
+
+    def test_the_next_run_re_enters_the_window_by_the_overlap(self):
+        windows = []
+
+        def handler(request):
+            windows.append((request.url.params.get('modified_after'),
+                            request.url.params.get('modified_before')))
+            return httpx.Response(200, json=[])
+
+        adp, now = self._adapter(handler)
+        _, cursor = adp.fetch_changes(self._ctx(cursor={'updated_at_min': '2026-03-10T11:00:00'}))
+        self.assertEqual(windows[0][0], '2026-03-10T10:55:00')   # five minutes before the checkpoint
+        self.assertEqual(cursor['updated_at_min'], '2026-03-10T12:00:00')
+
+    def test_the_overlap_never_reaches_behind_the_history_the_owner_chose(self):
+        windows = []
+
+        def handler(request):
+            windows.append(request.url.params.get('modified_after'))
+            return httpx.Response(200, json=[])
+
+        adp, _ = self._adapter(handler)
+        adp.fetch_changes(self._ctx(cursor={'updated_at_min': '2026-03-10T11:00:00'},
+                                    config={'import_since': '2026-03-10T10:58:00'}))
+        self.assertEqual(windows[0], '2026-03-10T10:58:00')
+
+    def test_a_long_history_is_walked_in_windows_and_asks_to_be_resumed(self):
+        def handler(request):
+            return httpx.Response(200, json=[])
+
+        adp, _ = self._adapter(handler, config={'import_since': '2020-01-01T00:00:00'},
+                               single_window=True)
+        _, cursor = adp.fetch_changes(self._ctx(config={'import_since': '2020-01-01T00:00:00'}))
+        self.assertTrue(adp.has_more)                     # one window per lease, then requeue
+        self.assertEqual(cursor['updated_at_min'], '2020-01-08T00:00:00')
+
+    def test_a_refund_is_read_from_its_own_endpoint_and_only_once(self):
+        calls = []
+
+        def handler(request):
+            calls.append(request.url.path)
+            if request.url.path.endswith('/refunds'):
+                return httpx.Response(200, json=[DOC_REFUND])
+            if request.url.path.endswith('/orders'):
+                return httpx.Response(200, json=[order(refunds=[{'id': 801, 'reason': 'Damaged',
+                                                                 'total': '-20.88'}])])
+            return httpx.Response(200, json=[])
+
+        adp, _ = self._adapter(handler, config={'import_since': '2026-03-09T12:00:00'})
+        events, _ = adp.fetch_changes(self._ctx(config={'import_since': '2026-03-09T12:00:00'}))
+        kinds = [(e.external_id, e.payload.status) for e in events]
+        self.assertIn(('727-r801', 'returned'), kinds)
+        self.assertEqual(sum(1 for c in calls if c.endswith('/refunds')), 1)
+
+    def test_an_order_with_no_refunds_costs_no_extra_request(self):
+        calls = []
+
+        def handler(request):
+            calls.append(request.url.path)
+            if request.url.path.endswith('/orders'):
+                return httpx.Response(200, json=[order()])
+            return httpx.Response(200, json=[])
+
+        adp, _ = self._adapter(handler, config={'import_since': '2026-03-09T12:00:00'})
+        adp.fetch_changes(self._ctx(config={'import_since': '2026-03-09T12:00:00'}))
+        self.assertFalse([c for c in calls if c.endswith('/refunds')])
+
+    def test_an_edited_order_keeps_its_identity_and_changes_its_fingerprint(self):
+        first = woo.map_order(order(), branch='Online', store_id=STORE)
+        edited = woo.map_order(order(status='cancelled'), branch='Online', store_id=STORE)
+        self.assertEqual(first.external_id, edited.external_id)
+        self.assertNotEqual(first.content_hash(), edited.content_hash())
+        self.assertEqual(edited.payload.status, 'void')
+
+    def test_a_cancellation_is_asked_for_so_it_cannot_stay_a_live_sale(self):
+        self.assertIn('cancelled', woo.ELIGIBLE_STATUSES)
+        self.assertIn('refunded', woo.ELIGIBLE_STATUSES)
+        self.assertIn('completed', woo.ELIGIBLE_STATUSES)
+        self.assertNotIn('pending', woo.ELIGIBLE_STATUSES)
+
+    def test_an_unmappable_order_is_reported_not_dropped(self):
+        def handler(request):
+            if request.url.path.endswith('/orders'):
+                return httpx.Response(200, json=[order(total='99.00')])
+            return httpx.Response(200, json=[])
+
+        adp, _ = self._adapter(handler, config={'import_since': '2026-03-09T12:00:00'})
+        events, _ = adp.fetch_changes(self._ctx(config={'import_since': '2026-03-09T12:00:00'}))
+        self.assertEqual(len(events), 1)
+        with self.assertRaises(model.InvalidEvent):
+            events[0].validate()
+
+    def test_a_temporary_store_failure_leaves_the_checkpoint_alone(self):
+        from app.services.pos.woocommerce import SourceTemporaryError
+        adp, _ = self._adapter(lambda r: httpx.Response(503),
+                               config={'import_since': '2026-03-09T12:00:00'})
+        with self.assertRaises(SourceTemporaryError):
+            adp.fetch_changes(self._ctx(config={'import_since': '2026-03-09T12:00:00'}))
+
+    def test_a_revoked_key_is_an_auth_failure_not_a_retry(self):
+        from app.services.pos.woocommerce import SourceAuthError
+        adp, _ = self._adapter(lambda r: httpx.Response(401),
+                               config={'import_since': '2026-03-09T12:00:00'})
+        with self.assertRaises(SourceAuthError):
+            adp.fetch_changes(self._ctx(config={'import_since': '2026-03-09T12:00:00'}))
+
+
+class CatalogueTests(unittest.TestCase):
+    """T3.4: products, variations, and stock only where the store keeps it."""
+
+    def _adapter(self, handler, config=None):
+        return woo.WooCommerceAdapter(f'https://{STORE}', 'ck', 'cs', config or {'branch_name': 'Online'},
+                                      transport=httpx.MockTransport(handler),
+                                      now=lambda: dt.datetime(2026, 3, 10, 12, 0, tzinfo=dt.timezone.utc))
+
+    def _ctx(self, cursor=None):
+        from app.services.pos import adapter as ad
+        return ad.AdapterContext(org_id='org', config={}, cursor=cursor or {})
+
+    def _catalogue(self, request):
+        if '/variations' in request.url.path:
+            return httpx.Response(200, json=[variation(), variation(id=24, sku='ZA-500',
+                                                                    global_unique_id='',
+                                                                    stock_quantity=5,
+                                                                    attributes=[{'id': 1, 'name': 'Size',
+                                                                                 'option': '500g'}])])
+        if request.url.path.endswith('/products'):
+            return httpx.Response(200, json=[product(), DOC_VARIABLE])
+        return httpx.Response(200, json=[])
+
+    def test_a_simple_product_maps_with_its_sku_barcode_and_category(self):
+        ev = woo.product_event(product())
+        self.assertEqual(ev.external_id, '93')
+        self.assertEqual(ev.payload.product.sku, 'SOAP-1')
+        self.assertEqual(ev.payload.product.barcode, '6291000000011')
+        self.assertEqual(ev.payload.product.category, 'Soap')
+        self.assertEqual(ev.payload.price, Decimal('9.00'))
+
+    def test_no_cost_is_ever_invented_for_a_catalogue_product(self):
+        self.assertIsNone(woo.product_event(product()).payload.cost)
+        self.assertIsNone(woo.product_event(variation(), parent=DOC_VARIABLE).payload.cost)
+
+    def test_a_variable_parent_is_not_sellable_and_its_variations_are(self):
+        self.assertIsNone(woo.product_event(DOC_VARIABLE))
+        ev = woo.product_event(variation(), parent=DOC_VARIABLE)
+        self.assertEqual(ev.external_id, '23')          # the id an order line carries
+        self.assertEqual(ev.payload.product.name, 'Zaatar jar — 250g')
+        self.assertEqual(ev.payload.product.category, 'Pantry')
+
+    def test_a_draft_product_is_not_in_the_catalogue_yet(self):
+        self.assertIsNone(woo.product_event(product(status='draft')))
+        self.assertIsNone(woo.product_event(product(status='pending')))
+        self.assertIsNotNone(woo.product_event(product(status='private')))
+
+    def test_a_product_without_an_id_or_a_name_is_refused(self):
+        with self.assertRaises(model.InvalidEvent):
+            woo.product_event(product(id=0))
+        with self.assertRaises(model.InvalidEvent):
+            woo.product_event(product(name=''))
+        with self.assertRaises(model.InvalidEvent):
+            woo.product_event(product(price='nine'))
+
+    def test_the_catalogue_pass_expands_variations_and_keeps_its_own_cursor(self):
+        adp = self._adapter(self._catalogue)
+        events, cursor = adp.fetch_catalog(self._ctx())
+        ids = sorted(e.external_id for e in events)
+        self.assertEqual(ids, ['23', '24', '93'])        # the variable parent itself is not one
+        self.assertIn('catalog_updated_at_min', cursor)
+        self.assertNotIn('updated_at_min', cursor)       # the order checkpoint is untouched
+
+    def test_the_catalogue_pass_asks_only_for_what_changed(self):
+        seen = []
+
+        def handler(request):
+            if request.url.path.endswith('/products'):
+                seen.append(dict(request.url.params))
+            return self._catalogue(request)
+
+        adp = self._adapter(handler)
+        adp.fetch_catalog(self._ctx(cursor={'catalog_updated_at_min': '2026-03-01T00:00:00'}))
+        self.assertEqual(seen[0]['modified_after'], '2026-03-01T00:00:00')
+        self.assertEqual(seen[0]['dates_are_gmt'], 'true')
+
+    # -- stock -----------------------------------------------------------
+    def test_stock_is_read_only_where_the_store_manages_it(self):
+        self.assertEqual(woo.stock_quantity(product()), Decimal('40'))
+        self.assertIsNone(woo.stock_quantity(product(manage_stock=False, stock_status='instock')))
+
+    def test_an_unmanaged_product_is_never_recorded_as_zero(self):
+        row = product(manage_stock=False, stock_status='outofstock', stock_quantity=None)
+        self.assertIsNone(woo.stock_quantity(row))
+        self.assertIsNone(woo.stock_event(row, branch='Online', store_id=STORE))
+
+    def test_a_managed_product_with_no_number_is_unknown_not_zero(self):
+        self.assertIsNone(woo.stock_quantity(product(manage_stock=True, stock_quantity=None)))
+
+    def test_a_variation_can_defer_its_stock_to_its_parent(self):
+        var = variation(manage_stock='parent', stock_quantity=None)
+        self.assertEqual(woo.stock_quantity(var, DOC_VARIABLE), Decimal('12'))
+        self.assertIsNone(woo.stock_quantity(var, {**DOC_VARIABLE, 'manage_stock': False}))
+        self.assertIsNone(woo.stock_quantity(var, None))
+
+    def test_a_balance_sets_the_level_and_is_keyed_by_store_and_product(self):
+        ev = woo.stock_event(product(), branch='Online', store_id=STORE)
+        self.assertEqual(ev.type, model.EVENT_INVENTORY)
+        self.assertTrue(ev.payload.absolute)
+        self.assertEqual(ev.external_id, f'{STORE}:93')
+        self.assertEqual(ev.payload.delta, Decimal('40'))
+        self.assertEqual(ev.payload.branch, 'Online')
+
+    def test_replaying_the_same_balance_is_the_same_fingerprint(self):
+        when = dt.datetime(2026, 3, 10, 12, 0, tzinfo=dt.timezone.utc)
+        a = woo.stock_event(product(), branch='Online', store_id=STORE, checked_at=when)
+        b = woo.stock_event(product(), branch='Online', store_id=STORE, checked_at=when)
+        self.assertEqual(a.content_hash(), b.content_hash())
+        c = woo.stock_event(product(stock_quantity=39), branch='Online', store_id=STORE, checked_at=when)
+        self.assertNotEqual(a.content_hash(), c.content_hash())
+
+    def test_the_stock_pass_covers_the_catalogue_and_skips_the_unmanaged(self):
+        def handler(request):
+            if '/variations' in request.url.path:
+                return httpx.Response(200, json=[variation(),
+                                                 variation(id=24, manage_stock=False,
+                                                           stock_status='outofstock')])
+            if request.url.path.endswith('/products'):
+                return httpx.Response(200, json=[product(), DOC_VARIABLE,
+                                                 product(id=94, sku='X', manage_stock=False)])
+            return httpx.Response(200, json=[])
+
+        adp = self._adapter(handler)
+        events, cursor = adp.fetch_inventory(self._ctx())
+        self.assertEqual(sorted(e.external_id for e in events), [f'{STORE}:23', f'{STORE}:93'])
+        self.assertIn('inventory_checked_at', cursor)
+        self.assertNotIn('updated_at_min', cursor)
+
+
+class WebhookTests(unittest.TestCase):
+    """T3.3: receiving a delivery a read-only key could never have registered."""
+
+    def _adapter(self):
+        return woo.WooCommerceAdapter(f'https://{STORE}', 'ck', 'cs', {},
+                                      transport=httpx.MockTransport(lambda r: httpx.Response(200, json=[])))
+
+    def _sign(self, body: bytes, secret: str) -> str:
+        import base64 as b64
+        import hashlib
+        import hmac as h
+        return b64.b64encode(h.new(secret.encode(), body, hashlib.sha256).digest()).decode()
+
+    def test_a_correctly_signed_delivery_verifies(self):
+        body = b'{"id":727}'
+        self.assertTrue(woo.verify_signature(body, 'sh_secret', self._sign(body, 'sh_secret')))
+
+    def test_a_tampered_body_or_a_wrong_secret_does_not(self):
+        body = b'{"id":727}'
+        sig = self._sign(body, 'sh_secret')
+        self.assertFalse(woo.verify_signature(b'{"id":728}', 'sh_secret', sig))
+        self.assertFalse(woo.verify_signature(body, 'other', sig))
+
+    def test_without_a_secret_nothing_verifies(self):
+        body = b'{"id":727}'
+        self.assertFalse(woo.verify_signature(body, '', self._sign(body, 'sh_secret')))
+        self.assertFalse(woo.verify_signature(body, 'sh_secret', ''))
+        self.assertFalse(woo.verify_signature(body, 'sh_secret', 'not base64!!'))
+
+    def test_only_the_documented_order_topics_are_accepted(self):
+        adp, body, secret = self._adapter(), b'{"id":727}', 'sh_secret'
+        sig = self._sign(body, secret)
+        for topic in woo.WEBHOOK_TOPICS:
+            self.assertTrue(adp.verify_webhook({'X-WC-Webhook-Topic': topic,
+                                                'X-WC-Webhook-Signature': sig}, body, secret))
+        self.assertFalse(adp.verify_webhook({'X-WC-Webhook-Topic': 'customer.created',
+                                             'X-WC-Webhook-Signature': sig}, body, secret))
+
+    def test_header_case_does_not_matter_and_a_missing_signature_fails(self):
+        adp, body, secret = self._adapter(), b'{"id":727}', 'sh_secret'
+        self.assertTrue(adp.verify_webhook({'x-wc-webhook-signature': self._sign(body, secret)},
+                                           body, secret))
+        self.assertFalse(adp.verify_webhook({}, body, secret))
