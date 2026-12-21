@@ -22,13 +22,12 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import os
-import re
 import uuid
 from decimal import Decimal
 
 from ... import db
 from ...cleaning.arabic import match_key
-from . import model, sync_logic, registry
+from . import identity, model, sync_logic, registry
 
 AMMAN = model.AMMAN
 
@@ -45,13 +44,6 @@ def _seed_for(identity: str) -> int:
     بيانات الموصّل التجريبي ثابتة تماماً عبر قطع الاتصال وإعادته."""
     digest = hashlib.sha256((identity or "0").encode("utf-8")).hexdigest()
     return int(digest[:12], 16)
-
-
-def _valid_barcode(value: str | None) -> bool:
-    if not value:
-        return False
-    digits = re.sub(r"\D", "", value)
-    return 8 <= len(digits) <= 14 and len(set(digits)) > 1
 
 
 def build_adapter(connection: dict, org_id: str, now: dt.datetime | None = None):
@@ -105,9 +97,21 @@ def build_adapter(connection: dict, org_id: str, now: dt.datetime | None = None)
 
 async def _adapter_for(connection, org_id):
     if connection['provider_code'] == 'loyverse':
-        from . import loyverse, loyverse_oauth
+        import anyio
+        import time
+        from . import jobs, loyverse, loyverse_oauth
+
+        deadline = time.monotonic() + 200
+
+        def reserve_request():
+            if time.monotonic() >= deadline:
+                raise loyverse.SourceTemporaryError("Loyverse window timed out")
+            anyio.from_thread.run(jobs.reserve_loyverse_request, org_id, connection['account_ref'])
+
         token = await loyverse_oauth.access_token(connection, org_id)
-        return loyverse.LoyverseAdapter(token, connection.get('config') or {})
+        return loyverse.LoyverseAdapter(token, connection.get('config') or {},
+                                        before_request=reserve_request,
+                                        single_window=bool(connection.get('_queue_lease')))
     if connection['provider_code'] == 'lab_web' and (connection.get('config') or {}).get('store_api_key'):
         from . import store_key
         from .adapter import SourceTemporaryError
@@ -128,81 +132,30 @@ def _lab_shop(cfg) -> bool:
 
 
 async def _lock_paired_source(c, connection, org_id):
+    # A worker, a webhook and a manual pull can overlap. Serialize the
+    # read/decide/write sequence even when a source record does not exist yet.
     if _lab_shop(connection.get('config') or {}):
-        # Both channels resolve shared organization products. Serialize them
-        # together, including two shops belonging to the same organization.
-        identity = f"lab-events:{org_id}"
-        await c.execute('SELECT pg_advisory_xact_lock(hashtext($1))', identity)
-
-
-# --------------------------------------------------------------------------
-# resolvers: ربط الإشارات (اسم/باركود/هاتف) بمعرّفات إدراك داخل المؤسسة.
-# كلّها تعمل داخل نفس المعاملة (conn c) ومقيّدة بـ org_id.
-# --------------------------------------------------------------------------
-async def _resolve_branch(c, org_id: str, name: str | None, cache: dict) -> str | None:
-    if not name:
-        return None
-    k = match_key(name)
-    if k in cache:
-        return cache[k]
-    row = await c.fetchrow("select id from branches where org_id=$1 and lower(name)=lower($2) limit 1", org_id, name)
-    bid = row["id"] if row else await c.fetchval(
-        "insert into branches(org_id,name,name_ar) values($1,$2,$2) returning id", org_id, name)
-    cache[k] = bid
-    return bid
+        lock_key = f"lab-events:{org_id}"
+    else:
+        account = connection.get('account_ref') or 'default'
+        lock_key = f"pos-events:{org_id}:{connection['provider_code']}:{account}"
+    await c.execute('SELECT pg_advisory_xact_lock(hashtext($1))', lock_key)
 
 
 async def _resolve_employee(c, org_id: str, branch_id, name: str | None, cache: dict) -> str | None:
     if not name:
         return None
-    k = match_key(name)
+    k = ("employee", branch_id, match_key(name))
     if k in cache:
         return cache[k]
-    row = await c.fetchrow("select id from employees where org_id=$1 and lower(full_name)=lower($2) limit 1", org_id, name)
+    row = await c.fetchrow(
+        "select id from employees where org_id=$1 and lower(full_name)=lower($2) and branch_id=$3 limit 1",
+        org_id, name, branch_id)
     eid = row["id"] if row else await c.fetchval(
         "insert into employees(org_id,branch_id,full_name,full_name_ar,job_title) values($1,$2,$3,$3,'cashier') returning id",
         org_id, branch_id, name)
     cache[k] = eid
     return eid
-
-
-async def _resolve_customer(c, org_id: str, phone: str | None) -> str | None:
-    if not phone:
-        return None
-    return await c.fetchval("select id from customers where org_id=$1 and phone=$2 limit 1", org_id, phone)
-
-
-async def _resolve_product(c, org_id: str, connection_id: str, pref: "model.ProductRef",
-                           price: Decimal | None, cost: Decimal | None, cache: dict) -> str:
-    """يطابق الصنف بالباركود ثم بالاسم داخل المؤسسة، وينشئه إن لزم مع وسم
-    مصدره (pos_connection_id). يُبقي السعر/التكلفة إن عُرفت."""
-    bc = re.sub(r"\D", "", pref.barcode) if _valid_barcode(pref.barcode) else None
-    sku = (pref.sku or "").strip() or None
-    if bc:
-        key = ("bc", bc)
-    elif sku:
-        key = ("sku", sku.lower())
-    else:
-        key = ("nm", match_key(pref.name))
-    if key in cache:
-        return cache[key]
-    row = None
-    if bc:
-        row = await c.fetchrow("select id from products where org_id=$1 and barcode=$2 limit 1", org_id, bc)
-    if row is None and sku:
-        row = await c.fetchrow("select id from products where org_id=$1 and lower(sku)=lower($2) limit 1", org_id, sku)
-    if row is None:
-        row = await c.fetchrow("select id from products where org_id=$1 and lower(name)=lower($2) limit 1", org_id, pref.name)
-    if row is not None:
-        cache[key] = row["id"]
-        return row["id"]
-    pid = await c.fetchval(
-        """insert into products(org_id,name,name_ar,sku,barcode,cost,price,pos_connection_id)
-           values($1,$2,$3,$4,$5,$6,$7,$8) returning id""",
-        org_id, pref.name, pref.name_ar, pref.sku, bc,
-        cost if cost is not None else Decimal("0"), price if price is not None else Decimal("0"), connection_id)
-    cache[key] = pid
-    return pid
 
 
 # --------------------------------------------------------------------------
@@ -273,7 +226,7 @@ async def _reverse_prior_sale_inventory(c, org_id: str, sale_id: str) -> None:
 # apply: كتابة السجلّ القانوني لحدث واحد (داخل المعاملة).
 # --------------------------------------------------------------------------
 async def _apply_sale(c, org_id: str, connection_id: str, ev: "model.Event",
-                      prev_internal_id: str | None, caches: dict,
+                      prev_internal_id: str | None, resolver: identity.Resolver,
                       channel: str | None = None, adjust_inventory: bool = True) -> str:
     """يُدرج/يعيد إدراج فاتورة وبنودها ذرّيّاً. عند التحديث يعكس أثر المخزون
     القديم ويحذف النسخة السابقة (cascade على البنود) ثم يعيد البناء ويطبّق أثر
@@ -286,10 +239,14 @@ async def _apply_sale(c, org_id: str, connection_id: str, ev: "model.Event",
     if prev_internal_id:
         if adjust_inventory:
             await _reverse_prior_sale_inventory(c, org_id, prev_internal_id)
-        await c.execute("delete from sales where id=$1 and org_id=$2", prev_internal_id, org_id)
-    branch_id = await _resolve_branch(c, org_id, sale.branch, caches["branch"])
-    emp_id = await _resolve_employee(c, org_id, branch_id, sale.cashier, caches["emp"])
-    cust_id = await _resolve_customer(c, org_id, sale.customer_phone)
+        await c.execute("delete from sales where id=$1 and org_id=$2 and pos_connection_id is not null",
+                        prev_internal_id, org_id)
+    branch_id = await resolver.branch(c, sale)
+    # Attribution follows the cashier name the source gives, scoped to this
+    # organization and the resolved branch. A source that names nobody leaves
+    # the sale unattributed rather than guessing.
+    emp_id = await _resolve_employee(c, org_id, branch_id, sale.cashier, resolver.cache)
+    cust_id = await resolver.customer(c, sale)
     sold_at = model._to_utc(sale.occurred_at)
     status = "returned" if ev.type == model.EVENT_REFUND else ("void" if ev.type == model.EVENT_SALE_VOID else "completed")
     sid = uuid.uuid4()
@@ -301,7 +258,7 @@ async def _apply_sale(c, org_id: str, connection_id: str, ev: "model.Event",
         sale.subtotal(), sale.discount, sale.tax, sale.total(), sale.payment_method, status, connection_id, channel)
     item_recs, inv_lines = [], []
     for line in sale.lines:
-        pid = await _resolve_product(c, org_id, connection_id, line.product, line.unit_price, line.unit_cost, caches["prod"])
+        pid = await resolver.product(c, line.product, price=line.unit_price, cost=line.unit_cost)
         item_recs.append((uuid.uuid4(), org_id, sid, pid, line.quantity, line.unit_price,
                           line.unit_cost, line.discount, line.line_total()))
         inv_lines.append((pid, line.quantity))
@@ -314,26 +271,26 @@ async def _apply_sale(c, org_id: str, connection_id: str, ev: "model.Event",
     return str(sid)
 
 
-async def _apply_product(c, org_id: str, connection_id: str, ev: "model.Event", caches: dict) -> str:
+async def _apply_product(c, org_id: str, connection_id: str, ev: "model.Event", resolver: identity.Resolver):
     pu: model.ProductUpdate = ev.payload
-    pid = await _resolve_product(c, org_id, connection_id, pu.product, pu.price, pu.cost, caches["prod"])
-    sets, args = [], []
-    if pu.cost is not None:
-        args.append(pu.cost); sets.append(f"cost=${len(args) + 2}")
-    if pu.price is not None:
-        args.append(pu.price); sets.append(f"price=${len(args) + 2}")
-    if sets:
-        await c.execute(f"update products set {', '.join(sets)} where id=$1 and org_id=$2", pid, org_id, *args)
+    pid = await resolver.product(c, pu.product, product_id=pu.external_id, price=pu.price, cost=pu.cost)
+    if pu.cost is not None or pu.price is not None:
+        # A match may link to an Excel product or another source's catalogue.
+        # Only the owning connection may edit price or cost.
+        await c.execute(
+            """update products set cost=coalesce($4,cost), price=coalesce($5,price)
+               where id=$1 and org_id=$2 and pos_connection_id=$3""",
+            pid, org_id, connection_id, pu.cost, pu.price)
     return pid
 
 
-async def _apply_inventory(c, org_id: str, connection_id: str, ev: "model.Event", caches: dict) -> str:
+async def _apply_inventory(c, org_id: str, ev: "model.Event", resolver: identity.Resolver) -> str:
     """حركة مخزون صريحة (رصيد افتتاحي أو تسوية). تحرّك الكمية بالدلتا على
     inventory_levels الموجود؛ كل حركة لها external_id فريد فتُطبَّق مرّة واحدة
     (idempotent عبر خريطة المصدر)."""
     mv: model.InventoryMovement = ev.payload
-    branch_id = await _resolve_branch(c, org_id, mv.branch, caches["branch"])
-    pid = await _resolve_product(c, org_id, connection_id, mv.product, None, None, caches["prod"])
+    branch_id = await resolver.branch(c, mv)
+    pid = await resolver.product(c, mv.product)
     if getattr(mv, "absolute", False):
         inv_id = await _set_inventory(c, org_id, branch_id, pid, Decimal(mv.delta))
     else:
@@ -352,50 +309,75 @@ async def _process_event(c, p: dict, ev: "model.Event", counts, job_id) -> None:
         p = {**p, 'provider_code': 'lab_inventory'}
     try:
         ev.validate()
-    except model.InvalidEvent as exc:
-        counts.failed += 1
-        await _record_error(c, org_id, connection_id, job_id, ev, str(exc))
-        return
-    try:
-        chash = ev.content_hash()
-        # هوية المصدر الثابتة (مستقلّة عن connection_id) ومميَّزة بالكيان لا بنوع
-        # الحدث: بيع الفاتورة ومرتجعها وإلغاؤها تشترك في سجلّ واحد فلا ازدواج.
-        ent = ev.entity()
-        existing = await c.fetchrow(
-            "select id, connection_id, entity, internal_id, content_hash, source_version"
-            " from pos_source_records"
-            " where org_id=$1 and provider_code=$2 and account_ref=$3 and entity=$4 and external_id=$5",
-            org_id, p["provider_code"], p["account_ref"], ent, ev.external_id)
-        prior = sync_logic.ExistingRecord(existing["content_hash"], existing["source_version"] or "") if existing else None
-        action = sync_logic.decide(prior, chash, ev.version_key())
-        if action in (sync_logic.SKIP_DUPLICATE, sync_logic.SKIP_STALE):
-            if existing and str(existing["connection_id"]) != connection_id:
-                await _adopt(c, org_id, connection_id, existing)
-            counts.record(action)
-            return
-        prev_internal = existing["internal_id"] if existing else None
-        if ev.type in (model.EVENT_SALE, model.EVENT_REFUND):
-            internal_id = await _apply_sale(c, org_id, connection_id, ev, prev_internal, p["caches"],
-                                            channel=p["channel"], adjust_inventory=p["adjust_inv"])
-        elif ev.type == model.EVENT_SALE_VOID:
-            if prev_internal:
-                if p["adjust_inv"]:
-                    await _reverse_prior_sale_inventory(c, org_id, prev_internal)
-                await c.execute("update sales set status='void', pos_connection_id=$3 where id=$1 and org_id=$2",
-                                prev_internal, org_id, connection_id)
-            internal_id = prev_internal or ""
-        elif ev.type == model.EVENT_PRODUCT:
-            internal_id = await _apply_product(c, org_id, connection_id, ev, p["caches"])
-        elif ev.type == model.EVENT_INVENTORY:
-            internal_id = await _apply_inventory(c, org_id, connection_id, ev, p["caches"])
-        else:
-            counts.failed += 1
-            return
-        await _upsert_source_record(c, org_id, connection_id, p["provider_code"], p["account_ref"], ev, internal_id, chash)
+        # A failed line must roll back the whole receipt, including any
+        # earlier links, sale replacement and associated inventory reversal.
+        async with c.transaction():
+            action = await _persist_event(c, p, ev)
         counts.record(action)
-    except Exception as exc:  # فشل غير متوقّع لحدث واحد: سجّله وأكمل
+    except Exception as exc:
+        p["resolver"].cache.clear()
         counts.failed += 1
-        await _record_error(c, org_id, connection_id, job_id, ev, f"apply error: {exc}")
+        message = str(exc) if isinstance(exc, (identity.Conflict, model.InvalidEvent)) else "event apply failed"
+        error_id = await _record_error(c, org_id, connection_id, job_id, ev, message)
+        if isinstance(exc, identity.Conflict):
+            await c.execute(
+                """insert into pos_conflicts(org_id,connection_id,event_type,external_id,kind,reference_id,reason,sync_error_id)
+                   values($1,$2,$3,$4,$5,$6,$7,$8)
+                   on conflict (connection_id,event_type,external_id) where status='open'
+                   do update set kind=excluded.kind, reference_id=excluded.reference_id,
+                                 reason=excluded.reason, sync_error_id=excluded.sync_error_id""",
+                org_id, connection_id, ev.type, ev.external_id, exc.kind, exc.reference_id, message, error_id)
+
+
+async def _persist_event(c, p: dict, ev: model.Event) -> str:
+    org_id, connection_id = p["org_id"], p["connection_id"]
+    chash = ev.content_hash()
+    # The source account and entity are stable across reconnects and voids.
+    ent = ev.entity()
+    existing = await c.fetchrow(
+        "select id, connection_id, entity, internal_id, content_hash, source_version"
+        " from pos_source_records"
+        " where org_id=$1 and provider_code=$2 and account_ref=$3 and entity=$4 and external_id=$5",
+        org_id, p["provider_code"], p["account_ref"], ent, ev.external_id)
+    prior = sync_logic.ExistingRecord(existing["content_hash"], existing["source_version"] or "") if existing else None
+    action = sync_logic.decide(prior, chash, ev.version_key())
+    if (action == sync_logic.UPDATE and p["provider_code"] == "loyverse"
+            and prior.content_hash == ev.content_hash(legacy_receipt=True)):
+        # Do not rewrite previously imported sales just because the adapter
+        # now carries identifiers that the original receipt hash omitted.
+        action = sync_logic.SKIP_DUPLICATE
+    if action in (sync_logic.SKIP_DUPLICATE, sync_logic.SKIP_STALE):
+        if existing and str(existing["connection_id"]) != connection_id:
+            await _adopt(c, org_id, connection_id, existing)
+        return action
+    prev_internal = existing["internal_id"] if existing else None
+    if prev_internal and ent == "sales":
+        owner = await c.fetchval(
+            "select pos_connection_id from sales where id=$1 and org_id=$2 for update", prev_internal, org_id)
+        if owner != existing["connection_id"]:
+            raise identity.Conflict("sale", "invalid_sale_owner", ev.external_id)
+    if ev.type in (model.EVENT_SALE, model.EVENT_REFUND):
+        internal_id = await _apply_sale(c, org_id, connection_id, ev, prev_internal, p["resolver"],
+                                        channel=p["channel"], adjust_inventory=p["adjust_inv"])
+    elif ev.type == model.EVENT_SALE_VOID:
+        if prev_internal:
+            if p["adjust_inv"]:
+                await _reverse_prior_sale_inventory(c, org_id, prev_internal)
+            await c.execute("update sales set status='void', pos_connection_id=$3 where id=$1 and org_id=$2",
+                            prev_internal, org_id, connection_id)
+        internal_id = prev_internal or ""
+    elif ev.type == model.EVENT_PRODUCT:
+        internal_id = await _apply_product(c, org_id, connection_id, ev, p["resolver"])
+    elif ev.type == model.EVENT_INVENTORY:
+        internal_id = await _apply_inventory(c, org_id, ev, p["resolver"])
+    else:
+        raise model.InvalidEvent("unknown event type")
+    await _upsert_source_record(c, org_id, connection_id, p["provider_code"], p["account_ref"], ev, internal_id, chash)
+    await c.execute(
+        """update pos_conflicts set status='resolved', resolved_at=now()
+           where org_id=$1 and connection_id=$2 and event_type=$3 and external_id=$4 and status='open'""",
+        org_id, connection_id, ev.type, ev.external_id)
+    return action
 
 
 def _proc_ctx(connection: dict, org_id: str) -> dict:
@@ -406,7 +388,7 @@ def _proc_ctx(connection: dict, org_id: str) -> dict:
             "paired_lab": _lab_shop(cfg),
             "channel": cfg.get("channel") or _default_channel(provider_code),
             "adjust_inv": bool(cfg.get("sales_adjust_inventory", True)),
-            "caches": {"branch": {}, "emp": {}, "prod": {}}}
+            "resolver": identity.Resolver(org_id, connection)}
 
 
 # --------------------------------------------------------------------------
@@ -419,7 +401,9 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
     ctx_cursor = connection.get("cursor") or {}
 
     import anyio
+    from . import jobs
     from .adapter import AdapterContext, SourceAuthError, SourceTemporaryError
+    queued = bool(connection.get("_queue_lease"))
     try:
         adp = await _adapter_for(connection, org_id)
         if initial:
@@ -432,57 +416,65 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
         # Source refused or was unavailable: nothing imported, cursor NOT advanced.
         # Revoked/expired access needs the owner to reconnect; temporary errors retry next run.
         revoked = isinstance(exc, SourceAuthError)
-        message = str(exc)[:200]
-        job_id = await db.fetchval(
-            """insert into pos_sync_jobs(org_id,connection_id,trigger,status,cursor_before,error,finished_at)
-               values($1,$2,$3,'failed',$4,$5,now()) returning id""",
-            org_id, connection_id, "initial" if initial else trigger, ctx_cursor, message)
-        await db.execute(
-            """update pos_connections set
-                 status = case when status='disconnected' then 'disconnected' when $3 then 'error' else status end,
-                 last_sync_at=now(), last_error=$2, updated_at=now()
-               where id=$1 and org_id=$4""", connection_id, message, revoked, org_id)
+        error = "reconnect_required" if revoked else "temporarily_unavailable"
+        message = error if queued else str(exc)[:200]
+        async with db.transaction() as c:
+            await jobs.check_lease(c, connection)
+            job_id = await c.fetchval(
+                """insert into pos_sync_jobs(org_id,connection_id,trigger,status,cursor_before,error,finished_at)
+                   values($1,$2,$3,'failed',$4,$5,now()) returning id""",
+                org_id, connection_id, "initial" if initial else trigger, ctx_cursor, message)
+            # The worker marks a revoked account and terminates its lease atomically.
+            if not (queued and revoked):
+                await c.execute(
+                    """update pos_connections set
+                         status = case when status='disconnected' then 'disconnected' when $3 then 'error' else status end,
+                         last_sync_at=now(), last_error=$2, updated_at=now()
+                       where id=$1 and org_id=$4""", connection_id, message, revoked, org_id)
         return {"job_id": str(job_id), "status": "failed", "imported": 0, "updated": 0, "skipped": 0, "failed": 0,
-                "error": "reconnect_required" if revoked else "temporarily_unavailable"}
+                "error": error}
 
     # استطلاع تلقائي بلا جديد: نلمس آخر مزامنة ونخرج بلا مهمّة فارغة في السجلّ.
-    if not events and trigger in ("scheduled", "webhook") and not initial:
+    if not events and trigger in ("scheduled", "webhook") and not initial and not queued:
         await db.execute(
             "update pos_connections set last_sync_at=now(), last_success_at=now(), last_error=null, cursor=$2, updated_at=now() where id=$1 and org_id=$3 and status<>'disconnected'",
             connection_id, next_cursor, org_id)
         return {"job_id": None, "status": "success", "imported": 0, "updated": 0, "skipped": 0, "failed": 0}
 
     counts = sync_logic.SyncCounts()
-    job_id = await db.fetchval(
-        """insert into pos_sync_jobs(org_id,connection_id,trigger,status,cursor_before)
-           values($1,$2,$3,'running',$4) returning id""",
-        org_id, connection_id, "initial" if initial else trigger, ctx_cursor)
-
+    # A window, its attempt history and its checkpoint commit or roll back together.
     async with db.transaction() as c:
+        await jobs.check_lease(c, connection)
         await _lock_paired_source(c, connection, org_id)
+        job_id = await c.fetchval(
+            """insert into pos_sync_jobs(org_id,connection_id,trigger,status,cursor_before)
+               values($1,$2,$3,'running',$4) returning id""",
+            org_id, connection_id, "initial" if initial else trigger, ctx_cursor)
         for ev in events:
             await _process_event(c, pctx, ev, counts, job_id)
 
-    status = counts.status()
-    now = dt.datetime.now(dt.timezone.utc)
-    await db.execute(
-        "update pos_sync_jobs set status=$2, counts=$3, cursor_after=$4, finished_at=now() where id=$1",
-        job_id, status, counts.as_dict(), next_cursor)
-    await db.execute(
-        """update pos_connections set
-             -- A connection disconnected while this sync ran stays disconnected.
-             status = case when status='disconnected' then 'disconnected' when $2='failed' then 'error' else 'connected' end,
-             cursor=$3, last_sync_at=$4,
-             last_success_at = case when $2 <> 'failed' then $4 else last_success_at end,
-             last_error = case when $2='failed' then $5 else null end,
-             sync_count = sync_count + 1, updated_at=now()
-           where id=$1 and org_id=$6""",
-        connection_id, status, next_cursor, now,
-        (f"{counts.failed} record(s) failed" if counts.failed else None), org_id)
+        status = counts.status()
+        now = dt.datetime.now(dt.timezone.utc)
+        await c.execute(
+            """update pos_sync_jobs set status=$2, counts=$3, cursor_after=$4, finished_at=now()
+               where id=$1 and org_id=$5""", job_id, status, counts.as_dict(), next_cursor, org_id)
+        await c.execute(
+            """update pos_connections set
+                 status = case when status='disconnected' then 'disconnected'
+                               when $2='failed' and not $7 then 'error' else 'connected' end,
+                 cursor=$3, last_sync_at=$4,
+                 last_success_at = case when $2 <> 'failed' then $4 else last_success_at end,
+                 last_error = $5, sync_count = sync_count + 1, updated_at=now()
+               where id=$1 and org_id=$6""",
+            connection_id, status, next_cursor, now,
+            (f"{counts.failed} record(s) failed" if counts.failed else None), org_id, queued)
     await db.audit(org_id, user_id, "pos.sync", "pos_connection", connection_id,
                    {"job": str(job_id), "trigger": trigger, "initial": initial, **counts.as_dict()})
     db.cache_clear()  # اللوحة/التقارير مخبّأة؛ البيع الجديد يجب أن يظهر فوراً
-    return {"job_id": str(job_id), "status": status, **counts.as_dict()}
+    result = {"job_id": str(job_id), "status": status, **counts.as_dict()}
+    if queued:
+        result["has_more"] = getattr(adp, "has_more", False)
+    return result
 
 
 # --------------------------------------------------------------------------
@@ -584,15 +576,15 @@ async def test_connection(connection: dict, org_id: str) -> dict:
     return {"ok": core_ok, "checks": checks, "capabilities": caps.as_dict() if caps else {}}
 
 
-async def _record_error(c, org_id, connection_id, job_id, ev: "model.Event", message: str) -> None:
+async def _record_error(c, org_id, connection_id, job_id, ev: "model.Event", message: str):
     try:
         payload = {"type": ev.type, "external_id": ev.external_id,
                    "payload": ev.payload.canonical() if hasattr(ev.payload, "canonical") else None}
     except Exception:
         payload = {"type": getattr(ev, "type", None), "external_id": getattr(ev, "external_id", None)}
-    await c.execute(
+    return await c.fetchval(
         """insert into pos_sync_errors(org_id,connection_id,job_id,event_type,external_id,payload,error)
-           values($1,$2,$3,$4,$5,$6,$7)""",
+           values($1,$2,$3,$4,$5,$6,$7) returning id""",
         org_id, connection_id, job_id, getattr(ev, "type", None), getattr(ev, "external_id", None), payload, message)
 
 
@@ -600,12 +592,15 @@ async def _adopt(c, org_id: str, connection_id: str, existing) -> None:
     """تبنّي سجلّ مصدر قائم للاتصال الحالي: يعيد توجيه السجلّ والسطر الداخلي
     إلى connection_id الجديد دون أي استيراد مكرّر (يُستخدم عند إعادة الربط أو
     عند وجود اتصال ثانٍ لنفس الحساب)."""
-    await c.execute("update pos_source_records set connection_id=$1 where id=$2", connection_id, existing["id"])
+    await c.execute("update pos_source_records set connection_id=$1 where id=$2 and org_id=$3",
+                    connection_id, existing["id"], org_id)
     iid, ent = existing["internal_id"], existing["entity"]
     if iid and ent == "sales":
-        await c.execute("update sales set pos_connection_id=$1 where id=$2 and org_id=$3", connection_id, iid, org_id)
+        await c.execute("update sales set pos_connection_id=$1 where id=$2 and org_id=$3 and pos_connection_id=$4",
+                        connection_id, iid, org_id, existing["connection_id"])
     elif iid and ent == "products":
-        await c.execute("update products set pos_connection_id=$1 where id=$2 and org_id=$3", connection_id, iid, org_id)
+        await c.execute("update products set pos_connection_id=$1 where id=$2 and org_id=$3 and pos_connection_id=$4",
+                        connection_id, iid, org_id, existing["connection_id"])
 
 
 async def _upsert_source_record(c, org_id, connection_id, provider_code, account_ref,

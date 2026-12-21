@@ -6,7 +6,7 @@
 اعتماد للواجهة.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 import hashlib
@@ -14,7 +14,7 @@ import os
 
 from .. import db
 from ..auth import Ctx, require
-from ..services.pos import pipeline, registry
+from ..services.pos import jobs, pipeline, registry
 from ..services.pos import pairing
 from ..services.pos import autosync
 from ..services.pos import loyverse_oauth
@@ -58,13 +58,16 @@ async def loyverse_authorize(body: LoyverseAuthorizeIn, ctx: Ctx = Depends(requi
 
 
 @router.post('/loyverse/connect')
-async def loyverse_connect(body: LoyverseConnectIn, ctx: Ctx = Depends(require("manage_integrations"))):
+async def loyverse_connect(body: LoyverseConnectIn, background: BackgroundTasks,
+                           ctx: Ctx = Depends(require("manage_integrations"))):
     """Finish OAuth: server-to-server code exchange; tokens are stored encrypted and never returned."""
-    return JSONResponse(await loyverse_oauth.connect(body.code, body.intent, body.state, ctx), headers={'Cache-Control': 'no-store'})
+    result = await loyverse_oauth.connect(body.code, body.intent, body.state, ctx)
+    background.add_task(jobs.run_one, ctx.org_id, result["connection_id"])
+    return JSONResponse(result, headers={'Cache-Control': 'no-store'})
 
 
 @router.post('/loyverse/webhook')
-async def loyverse_webhook(request: Request):
+async def loyverse_webhook(request: Request, background: BackgroundTasks):
     """Loyverse receipts.update notifications. Verified by X-Loyverse-Signature (HMAC-SHA1, app
     client secret) before anything else; then IDRAK re-fetches receipts from the API."""
     raw = bytearray()
@@ -73,7 +76,7 @@ async def loyverse_webhook(request: Request):
         if len(raw) > 5_000_000:
             raise HTTPException(413, 'Too large')
     try:
-        result = await loyverse_oauth.handle_webhook(bytes(raw), request.headers.get('x-loyverse-signature'))
+        result = await loyverse_oauth.handle_webhook(bytes(raw), request.headers.get('x-loyverse-signature'), background)
     except PermissionError:
         raise HTTPException(401, 'Invalid notification') from None
     return JSONResponse(result, headers={'Cache-Control': 'no-store'})
@@ -298,12 +301,20 @@ async def get_connection(conn_id: str, ctx: Ctx = Depends(require("view_dashboar
 
 
 @router.post("/connections/{conn_id}/sync")
-async def sync_now(conn_id: str, ctx: Ctx = Depends(require("manage_integrations"))):
+async def sync_now(conn_id: str, background: BackgroundTasks, ctx: Ctx = Depends(require("manage_integrations"))):
     conn = await db.fetchrow(f"select {_CONN_COLS} from pos_connections c where c.id=$1 and c.org_id=$2", conn_id, ctx.org_id)
     if not conn:
         raise HTTPException(404, "Connection not found")
     if conn["status"] == "disconnected":
         raise HTTPException(409, "Connection is disconnected")
+    if conn["provider_code"] == "loyverse":
+        job_id = await jobs.enqueue(ctx.org_id, conn_id, user_id=ctx.user.id)
+        if not job_id:
+            raise HTTPException(409, "Connection is inactive or needs reconnection")
+        await db.audit(ctx.org_id, ctx.user.id, "pos.sync_requested", "pos_connection", conn_id, {"job": job_id})
+        background.add_task(jobs.run_one, ctx.org_id, conn_id)
+        return JSONResponse({"connection": _public(conn, ctx), "sync": {"status": "queued", "job_id": job_id}},
+                            status_code=202)
     try:
         result = await pipeline.run_sync(ctx.org_id, ctx.user.id, conn, trigger="manual", initial=False)
     except ValueError as exc:
@@ -345,10 +356,17 @@ async def disconnect(conn_id: str, request: Request, ctx: Ctx = Depends(require(
     if not conn:
         raise HTTPException(404, "Connection not found")
     await _stop_at_source(conn, ctx.org_id)
-    await db.execute("update pos_connections set status='disconnected', updated_at=now() where id=$1 and org_id=$2",
-                     conn_id, ctx.org_id)
+    await _deactivate(conn_id, ctx.org_id)
     await db.audit(ctx.org_id, ctx.user.id, "pos.disconnected", "pos_connection", conn_id, {})
     return {"ok": True, "purged": False}
+
+
+async def _deactivate(conn_id: str, org_id: str, *, remove: bool = False) -> None:
+    async with db.transaction() as c:
+        await c.execute("""update pos_connections set status='disconnected', updated_at=now(),
+                              removed_at=case when $3 then now() else removed_at end
+                           where id=$1 and org_id=$2""", conn_id, org_id, remove)
+        await jobs.cancel(c, org_id, conn_id)
 
 
 async def _stop_at_source(conn, org_id: str) -> None:
@@ -368,8 +386,7 @@ async def remove_connection(conn_id: str, ctx: Ctx = Depends(require("manage_int
     if not conn:
         raise HTTPException(404, "Connection not found")
     await _stop_at_source(conn, ctx.org_id)
-    await db.execute("update pos_connections set status='disconnected', removed_at=now(), updated_at=now() where id=$1 and org_id=$2",
-                     conn_id, ctx.org_id)
+    await _deactivate(conn_id, ctx.org_id, remove=True)
     kept = await db.fetchval("select count(*) from sales where pos_connection_id=$1 and org_id=$2", conn_id, ctx.org_id)
     await db.audit(ctx.org_id, ctx.user.id, "pos.removed", "pos_connection", conn_id,
                    {"provider": conn["provider_code"], "sales_kept": kept})
@@ -419,6 +436,17 @@ async def store_notify(request: Request):
     except store_key.Rejected:
         raise HTTPException(401, "Invalid notification") from None
     return JSONResponse(result, status_code=202, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/cron/connect-sync")
+async def cron_connect_sync(request: Request):
+    """Schedule stale connections and process one due window, including expired leases."""
+    if not store_key.cron_authorized(request.headers.get("authorization")):
+        raise HTTPException(401, "Unauthorized")
+    scheduled = await jobs.schedule_due()
+    result = await jobs.run_one()
+    return JSONResponse({"scheduled": scheduled, "status": result["status"]},
+                        headers={"Cache-Control": "no-store"})
 
 
 @router.get("/cron/store-catch-up")

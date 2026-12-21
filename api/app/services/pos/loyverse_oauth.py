@@ -38,7 +38,7 @@ import httpx
 from fastapi import HTTPException
 
 from ... import db
-from . import loyverse, pairing
+from . import jobs, loyverse, pairing
 
 AUTHORIZE_URL = 'https://api.loyverse.com/oauth/authorize'
 TOKEN_URL = 'https://api.loyverse.com/oauth/token'
@@ -217,7 +217,19 @@ async def connect(code: str, intent: str, state: str, ctx, transport=None, api_t
         row = await c.fetchrow('''SELECT id, config FROM pos_connections WHERE org_id=$1 AND provider_code=$2 AND account_ref=$3
                                   ORDER BY created_at LIMIT 1 FOR UPDATE''', ctx.org_id, PROVIDER, merchant_id)
         since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=IMPORT_DAYS)).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+        previous = row['config'] or {} if row else {}
+        branch_map = dict(previous.get('branch_map') or {})
+        # A legacy store may already have sales on a branch chosen by name.
+        # Leave it for review rather than silently splitting its history.
+        legacy_stores = set(previous.get('allowed_store_ids') or [])
+        for store_id, name in names.items():
+            if store_id not in branch_map and store_id not in legacy_stores:
+                branch_id = await c.fetchval(
+                    'INSERT INTO branches(org_id,name,name_ar) VALUES($1,$2,$2) RETURNING id',
+                    ctx.org_id, name)
+                branch_map[store_id] = str(branch_id)
         conf = {'channel': 'in_store', 'auto_sync': True, 'autosync': 'webhook', 'store_names': names,
+                'branch_map': branch_map,
                 'allowed_store_ids': sorted(names), 'currency': currency, 'import_since': since}
         if row:
             cid = row['id']
@@ -227,6 +239,12 @@ async def connect(code: str, intent: str, state: str, ctx, transport=None, api_t
             cid = await c.fetchval('''INSERT INTO pos_connections(org_id,provider_code,account_ref,display_name,status,config,created_by)
                                       VALUES($1,$2,$3,$4,'connected',$5,$6) RETURNING id''',
                                    ctx.org_id, PROVIDER, merchant_id, str(merchant.get('business_name') or 'Loyverse')[:60], conf, ctx.user.id)
+        if row:
+            # Fence a worker still using the previous authorization.
+            await jobs.cancel(c, ctx.org_id, cid)
+        await jobs.enqueue(ctx.org_id, cid, conn=c, user_id=ctx.user.id,
+                           kind='incremental' if row else 'initial_import',
+                           trigger='manual' if row else 'initial')
     webhook = await ensure_webhook(merchant_id, tokens['access_token'], cfg, api_transport, org_id=ctx.org_id)
     await db.audit(ctx.org_id, ctx.user.id, 'pos.loyverse_connected', 'pos_connection', str(cid),
                    {'stores': len(names), 'webhook': bool(webhook)})
@@ -319,8 +337,8 @@ async def disconnect(connection: dict, org_id: str, api_transport=None) -> None:
                      "WHERE provider_code=$1 AND account_ref=$2 AND org_id=$3", PROVIDER, connection['account_ref'], org_id)
 
 
-async def handle_webhook(raw: bytes, signature: str | None) -> dict:
-    """Verify Loyverse's signature, then re-fetch through the API (payload is only a trigger)."""
+async def handle_webhook(raw: bytes, signature: str | None, background=None) -> dict:
+    """Accept only an authenticated trigger. Fetch from the API in the worker."""
     cfg = config()
     if not loyverse.verify_signature(cfg['client_secret'], raw, signature):
         raise PermissionError()
@@ -331,7 +349,7 @@ async def handle_webhook(raw: bytes, signature: str | None) -> dict:
         return {'status': 'ignored'}
     if kind != 'receipts.update' or not _ACCOUNT.fullmatch(merchant_id):
         return {'status': 'ignored'}
-    from . import autosync, pipeline
+    from . import autosync
     bound = await db.fetchrow('SELECT org_id FROM pos_oauth_credentials WHERE provider_code=$1 AND account_ref=$2 AND credentials_encrypted IS NOT NULL',
                               PROVIDER, merchant_id)
     if not bound:
@@ -341,8 +359,9 @@ async def handle_webhook(raw: bytes, signature: str | None) -> dict:
                              bound['org_id'], PROVIDER, merchant_id)
     if not conn or not autosync.enabled_globally() or not autosync.connection_enabled(dict(conn)):
         return {'status': 'ignored'}
-    recent = await db.fetchval("select count(*) from pos_sync_jobs where connection_id=$1 and trigger='webhook' and started_at > now() - interval '1 minute'", conn['id'])
-    if recent >= autosync.MAX_RUNS_PER_MINUTE:
-        return {'status': 'rate_limited'}
-    result = await pipeline.run_sync(str(bound['org_id']), None, dict(conn), trigger='webhook')
-    return {'status': 'synced' if result.get('status') != 'failed' else 'error'}
+    job_id = await jobs.enqueue(bound['org_id'], conn['id'], trigger='webhook')
+    if not job_id:
+        return {'status': 'ignored'}
+    if background is not None:
+        background.add_task(jobs.run_one, bound['org_id'], conn['id'])
+    return {'status': 'queued'}

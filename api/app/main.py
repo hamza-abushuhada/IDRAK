@@ -34,15 +34,21 @@ async def lifespan(app: FastAPI):
         الفاصل = POS_AUTOSYNC_INTERVAL ثانية (افتراضي 15). لا يفقد الطلبات: عند
         تعذّر الوصول للمصدر يفشل الجلب فلا يتقدّم المؤشّر، فتُعاد المحاولة الدورة
         التالية (تعافٍ بعد الانقطاع). الأحداث الفاسدة تُسجَّل في pos_sync_errors."""
-        from .services.pos import pipeline as P
+        from .services.pos import jobs, pipeline as P
         interval = max(5, int(os.getenv("POS_AUTOSYNC_INTERVAL", "15")))
         while True:
             await asyncio.sleep(interval)
             try:
+                await jobs.schedule_due()
+                await jobs.run_one()
+            except Exception as exc:
+                logging.getLogger(__name__).error("Connect worker failed: %s", type(exc).__name__)
+            try:
                 conns = await db.fetch(
                     """select c.id, c.org_id, c.provider_code, c.account_ref, c.config, c.cursor
                        from pos_connections c
-                       where c.status='connected' and coalesce((c.config->>'auto_sync')::boolean, false)""")
+                       where c.provider_code <> 'loyverse' and c.status='connected'
+                         and coalesce((c.config->>'auto_sync')::boolean, false)""")
             except Exception as e:
                 print("auto-sync query failed:", e); continue
             for conn in conns:

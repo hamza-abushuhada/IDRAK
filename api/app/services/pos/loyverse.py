@@ -134,18 +134,20 @@ def map_receipt(r: dict, stores: dict, allowed: set | None = None) -> 'model.Eve
         gross = _d(li.get('gross_total_money'))
         name = ' '.join(x for x in (li.get('item_name'), li.get('variant_name')) if x) or li.get('sku') or 'Item'
         lines.append(model.SaleLine(
-            product=model.ProductRef(name=name, sku=li.get('sku') or None),
+            product=model.ProductRef(name=name, sku=li.get('sku') or None, barcode=li.get('barcode') or None,
+                                     external_id=li.get('variant_id') or li.get('item_id') or None),
             quantity=abs(qty), unit_price=(gross / abs(qty)),
             unit_cost=_d(li.get('cost')), discount=_d(li.get('total_discount'))))
     added_tax = sum((_d(t.get('money_amount')) for t in (r.get('total_taxes') or []) if t.get('type') == 'ADDED'), Decimal('0'))
     status = 'returned' if rtype == 'REFUND' else 'completed'
     sale = model.Sale(external_id=number, invoice_number=number, occurred_at=when, lines=lines,
-                      branch=(stores.get(store) or {}).get('name') if store else None,
+                      branch=(stores.get(store) or {}).get('name') if store else None, store_id=store,
+                      customer_external_id=r.get('customer_id') or None,
                       payment_method=_payment(r.get('payments')), discount=Decimal('0'), tax=added_tax, status=status)
     if r.get('cancelled_at'):
         void = model.Sale(external_id=number, invoice_number=number, occurred_at=when, lines=lines or [
             model.SaleLine(product=model.ProductRef(name='Cancelled receipt'), quantity=Decimal('1'), unit_price=Decimal('0'))],
-            branch=sale.branch, payment_method=sale.payment_method, status='void')
+            branch=sale.branch, store_id=store, payment_method=sale.payment_method, status='void')
         return model.Event(type=model.EVENT_SALE_VOID, external_id=number, occurred_at=when, payload=void, version=version)
     expected = _d(r.get('total_money')) - _d(r.get('tip')) - _d(r.get('surcharge'))
     if abs(sale.total() - model.q3(expected)) > TOLERANCE:
@@ -174,11 +176,14 @@ class UnimportableReceipt(model.Event):
 class Client:
     """Minimal Loyverse API client. `transport` lets tests inject httpx.MockTransport."""
 
-    def __init__(self, access_token: str, transport=None, base: str = API_BASE):
+    def __init__(self, access_token: str, transport=None, base: str = API_BASE, before_request=None):
+        self.before_request = before_request
         self._http = httpx.Client(base_url=base, timeout=20, follow_redirects=False, trust_env=False, transport=transport,
                                   headers={'Authorization': 'Bearer ' + access_token, 'Accept': 'application/json'})
 
     def get(self, path: str, params: dict | None = None) -> dict:
+        if self.before_request:
+            self.before_request()  # Every page consumes the merchant's shared budget.
         try:
             r = self._http.get(path, params=params)
         except httpx.HTTPError:
@@ -238,8 +243,11 @@ class LoyverseAdapter(adapter.POSAdapter):
     implemented = True
     capabilities = adapter.Capabilities(initial_import=True, incremental=True, refunds=True, webhook=True)
 
-    def __init__(self, access_token: str, config: dict, transport=None, now=None):
-        self.client = Client(access_token, transport=transport)
+    def __init__(self, access_token: str, config: dict, transport=None, now=None, *,
+                 before_request=None, single_window=False):
+        self.client = Client(access_token, transport=transport, before_request=before_request)
+        self.single_window = single_window
+        self.has_more = False
         self.config = config or {}
         self.stores = {s: {'name': n} for s, n in (self.config.get('store_names') or {}).items()}
         allowed = self.config.get('allowed_store_ids')
@@ -268,11 +276,14 @@ class LoyverseAdapter(adapter.POSAdapter):
         cur = ctx.cursor or {}
         origin = _iso(cur.get('updated_at_min') or self.config.get('import_since') or _fmt(self._now()))
         floor = _iso(self.config['import_since']) if self.config.get('import_since') else origin
-        start = max(floor, origin - OVERLAP) if cur.get('updated_at_min') else origin
+        start = origin
         now = self._now()
         events = []
         window = dt.timedelta(seconds=int(cur.get('window_seconds') or INITIAL_WINDOW.total_seconds()))
         for _ in range(30):   # bounded work per run; the cursor resumes next time
+            if start == origin and cur.get('updated_at_min'):
+                # Even after narrowing a busy window, advance beyond the checkpoint.
+                start = max(floor, origin - min(OVERLAP, window / 2))
             if start >= now:
                 break
             end = min(now, start + window)
@@ -282,6 +293,8 @@ class LoyverseAdapter(adapter.POSAdapter):
                 if window <= dt.timedelta(minutes=5):
                     raise SourceTemporaryError('too many receipts in a 5-minute window')
                 window = window / 4
+                if start < origin:
+                    start = origin
                 continue
             for r in sorted(receipts, key=lambda x: (x.get('updated_at') or '', x.get('receipt_number') or '')):
                 try:
@@ -293,6 +306,9 @@ class LoyverseAdapter(adapter.POSAdapter):
                     events.append(ev)
             start = end
             window = min(INITIAL_WINDOW, window * 2)   # widen back gradually after a busy period
+            if self.single_window:
+                break
+        self.has_more = start < now
         # The window end becomes the next minimum: receipts on the boundary are
         # fetched twice and skipped as duplicates by content hash (never lost).
         return events, {'updated_at_min': _fmt(start), 'window_seconds': int(window.total_seconds())}

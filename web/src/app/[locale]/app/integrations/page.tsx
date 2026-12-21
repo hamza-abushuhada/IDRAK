@@ -168,13 +168,20 @@ function vendorCode(system: ConnectedSystem): string | null {
 }
 const byApiKey = (system: ConnectedSystem) => system.channels.some((c) => !!c.conn.config?.store_api_key);
 
-async function syncSystem(system: ConnectedSystem) {
+async function syncSystem(system: ConnectedSystem, tx: ReturnType<typeof useTx>) {
   const totals: Counts = { imported: 0, updated: 0, failed: 0 };
+  let queued = false;
   for (const { conn } of system.channels.filter((c) => c.conn.status !== "disconnected")) {
-    const r = await api<{ sync?: Counts }>(`/integrations/connections/${conn.id}/sync`, { method: "POST" });
+    const r = await api<{ sync?: Counts & { status?: string } }>(`/integrations/connections/${conn.id}/sync`, { method: "POST" });
+    if (r.sync?.status === "queued") queued = true;
     totals.imported! += r.sync?.imported ?? 0; totals.updated! += r.sync?.updated ?? 0; totals.failed! += r.sync?.failed ?? 0;
   }
-  return totals;
+  if (queued) {
+    toast(tx("Sync queued", "تمت جدولة المزامنة"), tx("Sync will continue in the background.", "ستستمر المزامنة في الخلفية."), "ok");
+    return;
+  }
+  toast(tx("Sync complete", "تمت المزامنة"),
+    totals.imported || totals.updated ? tx(`${totals.imported} new · ${totals.updated} updated`, `${totals.imported} جديد · ${totals.updated} محدّث`) : tx("Everything is already up to date.", "كل شيء محدّث بالفعل."), "ok");
 }
 
 function SystemCard({ system, canManage, autoSync, onManage, onChanged }: {
@@ -191,9 +198,7 @@ function SystemCard({ system, canManage, autoSync, onManage, onChanged }: {
   async function sync() {
     setSyncing(true); setError("");
     try {
-      const t = await syncSystem(system);
-      toast(tx("Sync complete", "تمت المزامنة"),
-        t.imported || t.updated ? tx(`${t.imported} new · ${t.updated} updated`, `${t.imported} جديد · ${t.updated} محدّث`) : tx("Everything is already up to date.", "كل شيء محدّث بالفعل."), "ok");
+      await syncSystem(system, tx);
     } catch (e) {
       setError(friendlyError(e instanceof ApiError ? e.status : undefined, tx.isAr));
     } finally { setSyncing(false); onChanged(); }
@@ -285,7 +290,7 @@ function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onCl
   }
   async function sync() {
     setBusy("sync"); setError("");
-    try { const t = await syncSystem(system); toast(tx("Sync complete", "تمت المزامنة"), tx(`${t.imported} new · ${t.updated} updated`, `${t.imported} جديد · ${t.updated} محدّث`), "ok"); }
+    try { await syncSystem(system, tx); }
     catch (e) { fail(e); } finally { setBusy(""); onChanged(); }
   }
   // Demo POS reconnects in place (same sample source, no duplicates). A Lab shop always goes

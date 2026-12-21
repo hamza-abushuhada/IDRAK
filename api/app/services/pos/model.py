@@ -64,15 +64,17 @@ def _to_utc(value) -> dt.datetime:
 @dataclass(frozen=True)
 class ProductRef:
     """إشارة إلى صنف كما يعرفه المصدر، دون افتراض معرّف إدراك.
-    التطبيع يطابقها بالباركود ثم بالاسم داخل المؤسسة، وينشئها إن لزم."""
+    المعرّف الخارجي للصنف مستقلّ عن معرّف الفاتورة أو حركة المخزون."""
     name: str
     sku: str | None = None
     barcode: str | None = None
     name_ar: str | None = None
     category: str | None = None
+    external_id: str | None = None
 
     def canonical(self) -> dict:
         return {"name": (self.name or "").strip(), "sku": (self.sku or "").strip() or None,
+                **({"external_id": self.external_id} if self.external_id else {}),
                 "barcode": (self.barcode or "").strip() or None,
                 "name_ar": (self.name_ar or "").strip() or None,
                 "category": (self.category or "").strip() or None}
@@ -108,6 +110,9 @@ class Sale:
     discount: Decimal = Decimal("0")
     tax: Decimal = Decimal("0")
     status: str = "completed"  # completed | returned | void
+    store_id: str | None = None
+    customer_external_id: str | None = None
+    customer_email: str | None = None
 
     def subtotal(self) -> Decimal:
         return q3(sum((l.line_total() for l in self.lines), Decimal("0")))
@@ -119,6 +124,9 @@ class Sale:
         return {"external_id": self.external_id, "invoice_number": self.invoice_number,
                 "occurred_at": _to_utc(self.occurred_at).isoformat(),
                 "branch": (self.branch or "").strip() or None,
+                **({"store_id": self.store_id} if self.store_id else {}),
+                **({"customer_external_id": self.customer_external_id} if self.customer_external_id else {}),
+                **({"customer_email": self.customer_email} if self.customer_email else {}),
                 "cashier": (self.cashier or "").strip() or None,
                 "customer_phone": (self.customer_phone or "").strip() or None,
                 "payment_method": self.payment_method, "status": self.status,
@@ -139,7 +147,7 @@ class Sale:
         for l in self.lines:
             if l.quantity == 0:
                 raise InvalidEvent("sale line has zero quantity")
-            if not (l.product.name or l.product.barcode or l.product.sku):
+            if not (l.product.external_id or l.product.name or l.product.barcode or l.product.sku):
                 raise InvalidEvent("sale line has no product reference")
 
 
@@ -158,8 +166,6 @@ class ProductUpdate:
     def validate(self) -> None:
         if not self.external_id:
             raise InvalidEvent("product update has no external_id")
-        if not (self.product.name or self.product.barcode or self.product.sku):
-            raise InvalidEvent("product update has no product reference")
 
 
 @dataclass
@@ -171,19 +177,21 @@ class InventoryMovement:
     occurred_at: dt.datetime
     reason: str = "pos_sync"
     absolute: bool = False  # True: delta هو الرصيد المطلق (set)، لا دلتا (add).
+    store_id: str | None = None
 
     def canonical(self) -> dict:
         return {"external_id": self.external_id, "product": self.product.canonical(),
                 "branch": (self.branch or "").strip(), "delta": str(q3(self.delta)),
+                **({"store_id": self.store_id} if self.store_id else {}),
                 "absolute": bool(self.absolute),
                 "occurred_at": _to_utc(self.occurred_at).isoformat(), "reason": self.reason}
 
     def validate(self) -> None:
         if not self.external_id:
             raise InvalidEvent("inventory movement has no external_id")
-        if not self.branch:
+        if not (self.store_id or self.branch):
             raise InvalidEvent("inventory movement has no branch")
-        if not (self.product.name or self.product.barcode or self.product.sku):
+        if not (self.product.external_id or self.product.name or self.product.barcode or self.product.sku):
             raise InvalidEvent("inventory movement has no product reference")
 
 
@@ -211,10 +219,17 @@ class Event:
             raise InvalidEvent("event has no external_id")
         self.payload.validate()
 
-    def content_hash(self) -> str:
+    def content_hash(self, *, legacy_receipt: bool = False) -> str:
         """بصمة مستقرّة لمحتوى الحدث. إعادة التسليم بنفس البصمة = تكرار
         يُتخطّى؛ بصمة مختلفة = تحديث فعلي."""
-        body = {"type": self.type, "external_id": self.external_id, "payload": self.payload.canonical()}
+        payload = self.payload.canonical()
+        if legacy_receipt and isinstance(self.payload, Sale):
+            payload.pop("store_id", None)
+            payload.pop("customer_external_id", None)
+            for line in payload["lines"]:
+                line["product"].pop("external_id", None)
+                line["product"]["barcode"] = None
+        body = {"type": self.type, "external_id": self.external_id, "payload": payload}
         blob = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
