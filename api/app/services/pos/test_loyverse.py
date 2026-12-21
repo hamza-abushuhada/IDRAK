@@ -58,9 +58,24 @@ class MappingTests(unittest.TestCase):
         self.assertEqual((s.total(), s.tax, s.discount), (Decimal("17.520"), Decimal("0.92"), Decimal("0")))
         self.assertEqual(s.lines[0].unit_price, Decimal("12"), "gross_total_money / quantity keeps modifiers")
         self.assertEqual((s.lines[0].discount, s.lines[0].unit_cost, s.branch), (Decimal("7.4"), Decimal("5"), "Main store"))
+        self.assertEqual(s.store_id, STORE)
+        self.assertEqual(s.customer_external_id, DOC_RECEIPT["customer_id"])
+        self.assertEqual(s.lines[0].product.external_id, DOC_RECEIPT["line_items"][0]["variant_id"])
         self.assertEqual(ev.occurred_at, dt.datetime(2020, 6, 23, 8, 34, 45, 25000, tzinfo=dt.timezone.utc), "receipt_date, UTC")
         self.assertEqual(ev.version, "2020-06-23T08:35:47.047Z")
         ev.validate()
+
+    def test_receipt_identity_changes_and_historical_fingerprints(self):
+        first = loyverse.map_receipt(DOC_RECEIPT, STORES)
+        changed = synthetic()
+        changed["line_items"][0].pop("variant_id")
+        second = loyverse.map_receipt(changed, STORES)
+        self.assertEqual(second.payload.lines[0].product.external_id, changed["line_items"][0]["item_id"])
+        self.assertNotEqual(first.content_hash(), second.content_hash())
+        self.assertEqual(first.content_hash(legacy_receipt=True), second.content_hash(legacy_receipt=True))
+        changed["line_items"][0]["cost"] = 6
+        revised = loyverse.map_receipt(changed, STORES)
+        self.assertNotEqual(first.content_hash(legacy_receipt=True), revised.content_hash(legacy_receipt=True))
 
     def test_included_tax_is_not_added_again(self):
         r = synthetic(total_taxes=[{"type": "INCLUDED", "money_amount": 1.5}], total_tax=1.5, total_money=16.6)

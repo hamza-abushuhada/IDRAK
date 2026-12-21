@@ -1,0 +1,54 @@
+name: IDRAK Connect
+
+on:
+  push:
+    branches: [feature/idrak-connect-expansion]
+  pull_request:
+    paths: ["api/**", ".github/workflows/idrak-connect.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  connect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: api/requirements.txt
+      - run: python -m pip install -r api/requirements.txt
+      - name: Connect tests including real PostgreSQL
+        working-directory: api
+        env:
+          IDRAK_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+        run: |
+          python - <<'PY'
+          import unittest
+
+          loader = unittest.TestLoader()
+          suite = loader.discover("app/services/pos", pattern="test_*.py", top_level_dir=".")
+          suite.addTests(loader.loadTestsFromName("app.routers.test_integrations"))
+          for module in ("test_jobs_pg", "test_identity_pg", "test_backfill_pg", "test_sync_pg"):
+              tests = loader.loadTestsFromName("app.services.pos." + module)
+              if not tests.countTestCases() or loader.errors:
+                  raise SystemExit(f"Missing integration tests in {module}: {loader.errors}")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.skipped:
+              raise SystemExit("Connect tests failed or were skipped")
+          PY
