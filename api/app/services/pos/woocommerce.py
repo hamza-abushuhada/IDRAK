@@ -64,7 +64,11 @@ Accounting decisions, each tested both ways:
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import datetime as dt
+import hashlib
+import hmac
 from decimal import Decimal
 
 import httpx
@@ -80,6 +84,19 @@ PER_PAGE = 100                      # documented maximum for the orders collecti
 MAX_PAGES = 60
 TOLERANCE = Decimal('0.011')        # rounding tolerance, as for Loyverse
 
+# Incremental reading (T3.3). WooCommerce documents no rate limit, so a run is
+# bounded by the window count and the page ceiling rather than by a budget; a
+# store on shared hosting is better served by whole days than by many small calls.
+OVERLAP = dt.timedelta(minutes=5)
+INITIAL_WINDOW = dt.timedelta(days=7)
+MAX_WINDOWS = 30
+# The only order topics the reference lists. There is no refund topic, so a refund
+# is discovered through order.updated and through reconciliation, never waited for.
+WEBHOOK_TOPICS = ('order.created', 'order.updated', 'order.deleted')
+# A variation may say its stock is the parent's; then the parent's number is the
+# authoritative one. Anything else unmanaged has no quantity at all (rule 14).
+STOCK_PARENT = 'parent'
+
 # The documented order statuses. Nothing outside this set is accepted: an unknown
 # status is a store we do not understand, not a sale to guess at.
 STATUSES = ('pending', 'processing', 'on-hold', 'completed', 'cancelled',
@@ -89,6 +106,10 @@ REALISED_STATUSES = ('processing', 'completed')
 VOID_STATUSES = ('cancelled',)
 RETURNED_STATUSES = ('refunded',)
 NOT_REALISED_STATUSES = ('pending', 'on-hold', 'failed', 'trash', 'checkout-draft')
+# What an incremental pass asks for: a sale, and the two ways a sale stops being
+# one. An order that was completed and is later cancelled or refunded shows that
+# only as a status change, so leaving those out would freeze it as a live sale.
+ELIGIBLE_STATUSES = REALISED_STATUSES + VOID_STATUSES + RETURNED_STATUSES
 
 # Gateway ids WooCommerce itself ships, and only those. Everything else — every
 # third-party gateway — is `other`: we cannot know from an id whether a card was
@@ -138,6 +159,11 @@ def _gmt(value) -> dt.datetime:
     if stamp.tzinfo is None:
         stamp = stamp.replace(tzinfo=dt.timezone.utc)
     return stamp.astimezone(dt.timezone.utc)
+
+
+def _fmt(when: dt.datetime) -> str:
+    """ISO 8601 as WooCommerce wants it alongside dates_are_gmt: UTC, no offset."""
+    return model._to_utc(when).replace(tzinfo=None).isoformat(timespec='seconds')
 
 
 def payment_method_for(gateway_id) -> str:
@@ -304,6 +330,134 @@ def map_refund(refund: dict, order: dict, *, branch: str | None = None,
                        payload=sale, version=str(refund.get('date_created_gmt') or ''))
 
 
+# --------------------------------------------------------------------------
+# Catalogue and stock (T3.4).
+# --------------------------------------------------------------------------
+def _variation_name(parent: dict, variation: dict) -> str:
+    """"Shirt — Blue, Large". The attributes are what distinguishes a variation;
+    WooCommerce gives a variation no name of its own."""
+    base = str(parent.get('name') or '').strip()
+    bits = [str(a.get('option') or '').strip() for a in (variation.get('attributes') or [])
+            if isinstance(a, dict) and str(a.get('option') or '').strip()]
+    return f"{base} — {', '.join(bits)}" if base and bits else (base or f"#{variation.get('id')}")
+
+
+def product_event(row: dict, *, parent: dict | None = None) -> 'model.Event | None':
+    """One product, or one variation of one, -> EVENT_PRODUCT.
+
+    A variation is a sellable thing in its own right, and an order line names it
+    by `variation_id`, so the catalogue is keyed the same way T3.2 keys a line:
+    the variation's id where there is one, the product's id otherwise. A variable
+    parent is not itself sellable and is skipped; its variations carry the SKUs.
+
+    No cost is ever set. WooCommerce core keeps none, and `ProductUpdate.cost`
+    left as None means the pipeline does not touch `products.cost` at all — so a
+    product matched to an Excel item or to another source keeps the cost its owner
+    recorded, and a new one is simply created without a cost, exactly as a file
+    import with no cost column does.
+    """
+    if not isinstance(row, dict):
+        raise model.InvalidEvent('product is not an object')
+    pid = row.get('id')
+    if not isinstance(pid, int) or pid <= 0:
+        raise model.InvalidEvent('product has no id')
+    if parent is None and str(row.get('type') or '') == 'variable':
+        return None            # the parent is a container; its variations follow
+    if str(row.get('status') or 'publish') not in ('publish', 'private'):
+        return None            # a draft or pending product is not in the catalogue yet
+    name = _variation_name(parent, row) if parent is not None else str(row.get('name') or '').strip()
+    if not name:
+        raise model.InvalidEvent('product has no name')
+    cats = [str(c.get('name') or '').strip() for c in ((parent or row).get('categories') or [])
+            if isinstance(c, dict) and str(c.get('name') or '').strip()]
+    ref = model.ProductRef(name=name, sku=str(row.get('sku') or '').strip() or None,
+                           barcode=str(row.get('global_unique_id') or '').strip() or None,
+                           category=cats[0] if cats else None, external_id=str(pid))
+    price = row.get('price')
+    if price in (None, ''):
+        price = row.get('regular_price')
+    try:
+        unit = None if price in (None, '') else _d(price)
+    except Exception:
+        raise model.InvalidEvent('product price is not a number')
+    version = str(row.get('date_modified_gmt') or row.get('date_created_gmt') or '')
+    return model.Event(type=model.EVENT_PRODUCT, external_id=str(pid),
+                       occurred_at=_gmt(version) if version else dt.datetime.now(dt.timezone.utc),
+                       payload=model.ProductUpdate(external_id=str(pid), product=ref,
+                                                   cost=None, price=unit),
+                       version=version)
+
+
+def stock_quantity(row: dict, parent: dict | None = None):
+    """The authoritative quantity, or None when the store does not keep one.
+
+    `manage_stock` is the whole question. False means WooCommerce tracks no
+    number for this product: `stock_status` is then a status — in stock, out of
+    stock, on backorder — and reading "outofstock" as a balance of zero would
+    invent a count the store never kept. A variation may answer `"parent"`, in
+    which case the parent's number is the authoritative one, and only if the
+    parent manages stock at all.
+    """
+    if not isinstance(row, dict):
+        return None
+    managed = row.get('manage_stock')
+    if managed == STOCK_PARENT:
+        if parent is None or parent.get('manage_stock') is not True:
+            return None
+        qty = parent.get('stock_quantity')
+    elif managed is True:
+        qty = row.get('stock_quantity')
+    else:
+        return None
+    if isinstance(qty, bool) or not isinstance(qty, (int, float)):
+        return None            # managed but no number given: unknown, not zero
+    return Decimal(str(qty))
+
+
+def stock_event(row: dict, *, parent: dict | None = None, branch: str | None = None,
+                store_id: str | None = None, checked_at: dt.datetime | None = None) -> 'model.Event | None':
+    """One managed product or variation -> one absolute EVENT_INVENTORY.
+
+    WooCommerce exposes a balance, not a movement feed, so this sets the level
+    rather than adding to it, and the external id is the (store, product) pair:
+    replaying the same balance is a duplicate, a changed balance is an update,
+    and neither is ever a second stock adjustment.
+    """
+    qty = stock_quantity(row, parent)
+    if qty is None:
+        return None
+    pev = product_event(row, parent=parent)
+    if pev is None:
+        return None
+    pid = str(row.get('id'))
+    when = checked_at or dt.datetime.now(dt.timezone.utc)
+    key = f"{store_id or 'store'}:{pid}"
+    return model.Event(
+        type=model.EVENT_INVENTORY, external_id=key, occurred_at=when,
+        payload=model.InventoryMovement(
+            external_id=key, product=pev.payload.product, branch=branch or '',
+            delta=qty, occurred_at=when, reason='woocommerce_balance',
+            absolute=True, store_id=store_id),
+        version=str(row.get('date_modified_gmt') or ''))
+
+
+def verify_signature(body: bytes, secret: str, signature: str) -> bool:
+    """X-WC-Webhook-Signature: a base64 HMAC-SHA256 of the raw body, as delivered.
+
+    The body must be the bytes WooCommerce sent, before any JSON round-trip, or
+    the digest will not match. Compared in constant time; an empty secret or a
+    malformed header is a failure, never a pass.
+    """
+    if not secret or not signature:
+        return False
+    try:
+        sent = base64.b64decode(str(signature).strip(), validate=True)
+    except (binascii.Error, ValueError):
+        return False
+    mac = hmac.new(secret.encode('utf-8'), body, hashlib.sha256).digest()
+    return hmac.compare_digest(mac, sent)
+
+
 class UnimportableOrder(model.Event):
     """An order that could not be mapped. Carries the reason to pos_sync_errors
     instead of disappearing, exactly as UnimportableReceipt does for Loyverse."""
@@ -410,8 +564,37 @@ class Client:
             params['modified_after'] = modified_after
         return self._paged(f'{API_PATH}/orders', params)
 
+    def orders_window(self, start: str, end: str, statuses=ELIGIBLE_STATUSES) -> list[dict]:
+        """Orders modified inside a window, oldest change first, pages complete.
+
+        `modified_after`/`modified_before` with `dates_are_gmt` is what the
+        reference documents, and ordering by `modified` ascending is what makes a
+        checkpoint meaningful: the last change read is the next window's floor.
+        Void and returned statuses are asked for too, because an order that was
+        completed and is then cancelled or refunded changes nothing in the store's
+        order list except its status, and IDRAK has to see that change.
+        """
+        params = {'orderby': 'modified', 'order': 'asc', 'dates_are_gmt': 'true',
+                  'modified_after': start, 'modified_before': end,
+                  'status': ','.join(statuses)}
+        return self._paged(f'{API_PATH}/orders', params)
+
     def order_refunds(self, order_id: int) -> list[dict]:
         return self._paged(f'{API_PATH}/orders/{int(order_id)}/refunds', {})
+
+    def products(self, modified_after: str | None = None) -> list[dict]:
+        params = {'orderby': 'modified', 'order': 'asc', 'dates_are_gmt': 'true',
+                  'status': 'any'}
+        if modified_after:
+            params['modified_after'] = modified_after
+        return self._paged(f'{API_PATH}/products', params)
+
+    def variations(self, product_id: int) -> list[dict]:
+        """A variable product's variations. They are not returned with the parent:
+        the parent carries only their ids, so each variable product costs one more
+        page — which is why the catalogue pass has its own job kind."""
+        return self._paged(f'{API_PATH}/products/{int(product_id)}/variations',
+                           {'orderby': 'id', 'order': 'asc'})
 
 
 class WooCommerceAdapter(adapter.POSAdapter):
@@ -428,16 +611,20 @@ class WooCommerceAdapter(adapter.POSAdapter):
     display_name = 'WooCommerce'
     implemented = True
     capabilities = adapter.Capabilities(initial_import=True, incremental=True, refunds=True,
-                                        webhook=False, inventory=False)
+                                        webhook=True, inventory=True)
 
     def __init__(self, origin: str, consumer_key: str, consumer_secret: str, config: dict | None = None,
-                 transport=None, *, before_request=None):
+                 transport=None, *, before_request=None, single_window: bool = False, now=None):
         self.client = Client(origin, consumer_key, consumer_secret, transport=transport,
                              before_request=before_request)
         self.config = config or {}
         self.branch = self.config.get('branch_name')
         self.store_id = net_guard.normalise_origin(origin)['account_ref']
+        # One window per claim when the worker holds a lease, so a long history
+        # cannot outlive its fence: the checkpoint is committed and requeued.
+        self.single_window = single_window
         self.has_more = False
+        self._now = now or (lambda: dt.datetime.now(dt.timezone.utc))
 
     def probe(self) -> list:
         """Light test: the API index plus the most recent realised orders, mapped
@@ -456,7 +643,150 @@ class WooCommerceAdapter(adapter.POSAdapter):
         return out
 
     def initial_events(self, ctx=None):
-        return []
+        return []  # history is read through fetch_changes from the cursor set at connect time
 
+    # ------------------------------------------------------------------
+    # Incremental reading (T3.3).
+    # ------------------------------------------------------------------
     def fetch_changes(self, ctx):
-        raise NotImplementedError('WooCommerce incremental sync is T3.3')
+        """Orders changed since the checkpoint, in bounded windows, pages complete.
+
+        The axis is the store's own `date_modified_gmt`, so an order edited long
+        after it was placed is seen; the window is re-entered `OVERLAP` before the
+        checkpoint, so a change written while the previous window was being read
+        is not stepped over. A boundary order is therefore read twice and settled
+        by content hash — a duplicate, never a second sale.
+
+        `has_more` tells the worker to come straight back rather than wait for the
+        schedule, which is how a first import of a long history walks forward
+        without one enormous run.
+        """
+        cur = ctx.cursor or {}
+        cfg = ctx.config or {}
+        now = self._now()
+        origin = _gmt(cur.get('updated_at_min')) if cur.get('updated_at_min') else None
+        floor = _gmt(cfg['import_since']) if cfg.get('import_since') else None
+        if origin is None:
+            origin = floor or now
+        start = origin
+        if cur.get('updated_at_min'):
+            start = origin - OVERLAP
+            if floor is not None and start < floor:
+                start = floor
+        window = dt.timedelta(seconds=int(cur.get('window_seconds') or INITIAL_WINDOW.total_seconds()))
+        events: list = []
+        seen_refunds: set[str] = set()
+        for _ in range(MAX_WINDOWS):
+            if start >= now:
+                break
+            end = min(now, start + window)
+            for order in self.client.orders_window(_fmt(start), _fmt(end)):
+                events.extend(self._order_events(order, seen_refunds))
+            start = end
+            if self.single_window:
+                break
+        self.has_more = start < now
+        return events, {'updated_at_min': _fmt(start), 'window_seconds': int(window.total_seconds())}
+
+    def _order_events(self, order: dict, seen_refunds: set) -> list:
+        """One order -> its sale (or void/return) plus any refunds recorded against it.
+
+        A refund is a separate record at the source and a separate sale here. The
+        order carries only `{id, reason, total}` for each, so the refund itself is
+        read from `/orders/{id}/refunds`, where the refunded lines are; without
+        those lines a refund cannot be attributed to products, and guessing is
+        exactly what must not happen.
+        """
+        out = []
+        try:
+            ev = map_order(order, branch=self.branch, store_id=self.store_id)
+        except model.InvalidEvent as exc:
+            # A reviewable sync error (pos_sync_errors), never a silent drop.
+            out.append(UnimportableOrder.of(order, exc))
+            return out
+        if ev is not None:
+            out.append(ev)
+        oid = order.get('id')
+        if not (isinstance(oid, int) and (order.get('refunds') or [])):
+            return out
+        for refund in self.client.order_refunds(oid):
+            if not isinstance(refund, dict):
+                continue
+            key = f"{oid}-r{refund.get('id')}"
+            if key in seen_refunds:
+                continue
+            seen_refunds.add(key)
+            try:
+                rev = map_refund(refund, order, branch=self.branch, store_id=self.store_id)
+            except model.InvalidEvent as exc:
+                out.append(UnimportableOrder.of({**order, 'number': key}, exc))
+                continue
+            if rev is not None:
+                out.append(rev)
+        return out
+
+    # ------------------------------------------------------------------
+    # Catalogue and stock (T3.4). Separate cursor keys, so neither pass can
+    # disturb the order checkpoint, and each pages completely.
+    # ------------------------------------------------------------------
+    def _catalogue_rows(self, since: str | None):
+        """(row, parent) for everything sellable: simple products, and the
+        variations of variable ones. The parent of a variable product is not
+        sellable and is yielded only as a parent."""
+        for product in self.client.products(since):
+            if not isinstance(product, dict):
+                continue
+            if str(product.get('type') or '') == 'variable':
+                for variation in self.client.variations(product.get('id') or 0):
+                    if isinstance(variation, dict):
+                        yield variation, product
+            else:
+                yield product, None
+
+    def fetch_catalog(self, ctx):
+        """Products and variations changed since this stream's cursor."""
+        cur = ctx.cursor or {}
+        started = self._now()
+        events = []
+        for row, parent in self._catalogue_rows(cur.get('catalog_updated_at_min')):
+            try:
+                ev = product_event(row, parent=parent)
+            except model.InvalidEvent as exc:
+                ev = UnimportableOrder.of({'number': str(row.get('id') or '')}, exc)
+            if ev is not None:
+                events.append(ev)
+        return events, {'catalog_updated_at_min': _fmt(started),
+                        'catalog_checked_at': _fmt(self._now())}
+
+    def fetch_inventory(self, ctx):
+        """Balances for everything whose stock the store actually manages.
+
+        A product with `manage_stock` false yields nothing at all: the store keeps
+        no number for it, and writing one — zero least of all — would invent
+        stock IDRAK was never told. The balance is read for the whole catalogue,
+        not only what changed, because `stock_quantity` moves with every sale
+        while `date_modified_gmt` does not always follow.
+        """
+        started = self._now()
+        events = []
+        for row, parent in self._catalogue_rows(None):
+            ev = stock_event(row, parent=parent, branch=self.branch,
+                             store_id=self.store_id, checked_at=started)
+            if ev is not None:
+                events.append(ev)
+        return events, {'inventory_checked_at': _fmt(self._now())}
+
+    def verify_webhook(self, headers: dict, body: bytes, secret: str) -> bool:
+        """Verify a delivery IDRAK did not ask for.
+
+        A read-only key cannot create a webhook — creating one is `POST
+        /webhooks`, a write — so IDRAK never registers one. A merchant who wants
+        near-real-time updates creates the hook themselves in WooCommerce and
+        gives IDRAK the secret; this verifies what then arrives, and refuses
+        everything when no secret is held, so an open receiver cannot exist.
+        """
+        lower = {str(k).lower(): v for k, v in (headers or {}).items()}
+        topic = str(lower.get('x-wc-webhook-topic') or '')
+        if topic and topic not in WEBHOOK_TOPICS:
+            return False
+        return verify_signature(body or b'', secret or '', lower.get('x-wc-webhook-signature') or '')

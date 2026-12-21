@@ -339,8 +339,16 @@ async def finish(token, ctx, transport=None) -> dict:
                 ctx.org_id, account_ref[:60]))
         conf = {'channel': 'online', 'auto_sync': False, 'autosync': 'off', 'currency': currency,
                 'origin': origin, 'branch_id': branch_id, 'branch_name': account_ref[:60],
-                # Reading orders on a schedule is T3.3; nothing is enqueued yet.
-                'sync_pending_task': 'T3.3'}
+                # The identity resolver maps a source's own location id to a branch,
+                # and a store addresses itself by its origin. Without this entry every
+                # order and every balance would raise an unmapped-store conflict, even
+                # though the branch exists — so the store is mapped as it is bound, by
+                # id, never by name, exactly as a Loyverse store is.
+                'branch_map': {account_ref: branch_id},
+                # Reading is implemented (T3.3/T3.4) and the catalogue and stock
+                # passes are scheduled; the sale itself waits for the owner's
+                # decision on what an unknown historical cost should hold.
+                'sync_pending_task': 'cost_policy'}
         if existing:
             cid = existing['id']
             await c.execute(
