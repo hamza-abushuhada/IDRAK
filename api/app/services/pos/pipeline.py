@@ -186,32 +186,60 @@ async def _move_inventory(c, org_id: str, branch_id, product_id, delta: Decimal)
         org_id, branch_id, product_id, delta)
 
 
-async def _set_inventory(c, org_id: str, branch_id, product_id, quantity: Decimal):
+async def _set_inventory(c, org_id: str, branch_id, product_id, quantity: Decimal,
+                        snapshot_at=None):
     """يضبط رصيد صنف إلى قيمة مطلقة (للمصادر التي ترسل on_hand مطلقاً، كالمختبر).
-    يُعيد معرّف صفّ inventory_levels."""
+    يُعيد معرّف صفّ inventory_levels.
+
+    snapshot_at is the moment the source states the balance was true, on its own
+    clock. It only moves forward, so a late-arriving older balance cannot make the
+    level look fresher than it is.
+    """
     if not branch_id or not product_id:
         return None
     return await c.fetchval(
-        """insert into inventory_levels(org_id,branch_id,product_id,quantity,updated_at)
-           values($1,$2,$3,$4,now())
+        """insert into inventory_levels(org_id,branch_id,product_id,quantity,updated_at,snapshot_at)
+           values($1,$2,$3,$4,now(),$5)
            on conflict (branch_id,product_id)
-           do update set quantity = excluded.quantity, updated_at=now()
+           do update set quantity = excluded.quantity, updated_at=now(),
+                         snapshot_at = greatest(inventory_levels.snapshot_at, excluded.snapshot_at)
            returning id""",
-        org_id, branch_id, product_id, quantity)
+        org_id, branch_id, product_id, quantity, snapshot_at)
+
+
+async def _superseded_by_snapshot(c, org_id: str, branch_id, product_id, sold_at) -> bool:
+    """Is this sale already inside the balance the source last stated?
+
+    A source that reports balances (Loyverse `in_stock`) states the stock as it
+    stood at a given moment. A receipt that happened at or before that moment is
+    already counted in it, so moving the level again would reduce stock twice. Both
+    timestamps are the source's own and documented as UTC, so the comparison is a
+    real ordering, not an assumption — but it is only as good as the source's
+    clock, and it says nothing about a sale that happened after the balance.
+    """
+    if not branch_id or not product_id or sold_at is None:
+        return False
+    return bool(await c.fetchval(
+        """select 1 from inventory_levels
+           where org_id=$1 and branch_id=$2 and product_id=$3
+             and snapshot_at is not null and snapshot_at >= $4""",
+        org_id, branch_id, product_id, sold_at))
 
 
 async def _apply_sale_inventory(c, org_id: str, branch_id, status: str,
-                                lines: list[tuple]) -> None:
+                                lines: list[tuple], sold_at=None) -> None:
     sign = _sale_sign(status)
     if sign == 0:
         return
     for product_id, qty in lines:
+        if await _superseded_by_snapshot(c, org_id, branch_id, product_id, sold_at):
+            continue
         await _move_inventory(c, org_id, branch_id, product_id, sign * Decimal(qty))
 
 
 async def _reverse_prior_sale_inventory(c, org_id: str, sale_id: str) -> None:
     """يعكس أثر فاتورة سابقة على المخزون قبل حذفها/تحديثها/إلغائها."""
-    prior = await c.fetchrow("select branch_id, status from sales where id=$1 and org_id=$2", sale_id, org_id)
+    prior = await c.fetchrow("select branch_id, status, sold_at from sales where id=$1 and org_id=$2", sale_id, org_id)
     if not prior:
         return
     sign = _sale_sign(prior["status"])
@@ -219,6 +247,10 @@ async def _reverse_prior_sale_inventory(c, org_id: str, sale_id: str) -> None:
         return
     items = await c.fetch("select product_id, quantity from sale_items where sale_id=$1 and org_id=$2", sale_id, org_id)
     for it in items:
+        # The same rule in reverse: a balance stated after this sale replaced the
+        # level outright, so there is nothing of this sale's left to give back.
+        if await _superseded_by_snapshot(c, org_id, prior["branch_id"], it["product_id"], prior["sold_at"]):
+            continue
         await _move_inventory(c, org_id, prior["branch_id"], it["product_id"], -sign * Decimal(it["quantity"]))
 
 
@@ -271,9 +303,31 @@ async def _apply_sale(c, org_id: str, connection_id: str, ev: "model.Event",
         await c.executemany(
             """insert into sale_items(id,org_id,sale_id,product_id,quantity,unit_price,unit_cost,discount,line_total)
                values($1,$2,$3,$4,$5,$6,$7,$8,$9)""", item_recs)
+    await _record_payments(c, org_id, connection_id, sid, sale)
     if adjust_inventory:
-        await _apply_sale_inventory(c, org_id, branch_id, status, inv_lines)
+        await _apply_sale_inventory(c, org_id, branch_id, status, inv_lines, sold_at)
     return str(sid)
+
+
+async def _record_payments(c, org_id: str, connection_id: str, sale_id, sale: "model.Sale") -> None:
+    """Keep every tender the source reported for this sale (T2.3).
+
+    The sale row keeps one payment_method, as the financial model always has; this
+    is the record of the parts, so a split payment is not reduced to its largest
+    half. Rows belong to the sale and go with it, so a replacement cannot leave a
+    second set behind and no amount is ever counted twice. Reference only: no
+    total, report or formula reads this table.
+    """
+    if not sale.payments:
+        return
+    await c.executemany(
+        """insert into pos_sale_payments(org_id, connection_id, sale_id, seq, source_type,
+                                         source_type_id, source_name, method, amount, paid_at)
+           values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)""",
+        [(org_id, connection_id, sale_id, i, p.get("source_type"), p.get("source_type_id"),
+          p.get("source_name"), p.get("method"), model.q3(p.get("amount") or 0),
+          model._to_utc(p["paid_at"]) if p.get("paid_at") else None)
+         for i, p in enumerate(sale.payments)])
 
 
 async def _apply_product(c, org_id: str, connection_id: str, ev: "model.Event", resolver: identity.Resolver):
@@ -297,7 +351,8 @@ async def _apply_inventory(c, org_id: str, ev: "model.Event", resolver: identity
     branch_id = await resolver.branch(c, mv)
     pid = await resolver.product(c, mv.product)
     if getattr(mv, "absolute", False):
-        inv_id = await _set_inventory(c, org_id, branch_id, pid, Decimal(mv.delta))
+        inv_id = await _set_inventory(c, org_id, branch_id, pid, Decimal(mv.delta),
+                                      model._to_utc(mv.occurred_at))
     else:
         inv_id = await _move_inventory(c, org_id, branch_id, pid, Decimal(mv.delta))
     return str(inv_id) if inv_id else ""
@@ -705,11 +760,72 @@ async def run_stream(org_id: str, connection: dict, stream: str) -> dict:
                                  cursor=connection.get("cursor") or {})
     fetch = adp.fetch_catalog if stream == "catalog" else adp.fetch_inventory
     events, cursor_patch = await anyio.to_thread.run_sync(lambda: fetch(ctx))
-    if stream == "catalog" and loyverse_oauth.capability_available(granted, "employees"):
-        await _refresh_employees(org_id, connection, adp)
+    if stream == "catalog":
+        # STORES_READ is a core scope, so the store list is always readable.
+        await refresh_stores(org_id, connection, adp)
+        if loyverse_oauth.capability_available(granted, "employees"):
+            await _refresh_employees(org_id, connection, adp)
     result = await apply_events(org_id, connection, list(events), cursor_patch=cursor_patch,
                                 catalogue=(stream == "catalog"), audit=f"pos.{stream}_sync")
     return {**result, "fetched": len(events)}
+
+
+async def refresh_stores(org_id: str, connection: dict, adp) -> dict:
+    """Keep the store list and the branch map current (T2.3).
+
+    A store the merchant adds later gets a branch of its own, so its receipts stop
+    raising unmapped-store conflicts. A store that is merely renamed keeps the
+    branch and the mapping it already has: the mapping is by store id, never by
+    name, and IDRAK's own branch name is the owner's to choose. An existing
+    mapping is never reassigned, and a store with sales already imported under a
+    branch chosen before mapping existed is left for review rather than split.
+    """
+    import anyio
+
+    names = await anyio.to_thread.run_sync(adp.fetch_stores)
+    if not names:
+        return {"added": 0, "mapped": 0}
+    added = mapped = 0
+    async with db.transaction() as c:
+        row = await c.fetchrow(
+            """select config from pos_connections where id=$1 and org_id=$2
+               and status<>'disconnected' for update""", connection["id"], org_id)
+        if not row:
+            return {"added": 0, "mapped": 0}
+        cfg = dict(row["config"] or {})
+        known = dict(cfg.get("store_names") or {})
+        branch_map = dict(cfg.get("branch_map") or {})
+        legacy = set(cfg.get("allowed_store_ids") or []) - set(branch_map)
+        renamed = 0
+        for store_id, name in sorted(names.items()):
+            if store_id not in known:
+                added += 1
+            elif known[store_id] != name:
+                # Recorded, so the connection shows what the merchant calls it now.
+                # The branch it maps to does not move, and IDRAK's own branch name
+                # is left exactly as the owner set it.
+                renamed += 1
+            if store_id in branch_map or store_id in legacy:
+                continue
+            branch_id = await c.fetchval(
+                "insert into branches(org_id,name,name_ar) values($1,$2,$2) returning id", org_id, name)
+            branch_map[store_id] = str(branch_id)
+            mapped += 1
+        if not (added or mapped or renamed):
+            return {"added": 0, "mapped": 0}
+        cfg["store_names"] = {**known, **names}
+        cfg["branch_map"] = branch_map
+        cfg["allowed_store_ids"] = sorted(set(cfg.get("allowed_store_ids") or []) | set(names))
+        await c.execute(
+            """update pos_connections set config = coalesce(config,'{}'::jsonb) || $2::jsonb,
+                      updated_at=now()
+               where id=$1 and org_id=$3""", connection["id"],
+            {"store_names": cfg["store_names"], "branch_map": cfg["branch_map"],
+             "allowed_store_ids": cfg["allowed_store_ids"]}, org_id)
+    if mapped:
+        await db.audit(org_id, None, "pos.stores_mapped", "pos_connection", str(connection["id"]),
+                       {"added": added, "mapped": mapped})
+    return {"added": added, "mapped": mapped, "renamed": renamed}
 
 
 async def _refresh_employees(org_id: str, connection: dict, adp) -> int:
