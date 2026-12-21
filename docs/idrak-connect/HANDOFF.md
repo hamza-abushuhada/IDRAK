@@ -278,11 +278,9 @@ After attempts are exhausted the scheduler treats two cases differently, deliber
 
 This is not a defect report that was fixed: the plan approves backoff and the auth/temporary split
 but says nothing about exhaustion, and T1.2's `reconcile` / `webhook_health` jobs are the plan's
-designated recovery path. No new retry policy was introduced. **Owner's decision needed:** leave a
-faulting connection parked until T1.2 lands (current behaviour), or add a bounded re-admission (for
-example one automatic retry per connection per 24 hours, audited). Until that is decided, a code
-fault that exhausts the attempts stops automatic Loyverse sync for that connection silently — the
-status still shows an error, but nobody is told.
+designated recovery path. No new retry policy was introduced. **Decided (Batch 2):** the owner first chose to keep the
+parked behaviour and defer recovery to T1.2, then approved a bounded maintenance-driven
+re-admission. It is implemented — see §12.4, which supersedes this paragraph.
 
 ### 11.5 Cashier attribution
 
@@ -301,8 +299,8 @@ target. Covered by `test_identity_pg.test_mapped_branch_target_is_checked_rather
 
 - **Provider coverage.** Only Loyverse runs through the durable queue. Store-key and lab
   connections still use the in-process loop in `main.py`, so "sync survives a crash" is not yet true
-  platform-wide. `pos_jobs.kind` already accepts `reconcile` and `webhook_health`, but nothing
-  enqueues or claims them — that is T1.2.
+  platform-wide. (`reconcile` and `webhook_health` are now wired —
+  see §12.)
 - **Conflict review is deferred.** Conflicts are written and auto-resolved on a later successful
   replay, but there is no endpoint or screen, so an unmatched product or an unmapped store is
   invisible to the client until T4.1 brings the review UI. A legacy Loyverse store whose
@@ -323,3 +321,119 @@ target. Covered by `test_identity_pg.test_mapped_branch_target_is_checked_rather
   `/integrations/cron/connect-sync` entry is useless if it does not.
 - Nothing is committed or pushed; migrations 018 and 019 have **not** been applied to staging or
   production.
+
+---
+
+## 12. Batch 2 status — T1.2 and T4.3 (2026-12-21)
+
+Branch `feature/idrak-connect-expansion`, on top of Stage 1 (`4b37bc0`). Approved scope only: no
+WooCommerce, no T2.x, no T4.1, no T4.2.
+
+### 12.1 Completed requirements
+
+**T1.2 — reconciliation and webhook health.** A daily `reconcile` pass per Loyverse connection
+re-reads a trailing window — configurable (`config.reconcile_window_hours`), 48 hours by default,
+capped at 14 days, floored at `import_since`, computed in UTC — on the source's own `updated_at`
+axis, through the ordinary adapter (same token, same shared rate budget). It compares **receipt
+identity and version**, never counts: for every receipt the window serves, the stored
+`pos_source_records` row is looked up by `(provider, account, entity, external_id)` and judged by
+the same `sync_logic.decide` the import uses, so a replay is current, a pre-T1.3 fingerprint is
+current, and a late older version is not a gap. What is missing or stale is recovered through
+`pipeline.apply_events` — the same lock, resolver, idempotency and lease fencing as a sync window —
+bounded to 100 receipts a pass, and **the incremental cursor is never written**. Receipts already in
+`pos_conflicts` with `status='open'` are counted and left alone. Every pass writes a
+`pos_reconcile_runs` row (healthy / recovered / gap / skipped / failed) and an audit event.
+
+A daily `webhook_health` pass asserts our `receipts.update` webhook. Loyverse documents
+`GET/POST /webhooks/` and `GET/DELETE /webhooks/{id}` and **no update operation**, so a disabled hook
+cannot be re-enabled: ours is deleted by the id stored in `pos_oauth_credentials.webhook_ids`,
+re-verified by url and type, and replaced — `(event type, url)` must be unique at the source, so the
+stale one has to go first. A disabled hook on our URL whose id we did not record is **reported, not
+deleted**, and no other merchant webhook is ever touched.
+
+Both kinds run off one new cron entry, `GET /integrations/cron/connect-maintenance` at 02:20 UTC,
+authorized by the same `CRON_SECRET` as the sync cron. It queues what is due (nothing checked in the
+last 24 h) and then works the queue within the invocation's budget.
+
+**T4.3 — Excel history and historical cost.** Three guards, each with regression coverage: a sale
+whose `pos_connection_id` is null is refused with `excel_owned_sale` before anything is written; the
+replacement delete in `_apply_sale` verifies it removed a row rather than inserting a second sale
+beside an Excel one; the void path now carries the same `pos_connection_id is not null` predicate.
+`sale_items.unit_cost` is written once, at import, and no Connect path recomputes it — a catalogue
+change writes `products.cost`/`price` only where the connection owns the product, and never touches a
+line that has already happened.
+
+### 12.2 Test results (actually run, 2026-12-21)
+
+Disposable PostgreSQL **16.16** in container `idrak-pg16-test` on `127.0.0.1:55432`, synthetic data
+only; `IDRAK_TEST_DATABASE_URL` was never written to a file.
+
+| Command | Result |
+|---|---|
+| `python -m unittest app.services.pos.test_reconcile` | **8 passed**, 0 failed, 0 skipped |
+| `python -m unittest app.services.pos.test_reconcile_pg` | **28 passed**, 0 failed, 0 skipped |
+| `python -m unittest app.services.pos.test_excel_history_pg` | **7 passed**, 0 failed, 0 skipped |
+| `python -m unittest discover -s app -t . -p "test_*.py"` | **721 run, 0 failed, 0 skipped** (199 s) |
+| the workflow's own loader script, verbatim | **199 run, 0 failed, 0 skipped**, guard satisfied |
+| `npx tsc --noEmit` · `npm run build` (web) | exit 0 · build succeeded |
+
+The CI guard now also requires `test_reconcile`, `test_reconcile_pg` and `test_excel_history_pg`;
+its "fail on any missing module, failure or skip" rule was not weakened.
+
+### 12.3 Migration
+
+`020_connect_reconcile.sql` — additive only: `pos_reconcile_runs` (composite tenant FK to
+`pos_connections(org_id, id)`, RLS on, no policies, privileges revoked, two indexes) plus one partial
+unique index, `pos_jobs_active_maintenance_idx`, so a daily schedule cannot pile up a second
+maintenance job of the same kind. No DROP, TRUNCATE, DELETE, UPDATE, rename or retype. Applied
+**only** to the disposable container. Future placeholders moved accordingly: T3.1 → `021_woocommerce`,
+T4.1 → `022_connect_dedup`.
+
+### 12.4 Retry and recovery (supersedes §11.4's open question)
+
+Unchanged per attempt: 8 attempts, equal-jitter backoff to 30 minutes, 6-minute fenced lease,
+revoked authorization never retried. New: `jobs.readmit_parked` queues **one** fresh incremental job
+for a connection whose latest sync job failed with `worker_error` or `lease_expired` more than 6
+hours ago, and it runs only from a reconciliation pass, so re-admission is at most daily per
+connection and cannot cycle — a queued or leased job blocks it, and the row is audited through
+`pos_reconcile_runs.readmitted`. `reconnect_required`, a disconnected connection and
+`temporarily_unavailable` (which the ordinary scheduler already handles) are excluded.
+
+### 12.5 Vercel scheduling — verified read-only, one blocker stands
+
+Current documentation, checked this session: `crons` in `vercel.json` is a **legacy feature**
+superseded by **Schedules**; cron jobs run on **production deployments only**; an hourly cron needs
+**Pro or Enterprise**, and on Hobby a cron schedule runs **at most once every 15 minutes** — so the
+existing `* * * * *` sync entry implies Pro or Enterprise. Registration is verified by the `crons`
+array in `.vercel/output/config.json` after a production build, or `vercel crons ls`.
+
+Read-only check of the project (no write, no deploy, no settings touched): team `idrak1`, project
+`idrak-api` (`prj_dx2luTGYLWeCspG4QwF59AXSKVzg`), aliased to `api.idrak.online`; its live production
+deployment is from **`main` at `a22c382`** — a commit that predates every cron entry in this work.
+The `"crons": []` recorded under `.diagnostics/idrak1-production-rollout/` is therefore consistent
+with "not deployed yet", not with "crons do not register". **Release blocker, unresolved:** neither
+the plan tier nor actual cron registration can be confirmed from the read-only API available here.
+Before relying on either cron, after this branch reaches production, confirm `crons` is non-empty in
+the production build output (or `vercel crons ls`) and that the plan permits a minute-level schedule.
+The scheduling architecture was deliberately **not** migrated to Schedules.
+
+### 12.6 Cashier attribution, conflict review, provider coverage
+
+Unchanged from §11.5 and §11.6: Loyverse sends `employee_id` rather than a name, so its sales stay
+unattributed until an employee map is added (T2.1/T2.2 scope); conflicts still have no endpoint or
+screen until T4.1, so an unmatched product, an unmapped legacy store or a refused Excel-owned sale is
+invisible to the client; only Loyverse runs through the durable queue, and store-key and lab
+connections still use the in-process loop.
+
+### 12.7 Remaining limitations and blockers
+
+- **T0.1 / T0.2 still gate commercial readiness.** No Loyverse merchant, no WooCommerce store: every
+  test here is documented fixtures over a mocked transport. In particular, "a disabled webhook was
+  really replaced at Loyverse" is **unproven**, and the documented absence of an update operation is
+  from the reference, not from a live call.
+- Cron registration and plan tier (§12.5).
+- Duplicate detection is T4.1: a Connect sync over an invoice number Excel already holds adds a
+  second, connection-owned sale rather than merging — Excel's row is untouched, which is the T4.3
+  requirement, but the two rows coexist until T4.1.
+- The nine owner decisions in section 10.
+- Migrations 018, 019 and 020 have **not** been applied to staging or production.

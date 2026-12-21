@@ -61,18 +61,27 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
 
 ### T1.2 — Wire reconciliation and webhook health
 - **Goal:** missed events are recovered without a human.
-- **Files:** `api/app/services/pos/jobs.py`, `sync_logic.reconcile` (exists, **unwired**),
-  `api/vercel.json` (cron entries), `integrations.py`.
-- **Changes:** daily `reconcile` job re-reads a trailing window and compares source count to
-  `pos_source_records` count; daily `webhook_health` job asserts our webhooks exist and are
-  enabled, re-creating them if not.
+- **Files:** `api/db/migrations/020_connect_reconcile.sql` (`pos_reconcile_runs`, maintenance
+  duplicate suppression), `api/app/services/pos/reconcile.py` (new), `jobs.py` (maintenance kinds),
+  `pipeline.py` (`apply_events`), `loyverse_oauth.py` (`assert_webhook`), `api/vercel.json`
+  (cron entry), `integrations.py`.
+- **Changes:** a daily `reconcile` job re-reads a trailing window (configurable,
+  default 48 h, floored at `import_since`) on the source `updated_at` axis and compares **receipt
+  identity and version**, not counts; what is missing or stale is recovered through the ordinary
+  pipeline, bounded per pass, without moving the incremental cursor; receipts awaiting review are
+  counted, not retried. A daily `webhook_health` job asserts our `receipts.update` webhook — Loyverse
+  documents no update operation, so a disabled hook of **ours** is deleted by the id we stored and
+  replaced, and no other merchant webhook is touched. A connection parked by `worker_error` or
+  `lease_expired` is re-admitted once per cool-off; revoked credentials never are.
 - **Blocked by:** T1.1.
 - **Risks:** **WooCommerce disables a webhook after 5 consecutive failures; Loyverse after 48 h** —
   without this task a single outage silently ends automatic sync. Also: confirm the production
   project actually registers crons (`.diagnostics/...` reports `"crons": []`).
 - **Acceptance:** deleting a webhook at the source causes it to be recreated on the next health
   run; a deliberately skipped webhook delivery is picked up by reconciliation.
-- **Tests:** reconcile gap detection; webhook re-creation with a mock transport.
+- **Tests:** `test_reconcile` (window, staleness); `test_reconcile_pg` (recovery although counts
+  match, replay, stale refresh, conflict, bound, lease fencing, rate budget, revoked access,
+  duplicate suppression, tenant isolation, re-admission); webhook replacement with a mock transport.
 
 ### T1.3 — Identity mapping and matching rules
 - **Goal:** stop name-based matching (data-safety rule 2).
@@ -149,7 +158,7 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
 ### T3.1 — Auth and store binding
 - **Goal:** link a WooCommerce store in the fewest merchant steps, read-only.
 - **Files:** new `api/app/services/pos/woocommerce_auth.py`; new
-  `api/db/migrations/020_woocommerce.sql` (`pos_wc_credentials` keyed by normalised store origin,
+  `api/db/migrations/021_woocommerce.sql` (`pos_wc_credentials` keyed by normalised store origin,
   mirroring `pos_oauth_credentials`); `integrations.py`; new callback page under
   `web/src/app/[locale]/app/integrations/woocommerce/callback/`.
 - **Reuse:** the signed-intent pattern, Fernet encryption, advisory-lock binding and currency guard
@@ -211,7 +220,7 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
 
 ### T4.1 — Cross-platform deduplication and the conflict queue
 - **Goal:** data-safety rules 1, 2 and 4.
-- **Files:** `api/db/migrations/021_connect_dedup.sql` (`pos_sale_identity`, extend
+- **Files:** `api/db/migrations/022_connect_dedup.sql` (`pos_sale_identity`, extend
   `pos_conflicts`); `pipeline.py`; new review UI.
 - **Changes:** fingerprint from strong evidence only; first source wins; partial matches go to
   review; **deduplication is off unless the owner declares the two systems share orders.**
@@ -234,13 +243,16 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
 
 ### T4.3 — Protect Excel history and historical cost
 - **Goal:** rules 8, 9, 15, 16.
-- **Files:** `pipeline.py` (explicit guard), new regression tests.
+- **Files:** `pipeline.py` (explicit guards in `_process_event`, `_apply_sale` and the void path),
+  `app/services/pos/test_excel_history_pg.py`.
 - **Changes:** refuse to update any sale/product row whose `pos_connection_id IS NULL`;
   assert `sale_items.unit_cost` is never recomputed.
 - **Blocked by:** T1.3.
 - **Acceptance:** a Connect sync cannot alter an Excel-imported sale; changing `products.cost`
   leaves historical `sale_items.unit_cost` untouched.
-- **Tests:** Excel-overlap test; cost-immutability test. **Both are mandatory before release.**
+- **Tests:** `test_excel_history_pg` — Excel overlap (sync, replacement refused, void refused, the
+  writer's own guard) and cost immutability (catalogue change, unowned product, replay). **Both are
+  mandatory before release.** Done.
 
 ---
 
