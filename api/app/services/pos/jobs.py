@@ -43,6 +43,13 @@ async def enqueue(org_id, connection_id, *, kind="incremental", trigger="manual"
     """
     if kind not in ("initial_import", "incremental") or trigger not in ("manual", "scheduled", "webhook", "initial"):
         raise ValueError("Unsupported sync job")
+    from .pipeline import sales_blocked
+    provider = await (conn or db).fetchval(
+        "select provider_code from pos_connections where org_id=$1 and id=$2", org_id, connection_id)
+    if provider and sales_blocked(provider):
+        # A source whose sales may not be written yet gets no sync job at all,
+        # so nothing is left queued waiting for a policy decision.
+        return None
     payload = {"trigger": "initial" if kind == "initial_import" else trigger,
                "user_id": str(user_id) if user_id else None}
     job_id = await (conn or db).fetchval(
@@ -118,6 +125,10 @@ async def schedule_streams_due(kind, *, every="24 hours", limit=50) -> int:
 
     The stream records its own completion in the connection cursor, so this needs
     no extra table and cannot be confused with a sale checkpoint.
+
+    A WooCommerce store belongs here even though its sales are held back: a
+    product carries no cost and a balance is a quantity, so the catalogue and the
+    stock are safe to keep current while the cost policy is decided.
     """
     if kind not in STREAM_KINDS:
         raise ValueError("Unsupported stream job")
@@ -126,7 +137,7 @@ async def schedule_streams_due(kind, *, every="24 hours", limit=50) -> int:
         """with due as (
                select p.org_id, p.id
                from pos_connections p
-               where p.provider_code='loyverse'
+               where p.provider_code in ('loyverse','woocommerce')
                  and (p.status='connected' or (p.status='error' and p.last_error is distinct from 'reconnect_required'))
                  and (p.cursor->>$1 is null
                       or (p.cursor->>$1)::timestamptz < now()-($2::text)::interval)

@@ -369,6 +369,12 @@ async def _apply_inventory(c, org_id: str, ev: "model.Event", resolver: identity
 # --------------------------------------------------------------------------
 async def _process_event(c, p: dict, ev: "model.Event", counts, job_id) -> None:
     org_id, connection_id = p["org_id"], p["connection_id"]
+    if ev.type == model.EVENT_SALE and sales_blocked(p["provider_code"]):
+        # Counted as skipped and left in no table: nothing financial is written,
+        # and no source record is kept either, so once the policy is settled the
+        # same order imports as new rather than as an unexplained duplicate.
+        counts.record(sync_logic.SKIP_DUPLICATE)
+        return
     if p.get('paired_lab') and ev.type == model.EVENT_INVENTORY:
         # POS/web inventory share the Lab's global source_sequence. One identity
         # per shop/SKU prevents an older channel from overwriting newer stock.
@@ -393,6 +399,24 @@ async def _process_event(c, p: dict, ev: "model.Event", counts, job_id) -> None:
                    do update set kind=excluded.kind, reference_id=excluded.reference_id,
                                  reason=excluded.reason, sync_error_id=excluded.sync_error_id""",
                 org_id, connection_id, ev.type, ev.external_id, exc.kind, exc.reference_id, message, error_id)
+
+
+# --------------------------------------------------------------------------
+# Sources whose sales may not be written yet.
+# --------------------------------------------------------------------------
+# WooCommerce core records no cost of goods, and `sale_items.unit_cost` is not
+# null with gross profit computed from it, so there is no honest value to write
+# for an online sale until the owner decides what an unknown historical cost
+# should be (HANDOFF §15.5). Reading, mapping, the catalogue and stock all work;
+# only the sale itself stops here. The gate sits at the one point every path
+# goes through — pull, webhook, reconciliation recovery alike — rather than at
+# the callers, so no later route can quietly bypass it.
+SALES_BLOCKED = ("woocommerce",)
+SALES_BLOCKED_REASON = "cost_policy_pending"
+
+
+def sales_blocked(provider_code: str) -> bool:
+    return provider_code in SALES_BLOCKED
 
 
 async def _persist_event(c, p: dict, ev: model.Event) -> str:
@@ -471,6 +495,11 @@ def _proc_ctx(connection: dict, org_id: str, *, catalogue: bool = False) -> dict
 async def run_sync(org_id: str, user_id: str | None, connection: dict,
                    trigger: str = "manual", initial: bool = False) -> dict:
     connection_id = str(connection["id"])
+    if sales_blocked(connection["provider_code"]):
+        # Refused before a single request is made, so a blocked source spends
+        # neither the merchant's bandwidth nor a worker's lease.
+        return {"job_id": None, "status": "skipped", "imported": 0, "updated": 0,
+                "skipped": 0, "failed": 0, "error": SALES_BLOCKED_REASON}
     pctx = _proc_ctx(connection, org_id)
     ctx_cursor = connection.get("cursor") or {}
 
@@ -755,6 +784,18 @@ async def run_stream(org_id: str, connection: dict, stream: str) -> dict:
     from . import jobs, loyverse_oauth  # noqa: F401 - jobs is imported by apply_events
     if stream not in ("catalog", "inventory"):
         raise ValueError("Unsupported stream")
+    if connection["provider_code"] == "woocommerce":
+        # The catalogue and stock carry no cost, so they are not blocked: a
+        # product event leaves `products.cost` untouched (ProductUpdate.cost is
+        # None), and a balance is a quantity, not money.
+        adp = await _adapter_for(connection, org_id)
+        ctx = adapter.AdapterContext(org_id=org_id, config=connection.get("config") or {},
+                                     cursor=connection.get("cursor") or {})
+        fetch = adp.fetch_catalog if stream == "catalog" else adp.fetch_inventory
+        events, cursor_patch = await anyio.to_thread.run_sync(lambda: fetch(ctx))
+        result = await apply_events(org_id, connection, list(events), cursor_patch=cursor_patch,
+                                    catalogue=(stream == "catalog"), audit=f"pos.{stream}_sync")
+        return {**result, "fetched": len(events)}
     if connection["provider_code"] != "loyverse":
         return {"status": "skipped", "error": "unsupported_provider"}
     granted = await loyverse_oauth.granted_for(connection["account_ref"], str(connection["org_id"]))
