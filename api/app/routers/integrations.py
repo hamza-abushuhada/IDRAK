@@ -49,6 +49,10 @@ class LoyverseConnectIn(BaseModel):
     code: str
     intent: str
     state: str
+    # How far back to import, chosen by the client (T2.4). Months, or an explicit
+    # UTC start date; absent keeps the historical default.
+    import_months: int | None = None
+    import_since: str | None = None
 
 
 @router.post('/loyverse/authorize')
@@ -61,7 +65,8 @@ async def loyverse_authorize(body: LoyverseAuthorizeIn, ctx: Ctx = Depends(requi
 async def loyverse_connect(body: LoyverseConnectIn, background: BackgroundTasks,
                            ctx: Ctx = Depends(require("manage_integrations"))):
     """Finish OAuth: server-to-server code exchange; tokens are stored encrypted and never returned."""
-    result = await loyverse_oauth.connect(body.code, body.intent, body.state, ctx)
+    result = await loyverse_oauth.connect(body.code, body.intent, body.state, ctx,
+                                          import_months=body.import_months, import_since=body.import_since)
     background.add_task(jobs.run_one, ctx.org_id, result["connection_id"])
     return JSONResponse(result, headers={'Cache-Control': 'no-store'})
 

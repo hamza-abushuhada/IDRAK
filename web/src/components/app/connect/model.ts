@@ -111,3 +111,6 @@ export const PHASES = 4;
 export function phaseOf(step: WizardStep): number {
   return step === "type" ? 0 : step === "provider" ? 1 : step === "connect" || step === "authorize" ? 2 : 3;
 }
+
+/** Months of history the Loyverse wizard offers (T2.4); the server clamps to its own ceiling. */
+export const HISTORY_CHOICES = [1, 3, 6, 12, 24, 36] as const;

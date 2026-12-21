@@ -58,6 +58,13 @@ WEBHOOK_EVENTS = {'receipts.update': 'sales', 'items.update': 'catalog',
                   'inventory_levels.update': 'inventory'}
 TTL = 600
 IMPORT_DAYS = 30
+# The client chooses how far back the first import reaches (T2.4). Loyverse
+# documents created_at_min/updated_at_min with no lower bound, so the limit here
+# is IDRAK's own: a sane ceiling, and whole months because that is what the
+# wizard offers. How much history the merchant's own account really holds is
+# unverified until T0.2.
+IMPORT_MONTHS_MAX = 36
+IMPORT_MONTHS_CHOICES = (1, 3, 6, 12, 24, 36)
 _STATE = re.compile(r'[A-Za-z0-9_-]{43}')
 _ACCOUNT = re.compile(r'[A-Za-z0-9-]{1,64}')
 PROVIDER = 'loyverse'
@@ -188,8 +195,37 @@ def valid_code(code) -> bool:
     return isinstance(code, str) and 1 <= len(code) <= 4096 and not any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in code)
 
 
-async def connect(code: str, intent: str, state: str, ctx, transport=None, api_transport=None) -> dict:
+def import_start(months=None, since=None, *, now=None) -> str:
+    """The first import's start, as the client chose it (T2.4).
+
+    An explicit date wins over a number of months; both are clamped to the
+    ceiling and to now, so neither a typo nor a future date can ask for a window
+    the source cannot serve. The result is the documented UTC format.
+    """
+    moment = now or dt.datetime.now(dt.timezone.utc)
+    floor = moment - dt.timedelta(days=IMPORT_MONTHS_MAX * 31)
+    if since is not None:
+        try:
+            parsed = dt.datetime.fromisoformat(str(since).replace('Z', '+00:00'))
+        except ValueError:
+            raise HTTPException(400, 'Invalid import start date') from None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        start = min(max(parsed.astimezone(dt.timezone.utc), floor), moment)
+    elif months is not None:
+        if not isinstance(months, int) or isinstance(months, bool) or months < 1:
+            raise HTTPException(400, 'Invalid import range')
+        start = moment - dt.timedelta(days=min(months, IMPORT_MONTHS_MAX) * 31)
+    else:
+        start = moment - dt.timedelta(days=IMPORT_DAYS)
+    return start.strftime('%Y-%m-%dT%H:%M:%S.000Z')
+
+
+async def connect(code: str, intent: str, state: str, ctx, transport=None, api_transport=None,
+                  *, import_months=None, import_since=None) -> dict:
     validate_intent(intent, state, ctx.org_id, ctx.user.id)
+    # Validated before the code is spent, so a bad range cannot burn the approval.
+    chosen_since = import_start(import_months, import_since)
     cfg = config()
     if not valid_code(code):
         raise HTTPException(400, 'Invalid authorization code')
@@ -230,7 +266,7 @@ async def connect(code: str, intent: str, state: str, ctx, transport=None, api_t
                         PROVIDER, merchant_id, ctx.org_id, encrypted, ctx.user.id)
         row = await c.fetchrow('''SELECT id, config FROM pos_connections WHERE org_id=$1 AND provider_code=$2 AND account_ref=$3
                                   ORDER BY created_at LIMIT 1 FOR UPDATE''', ctx.org_id, PROVIDER, merchant_id)
-        since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=IMPORT_DAYS)).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+        since = chosen_since
         previous = row['config'] or {} if row else {}
         branch_map = dict(previous.get('branch_map') or {})
         # A legacy store may already have sales on a branch chosen by name.
@@ -248,7 +284,11 @@ async def connect(code: str, intent: str, state: str, ctx, transport=None, api_t
         if row:
             cid = row['id']
             await c.execute("UPDATE pos_connections SET status='connected', config=$3, last_error=null, updated_at=now() WHERE id=$1 AND org_id=$2",
-                            cid, ctx.org_id, {**(row['config'] or {}), **conf, 'import_since': (row['config'] or {}).get('import_since', since)})
+                            cid, ctx.org_id, {**(row['config'] or {}), **conf,
+                                              # Reconnecting never narrows the history already
+                                              # imported; choosing a longer range widens it.
+                                              'import_since': min(
+                                                  [x for x in ((row['config'] or {}).get('import_since'), since) if x])})
         else:
             cid = await c.fetchval('''INSERT INTO pos_connections(org_id,provider_code,account_ref,display_name,status,config,created_by)
                                       VALUES($1,$2,$3,$4,'connected',$5,$6) RETURNING id''',

@@ -13,7 +13,7 @@ import { useSession } from "@/components/app/session";
 import { Badge, Button, Input } from "@/components/ui";
 import { Drawer } from "@/components/workspace/common";
 import LabPairing, { type Paired } from "@/components/app/LabPairing";
-import { friendlyError, PHASES, phaseOf, type Provider, type WizardStep } from "./model";
+import { friendlyError, HISTORY_CHOICES, PHASES, phaseOf, type Provider, type WizardStep } from "./model";
 import { savePending } from "./pending";
 import { POS_VENDORS, VendorLogo } from "./vendors";
 
@@ -38,6 +38,8 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
   const tx = useTx();
   const { session } = useSession();
   const [step, setStep] = useState<WizardStep>(initialChoice ? "connect" : "type");
+  // T2.4: the owner chooses how far back the first import reaches.
+  const [months, setMonths] = useState<number>(3);
   const [type, setType] = useState<SystemType>("pos");
   const [choice, setChoice] = useState<Choice | null>(initialChoice ?? null);
   const [connIds, setConnIds] = useState<string[]>([]);
@@ -90,7 +92,7 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
         "/integrations/loyverse/authorize", { method: "POST", json: { locale: tx.isAr ? "ar" : "en" } });
       const target = new URL(r.authorize_url);
       if (target.origin !== "https://api.loyverse.com" || target.pathname !== "/oauth/authorize") throw new ApiError(503, "loyverse origin");
-      savePending({ intent: r.intent, state: r.state, org, user, expires_at: r.expires_at }, "loyverse");
+      savePending({ intent: r.intent, state: r.state, org, user, expires_at: r.expires_at, import_months: months }, "loyverse");
       window.location.assign(r.authorize_url);
     } catch (e) { fail(e); setBusy(false); }
   }
@@ -255,6 +257,19 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
             <li>{tx("Allow IDRAK to read your stores and receipts (read-only).", "اسمح لإدراك بقراءة محلاتك وفواتيرك (قراءة فقط).")}</li>
             <li>{tx("You'll return here and your receipts start arriving.", "ستعود إلى هنا وتبدأ فواتيرك بالوصول.")}</li>
           </ol>
+          <fieldset className="mt-5">
+            <legend className="text-[13.5px] font-medium text-ink">{tx("How much history should we bring in?", "كم من السجلّ نجلب؟")}</legend>
+            <p className="mt-1 text-[12.5px] text-ink-3">{tx("Older receipts take longer to arrive. You can reconnect later to bring in more.", "الفواتير الأقدم تستغرق وقتًا أطول. يمكنك إعادة الربط لاحقًا لجلب المزيد.")}</p>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {HISTORY_CHOICES.map((m) => (
+                <button key={m} type="button" onClick={() => setMonths(m)} aria-pressed={months === m} disabled={busy}
+                  className={`rounded-lg border px-3 py-1.5 text-[13px] ${months === m ? "border-terra bg-terra/10 text-ink" : "border-line text-ink-2"}`}>
+                  {m === 1 ? tx("1 month", "شهر") : m < 12 ? tx(`${m} months`, `${m} أشهر`)
+                    : m === 12 ? tx("1 year", "سنة") : tx(`${m / 12} years`, `${m / 12} سنوات`)}
+                </button>
+              ))}
+            </div>
+          </fieldset>
           <p className="mt-4 rounded-lg bg-sand/60 p-3 text-[12.5px] text-ink-3">{tx("IDRAK never sees your Loyverse password. You can disconnect at any time from IDRAK or from Apps in your Loyverse Back Office.", "لا يرى إدراك كلمة مرورك في Loyverse. يمكنك قطع الاتصال في أي وقت من إدراك أو من قسم Apps في Loyverse.")}</p>
           <div className="mt-5 flex flex-wrap gap-2">
             <Button variant="ghost" size="sm" onClick={() => go("provider")} disabled={busy}><Back size={14} />{tx("Back", "رجوع")}</Button>

@@ -6,7 +6,9 @@ const KEY = "idrak-connect-pending";
 const LOYVERSE_KEY = "idrak-loyverse-pending";
 const FLASH = "idrak-connect-flash";
 
-export type Pending = { intent: string; state: string; org: string; user: string; expires_at: number };
+export type Pending = { intent: string; state: string; org: string; user: string; expires_at: number;
+                        /** Months of history the owner chose before leaving (T2.4). */
+                        import_months?: number };
 export type Flash = { name: string; ok: boolean };
 
 export function savePending(value: Pending, provider: "lab" | "loyverse" = "lab") {
@@ -22,6 +24,7 @@ export function takePending(provider: "lab" | "loyverse" = "lab"): Pending | nul
     const v = raw ? (JSON.parse(raw) as Pending) : null;
     if (!v || typeof v.intent !== "string" || typeof v.state !== "string" || typeof v.org !== "string" || typeof v.user !== "string") return null;
     if (typeof v.expires_at !== "number" || v.expires_at * 1000 < Date.now()) return null;
+    if (v.import_months !== undefined && !Number.isInteger(v.import_months)) return null;
     return v;
   } catch { return null; }
 }

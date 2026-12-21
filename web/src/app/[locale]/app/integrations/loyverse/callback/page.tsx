@@ -48,7 +48,8 @@ export default function LoyverseCallbackPage() {
     void (async () => {
       try {
         const r = await api<{ name: string; automatic_updates: boolean }>("/integrations/loyverse/connect",
-          { method: "POST", json: { code, intent: pending.intent, state: pending.state } });
+          { method: "POST", json: { code, intent: pending.intent, state: pending.state,
+                                    ...(pending.import_months ? { import_months: pending.import_months } : {}) } });
         setFlash({ name: r.name, ok: r.automatic_updates });
         router.replace(home);
       } catch (e) {
