@@ -8,6 +8,11 @@ Conventions for every task: no change to `main` directly · migrations are addit
 separately (`python db/migrate.py` is never run automatically) · no secrets in the repo · the
 existing financial formulas and engines are not touched.
 
+Migration numbers below are the ones actually taken: Stage 1 landed as `018_connect_jobs.sql` and
+`019_connect_identity.sql`, so the numbers this plan first reserved (015–018) are spent. Before
+adding a migration, read `api/db/migrations/` and take the next free number — the numbers quoted in
+later tasks are placeholders, not reservations.
+
 Legend for **Blocked by**: `T<n>` = task number; `Q<n>` = an open question from
 DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
 
@@ -37,7 +42,7 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
 
 ### T1.1 — Durable job table and worker
 - **Goal:** sync that survives a closed browser, a timeout and a crash.
-- **Files:** new `api/db/migrations/015_connect_jobs.sql`; new
+- **Files:** `api/db/migrations/018_connect_jobs.sql`; new
   `api/app/services/pos/jobs.py`; `api/app/routers/integrations.py` (cron + enqueue endpoints).
 - **Tables:** `pos_jobs` as specified in TECHNICAL_DESIGN §6.1 (RLS enabled, no policies,
   privileges revoked from `anon`/`authenticated` — follow migration 007's pattern).
@@ -71,7 +76,7 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
 
 ### T1.3 — Identity mapping and matching rules
 - **Goal:** stop name-based matching (data-safety rule 2).
-- **Files:** `api/db/migrations/016_connect_identity.sql` (`pos_entity_map`, `pos_conflicts`);
+- **Files:** `api/db/migrations/019_connect_identity.sql` (`pos_entity_map`, `pos_conflicts`);
   `api/app/services/pos/pipeline.py` (`_resolve_product`, `_resolve_branch`, `_resolve_customer`).
 - **Changes:** product resolution becomes external-id → barcode → SKU → **review**, with the map
   persisted; branch resolution becomes `store_id → branch_id` from
@@ -144,7 +149,7 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
 ### T3.1 — Auth and store binding
 - **Goal:** link a WooCommerce store in the fewest merchant steps, read-only.
 - **Files:** new `api/app/services/pos/woocommerce_auth.py`; new
-  `api/db/migrations/017_woocommerce.sql` (`pos_wc_credentials` keyed by normalised store origin,
+  `api/db/migrations/020_woocommerce.sql` (`pos_wc_credentials` keyed by normalised store origin,
   mirroring `pos_oauth_credentials`); `integrations.py`; new callback page under
   `web/src/app/[locale]/app/integrations/woocommerce/callback/`.
 - **Reuse:** the signed-intent pattern, Fernet encryption, advisory-lock binding and currency guard
@@ -206,7 +211,7 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
 
 ### T4.1 — Cross-platform deduplication and the conflict queue
 - **Goal:** data-safety rules 1, 2 and 4.
-- **Files:** `api/db/migrations/018_connect_dedup.sql` (`pos_sale_identity`, extend
+- **Files:** `api/db/migrations/021_connect_dedup.sql` (`pos_sale_identity`, extend
   `pos_conflicts`); `pipeline.py`; new review UI.
 - **Changes:** fingerprint from strong evidence only; first source wins; partial matches go to
   review; **deduplication is off unless the owner declares the two systems share orders.**

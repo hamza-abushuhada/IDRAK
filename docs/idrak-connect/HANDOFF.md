@@ -1,7 +1,11 @@
 # Phase 3 — Handoff
 
 Written 2026-12-20 at the end of a time-boxed preparation session (~30 minutes). **Technical
-preparation only. No Phase 3 code was written.**
+preparation only. No Phase 3 code was written.** Sections 1-10 are that preparation, unchanged.
+
+**Status 2026-12-21: Stage 1 (T1.1, T1.3) is implemented and verified against real PostgreSQL,
+uncommitted in the working tree. See section 11, which supersedes section 8 and the "nothing has
+been started" statements above.**
 
 ## 1. Where the work is
 
@@ -186,3 +190,136 @@ existing code: CURRENT_STATE has the file paths, function names, tables and clas
 9. **Additional infrastructure.** If sustained high-volume imports later need a dedicated worker,
    the reason, alternatives and cost must be approved in writing before anything is provisioned.
    Nothing is provisioned in Phase 3 without that approval.
+
+---
+
+## 11. Stage 1 status — T1.1 and T1.3 (2026-12-21)
+
+Implemented on `feature/idrak-connect-expansion`, **uncommitted** in the working tree; baseline HEAD
+is still `52bc80e`. `main`, production, production Supabase and the financial formulas were not
+touched, and no migration has been run anywhere but a disposable local database.
+
+### 11.1 Completed requirements
+
+**T1.1 — durable job table and worker**
+
+| Requirement | Where |
+|---|---|
+| `pos_jobs` table, RLS on with no policies, privileges revoked | `api/db/migrations/018_connect_jobs.sql` |
+| Composite FK `(org_id, connection_id)` — work cannot be attached to another tenant's connection | same migration |
+| One active sync job per connection; due / expired / per-connection indexes | same migration |
+| Claim with `FOR UPDATE SKIP LOCKED` + fenced lease (token, 6 minutes) | `jobs.claim`, `jobs.check_lease` |
+| Exponential backoff with equal jitter, capped at 30 minutes | `jobs.retry_delay` |
+| `SourceAuthError` → no retry, connection marked needs-reconnection | `jobs.run_one`, `jobs._finish` |
+| `SourceTemporaryError` → retry | `jobs._finish` |
+| Loyverse budget of 300 requests / 300 s per account, shared by all jobs | `pos_loyverse_budget`, `jobs.reserve_loyverse_request`, `loyverse.Client.get` |
+| Re-enqueue instead of looping inside one invocation | `LoyverseAdapter(single_window=…)`, `has_more`, `jobs._finish` |
+| Cron and enqueue endpoints | `GET /integrations/cron/connect-sync`, `POST /integrations/connections/{id}/sync` (now `202 queued`), `api/vercel.json` |
+| `pipeline.run_sync` reused unchanged as the unit of work | the window, its attempt record and its checkpoint now commit in one transaction |
+
+**T1.3 — identity mapping and matching rules**
+
+| Requirement | Where |
+|---|---|
+| `pos_entity_map`, `pos_conflicts`, supporting indexes, RLS + revokes | `api/db/migrations/019_connect_identity.sql` |
+| Product resolution: external id → barcode → SKU → review, map persisted | `identity.Resolver.product`, `_match_product`, `_bind` |
+| Name matching removed for real providers (auto-creation only for `demo` / `lab_*`) | `identity.Resolver` |
+| Branch resolution `store_id → config.branch_map`, name only on the file-import path | `identity.Resolver.branch` |
+| Ambiguous barcode / SKU, mismatching barcode, missing target → conflict, not a guess | `identity.Conflict` + `pos_conflicts` row linked to `pos_sync_errors` |
+| A failed line rolls back its whole receipt, its stock reversal and its new links | `pipeline._process_event` / `_persist_event` |
+| Reviewed backfill with a dry run before anything is written | `api/db/backfill_connect_identity.py` (refuses any database not named `idrak_copy_*` / `idrak_test_*`) |
+| Excel history protected: a Connect sync cannot replace or re-price an Excel row | `pipeline._apply_sale` (`pos_connection_id is not null`), `_apply_product` (owner-only price/cost) |
+
+Both tasks meet their acceptance criteria as written in IMPLEMENTATION_PLAN.md, with the provider
+limitation in 11.6 and the open decision in 11.4.
+
+### 11.2 Test results
+
+Environment: PostgreSQL **16.16** in a disposable local container on `127.0.0.1:55432`, synthetic
+data only, created and dropped per test class (`idrak_test_<random>`). `IDRAK_TEST_DATABASE_URL`
+was set only in the test shell, never written to a file.
+
+```powershell
+cd api
+python -m unittest discover -s app -t . -p "test_*.py"     # 678 passed, 0 failed, 0 skipped
+python -m unittest app.services.pos.test_sync_pg           #   8 passed
+python -m unittest app.services.pos.test_identity_pg       #   9 passed
+python -m unittest app.services.pos.test_jobs_pg app.services.pos.test_backfill_pg   # 11 passed
+```
+
+The workflow's own loader script was run verbatim: **156 tests, 0 failures, 0 errors, 0 skipped**.
+`web`: `npx tsc --noEmit` clean, `eslint` clean on the changed page, `next build` succeeded.
+
+New: `api/app/services/pos/test_sync_pg.py` — the queued Loyverse window end to end over a mocked
+HTTP transport: enqueue and claim, the worker through `run_sync`, the imported sale and its items,
+the committed checkpoint, the requeue while `has_more`, a replayed window adding no second sale or
+stock movement, a crash before acknowledgement resuming from the checkpoint, a fenced stale lease
+writing nothing, a refused line rolling back only its own receipt, a conflict closing on the next
+pass, the recovery policy of 11.4, and a revoked token stopping the job.
+
+### 11.3 Migration numbering
+
+`018_connect_jobs.sql` and `019_connect_identity.sql` are keepers. IMPLEMENTATION_PLAN.md quoted
+015-018, which are taken, so it has been corrected: T1.1 → 018, T1.3 → 019, **T3.1 → 020**
+(`020_woocommerce.sql`), **T4.1 → 021** (`021_connect_dedup.sql`), with a note that later numbers are
+placeholders and the directory decides. T4.1 itself was **not** implemented.
+
+### 11.4 Retry and recovery behaviour — one decision is open
+
+Per attempt: up to 8 attempts, equal-jitter backoff to a 30-minute ceiling, a 6-minute lease that
+any worker may reclaim once it expires. A revoked authorization is never retried.
+
+After attempts are exhausted the scheduler treats two cases differently, deliberately:
+
+- `temporarily_unavailable` (the source was down or rate-limited) — `jobs.schedule_due` picks the
+  connection up again on the next 15-minute pass. Verified.
+- `worker_error` / `lease_expired` (our own fault, or repeated crashes) — the connection is **not**
+  rescheduled. A manual sync, a webhook or a reconnect resumes it. Verified.
+
+This is not a defect report that was fixed: the plan approves backoff and the auth/temporary split
+but says nothing about exhaustion, and T1.2's `reconcile` / `webhook_health` jobs are the plan's
+designated recovery path. No new retry policy was introduced. **Owner's decision needed:** leave a
+faulting connection parked until T1.2 lands (current behaviour), or add a bounded re-admission (for
+example one automatic retry per connection per 24 hours, audited). Until that is decided, a code
+fault that exhausts the attempts stops automatic Loyverse sync for that connection silently — the
+status still shows an error, but nobody is told.
+
+### 11.5 Cashier attribution
+
+Attribution was being dropped for every non-synthetic provider. It is restored: the cashier name a
+source provides is resolved within the organization **and the resolved branch**, so the same name in
+two branches is two people and another tenant's namesake is never used; a source that names nobody
+leaves `sales.employee_id` null rather than guessing. Regression test:
+`test_identity_pg.test_cashier_attribution_survives_for_real_providers`. In practice Loyverse sends
+`employee_id`, not a name, so its sales stay unattributed until an employee map is added — it is the
+file-import and lab paths that this keeps working.
+
+Also fixed: `identity.Resolver._mapped` raised `KeyError` for `kind='branch'` instead of checking the
+target. Covered by `test_identity_pg.test_mapped_branch_target_is_checked_rather_than_raising`.
+
+### 11.6 Known limitations carried forward
+
+- **Provider coverage.** Only Loyverse runs through the durable queue. Store-key and lab
+  connections still use the in-process loop in `main.py`, so "sync survives a crash" is not yet true
+  platform-wide. `pos_jobs.kind` already accepts `reconcile` and `webhook_health`, but nothing
+  enqueues or claims them — that is T1.2.
+- **Conflict review is deferred.** Conflicts are written and auto-resolved on a later successful
+  replay, but there is no endpoint or screen, so an unmatched product or an unmapped store is
+  invisible to the client until T4.1 brings the review UI. A legacy Loyverse store whose
+  `branch_map` was deliberately left empty at reconnect will keep writing `unmapped_store`
+  conflicts until someone maps it.
+- `identity.Resolver`'s `file_export` branch keys off a provider code that no provider uses today
+  (`file_export` is a *category* in `pos_providers`), so that fallback is currently unreachable.
+- Nothing here has been exercised against a real Loyverse merchant: every test uses the documented
+  fixtures over a mocked transport.
+
+### 11.7 Still outstanding
+
+- **T0.1 / T0.2 — commercial readiness.** No Loyverse merchant account and no WooCommerce store
+  have been obtained, so Q1-Q6 (Loyverse) and Q1-Q7 (WooCommerce) are unanswered and sections 6 and
+  10 above still stand in full. Mock tests remain **not** evidence of commercial readiness.
+- The nine owner decisions in section 10, plus the recovery decision in 11.4.
+- Whether the Vercel production project registers crons at all (section 6) — the new
+  `/integrations/cron/connect-sync` entry is useless if it does not.
+- Nothing is committed or pushed; migrations 018 and 019 have **not** been applied to staging or
+  production.
