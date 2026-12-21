@@ -220,8 +220,13 @@ class OAuthTests(unittest.IsolatedAsyncioTestCase):
         a = loyverse_oauth.new_authorization(self.org, self.user, "ar")
         u = urlsplit(a["authorize_url"]); q = {k: v[0] for k, v in parse_qs(u.query).items()}
         self.assertEqual(f"{u.scheme}://{u.netloc}{u.path}", "https://api.loyverse.com/oauth/authorize")
-        self.assertEqual(q, {"client_id": "synthetic-client-id", "scope": "MERCHANT_READ STORES_READ RECEIPTS_READ", "response_type": "code",
+        self.assertEqual(q, {"client_id": "synthetic-client-id", "response_type": "code",
+                             "scope": "MERCHANT_READ STORES_READ RECEIPTS_READ ITEMS_READ INVENTORY_READ TAXES_READ"
+                                      " PAYMENT_TYPES_READ SUPPLIERS_READ CUSTOMERS_READ EMPLOYEES_READ",
                              "redirect_uri": "https://idrak.example.com/ar/app/integrations/loyverse/callback", "state": a["state"]})
+        # Least privilege survives the widening: every scope is a documented read permission.
+        self.assertTrue(all(s.endswith("_READ") for s in q["scope"].split(" ")), q["scope"])
+        self.assertNotIn("_WRITE", q["scope"])
         self.assertNotIn("synthetic-client-secret", a["authorize_url"] + a["intent"])
         loyverse_oauth.validate_intent(a["intent"], a["state"], self.org, self.user)
         other = loyverse_oauth.new_authorization(self.org, self.user, "ar")
@@ -262,8 +267,19 @@ class OAuthTests(unittest.IsolatedAsyncioTestCase):
         sig = hmac.new(b"synthetic-client-secret-xyz", raw, hashlib.sha1).hexdigest()
         with patch.object(loyverse_oauth.db, "fetchrow", new=AsyncMock(return_value=None)):
             self.assertEqual(await loyverse_oauth.handle_webhook(raw, sig), {"status": "ignored"}, "unknown/disconnected account")
-        other = json.dumps({"merchant_id": "m-1", "type": "items.update"}).encode()
-        self.assertEqual(await loyverse_oauth.handle_webhook(other, hmac.new(b"synthetic-client-secret-xyz", other, hashlib.sha1).hexdigest()), {"status": "ignored"})
+        # An event type IDRAK does not subscribe to is ignored before any lookup.
+        unknown = json.dumps({"merchant_id": "m-1", "type": "shifts.create"}).encode()
+        with patch.object(loyverse_oauth.db, "fetchrow", new=AsyncMock()) as fetch:
+            self.assertEqual(await loyverse_oauth.handle_webhook(
+                unknown, hmac.new(b"synthetic-client-secret-xyz", unknown, hashlib.sha1).hexdigest()),
+                {"status": "ignored"})
+            fetch.assert_not_awaited()
+        # items.update is a trigger now (T2.2), but still only for a bound account.
+        catalog = json.dumps({"merchant_id": "m-1", "type": "items.update"}).encode()
+        with patch.object(loyverse_oauth.db, "fetchrow", new=AsyncMock(return_value=None)):
+            self.assertEqual(await loyverse_oauth.handle_webhook(
+                catalog, hmac.new(b"synthetic-client-secret-xyz", catalog, hashlib.sha1).hexdigest()),
+                {"status": "ignored"})
 
 
 class WebhookSetupTests(unittest.IsolatedAsyncioTestCase):

@@ -42,8 +42,20 @@ from . import jobs, loyverse, pairing
 
 AUTHORIZE_URL = 'https://api.loyverse.com/oauth/authorize'
 TOKEN_URL = 'https://api.loyverse.com/oauth/token'
-# Least privilege: merchant (currency/name), stores (branches), receipts (sales).
-SCOPES = ('MERCHANT_READ', 'STORES_READ', 'RECEIPTS_READ')
+# Least privilege, in the order of value set out in TECHNICAL_DESIGN §3. Every
+# string is a documented Loyverse read permission; no write permission is asked
+# for. Widening this tuple invalidates existing consent — see missing_scopes.
+CORE_SCOPES = ('MERCHANT_READ', 'STORES_READ', 'RECEIPTS_READ')
+WIDER_SCOPES = ('ITEMS_READ', 'INVENTORY_READ', 'TAXES_READ', 'PAYMENT_TYPES_READ',
+                'SUPPLIERS_READ', 'CUSTOMERS_READ', 'EMPLOYEES_READ')
+SCOPES = CORE_SCOPES + WIDER_SCOPES
+# What each capability needs. A connection granted less is not asked to do it:
+# calling anyway would spend the merchant's rate budget to earn a 403.
+CAPABILITY_SCOPES = {'sales': ('RECEIPTS_READ',), 'catalog': ('ITEMS_READ',),
+                     'inventory': ('INVENTORY_READ',), 'employees': ('EMPLOYEES_READ',)}
+# One event per webhook (documented), each worth having only with its scope.
+WEBHOOK_EVENTS = {'receipts.update': 'sales', 'items.update': 'catalog',
+                  'inventory_levels.update': 'inventory'}
 TTL = 600
 IMPORT_DAYS = 30
 _STATE = re.compile(r'[A-Za-z0-9_-]{43}')
@@ -187,6 +199,8 @@ async def connect(code: str, intent: str, state: str, ctx, transport=None, api_t
     except loyverse.SourceAuthError:
         raise HTTPException(409, 'The Loyverse approval is invalid, expired or already used') from None
     import anyio
+    # What the merchant actually approved, as the token response reports it.
+    granted = tokens.get('scope') or ''
     client = loyverse.Client(tokens['access_token'], transport=api_transport)
     try:
         merchant = await anyio.to_thread.run_sync(client.merchant)
@@ -245,9 +259,23 @@ async def connect(code: str, intent: str, state: str, ctx, transport=None, api_t
         await jobs.enqueue(ctx.org_id, cid, conn=c, user_id=ctx.user.id,
                            kind='incremental' if row else 'initial_import',
                            trigger='manual' if row else 'initial')
-    webhook = await ensure_webhook(merchant_id, tokens['access_token'], cfg, api_transport, org_id=ctx.org_id)
+        # Catalogue and stock are pulled once the sales cursor is set, and only
+        # for the permissions this merchant actually granted.
+        for stream in ('catalog', 'inventory'):
+            if capability_available(granted, stream):
+                await c.execute(
+                    """insert into pos_jobs(org_id, connection_id, kind, payload)
+                       values($1,$2,$3,'{"trigger":"initial"}'::jsonb)
+                       on conflict (org_id, connection_id, kind)
+                           where kind in ('catalog','inventory') and state in ('queued','leased')
+                       do nothing""", ctx.org_id, cid, stream)
+    subscribe = tuple(event for event, capability in WEBHOOK_EVENTS.items()
+                      if capability_available(granted, capability))
+    webhook = await ensure_webhook(merchant_id, tokens['access_token'], cfg, api_transport,
+                                   org_id=ctx.org_id, events=subscribe)
     await db.audit(ctx.org_id, ctx.user.id, 'pos.loyverse_connected', 'pos_connection', str(cid),
-                   {'stores': len(names), 'webhook': bool(webhook)})
+                   {'stores': len(names), 'webhook': bool(webhook),
+                    'granted': sorted(scope_set(granted)), 'subscribed': list(subscribe)})
     return {'connection_id': str(cid), 'name': str(merchant.get('business_name') or 'Loyverse')[:60],
             'stores': [{'name': n} for n in names.values()], 'automatic_updates': bool(webhook)}
 
@@ -259,32 +287,99 @@ def webhook_list(data) -> list[dict]:
     return [w for w in items if isinstance(w, dict)] if isinstance(items, list) else []
 
 
-async def ensure_webhook(merchant_id, access_token, cfg, api_transport=None, org_id=None):
-    """Create (or reuse) the app-owned receipts.update webhook.
+# --------------------------------------------------------------------------
+# Granted permissions (T2.1). The token response states the scope that was
+# actually granted; it is stored at connect time and is the only thing trusted
+# here. A connection authorized before the widening holds the three core scopes,
+# so the wider capabilities are reported as needing reconnection rather than
+# attempted — and an existing connection keeps importing sales meanwhile.
+# --------------------------------------------------------------------------
+def scope_set(granted) -> set:
+    """The granted scope string (space separated, as documented) as a set."""
+    if isinstance(granted, (list, tuple, set)):
+        return {str(x).strip().upper() for x in granted if str(x).strip()}
+    return {part.strip().upper() for part in str(granted or '').replace(',', ' ').split() if part.strip()}
+
+
+def effective_scopes(granted) -> set:
+    """What a consent permits.
+
+    A connection authorized before the scope string was recorded reports nothing,
+    yet it demonstrably has the three scopes IDRAK has always asked for: it is
+    importing sales. Treating an empty record as the core consent keeps those
+    connections working exactly as before, while the wider capabilities are still
+    reported as needing re-consent.
+    """
+    return scope_set(granted) or set(CORE_SCOPES)
+
+
+def missing_scopes(granted, capability: str | None = None) -> tuple:
+    """Which required scopes this consent lacks, in the order they are asked for."""
+    have = effective_scopes(granted)
+    wanted = CAPABILITY_SCOPES[capability] if capability else SCOPES
+    return tuple(scope for scope in wanted if scope not in have)
+
+
+def capability_available(granted, capability: str) -> bool:
+    return not missing_scopes(granted, capability)
+
+
+async def granted_for(account_ref: str, org_id: str | None = None):
+    """The scope recorded for this account at its last authorization."""
+    row = await db.fetchrow(
+        'SELECT credentials_encrypted FROM pos_oauth_credentials WHERE provider_code=$1 AND account_ref=$2'
+        + (' AND org_id=$3' if org_id is not None else ''),
+        *( (PROVIDER, account_ref, org_id) if org_id is not None else (PROVIDER, account_ref) ))
+    if not row or not row['credentials_encrypted']:
+        return ''
+    try:
+        return str(_decrypt(row['credentials_encrypted']).get('scope') or '')
+    except Exception:  # noqa: BLE001 - an unreadable credential grants nothing
+        return ''
+
+
+async def connection_scopes(connection: dict, org_id: str | None = None) -> dict:
+    """What this connection may do, for the status payload and the stream jobs."""
+    granted = await granted_for(connection['account_ref'], str(org_id or connection['org_id']))
+    granted = sorted(effective_scopes(granted))
+    return {'granted': sorted(scope_set(granted)),
+            'missing': list(missing_scopes(granted)),
+            'capabilities': {name: capability_available(granted, name) for name in CAPABILITY_SCOPES},
+            'needs_reconsent': bool(missing_scopes(granted))}
+
+
+async def ensure_webhook(merchant_id, access_token, cfg, api_transport=None, org_id=None, events=None):
+    """Create (or reuse) the app-owned webhooks for the given events.
+    One event per webhook, as documented; `events` defaults to receipts alone, so a
+    caller that knows the granted scopes asks for items and inventory as well.
     Never raises: linking must not fail because of it. On failure the connection keeps
     working with Sync now and shows a clear, secret-free message."""
-    hook, problem = None, None
+    wanted = tuple(events or ('receipts.update',))
+    hooks, hook, problem = {}, None, None
     try:
         async with httpx.AsyncClient(base_url=loyverse.API_BASE, timeout=20, follow_redirects=False, trust_env=False,
                                      transport=api_transport, headers={'Authorization': 'Bearer ' + access_token}) as c:
             existing = await c.get('/webhooks/')
             if existing.status_code == 200:
                 for w in webhook_list(existing.json()):
-                    if w.get('type') == 'receipts.update' and w.get('url') == cfg['webhook_url'] and w.get('status') == 'ENABLED' and w.get('id'):
-                        hook = str(w['id']); break
-            if not hook:
-                r = await c.post('/webhooks/', json={'url': cfg['webhook_url'], 'type': 'receipts.update', 'status': 'ENABLED'})
+                    if w.get('type') in wanted and w.get('url') == cfg['webhook_url'] and w.get('status') == 'ENABLED' and w.get('id'):
+                        hooks.setdefault(w['type'], str(w['id']))
+            for event in wanted:
+                if event in hooks:
+                    continue
+                r = await c.post('/webhooks/', json={'url': cfg['webhook_url'], 'type': event, 'status': 'ENABLED'})
                 body = r.json() if r.content else {}
                 created = body if isinstance(body, dict) and 'id' in body else (body.get('webhook') if isinstance(body, dict) else None)
                 if r.status_code in (200, 201) and isinstance(created, dict) and created.get('id'):
-                    hook = str(created['id'])
-                else:
+                    hooks[event] = str(created['id'])
+                elif event == 'receipts.update':
                     problem = f'Loyverse did not create the receipts webhook (HTTP {r.status_code})'
     except Exception as exc:  # noqa: BLE001 - recorded without secrets
         problem = f'Automatic updates could not be set up ({type(exc).__name__})'
-    if hook:
+    hook = hooks.get('receipts.update')
+    if hooks:
         await db.execute("UPDATE pos_oauth_credentials SET webhook_ids=$3, updated_at=now() WHERE provider_code=$1 AND account_ref=$2",
-                         PROVIDER, merchant_id, [hook])
+                         PROVIDER, merchant_id, sorted(hooks.values()))
     elif org_id is not None:
         await db.execute("""UPDATE pos_connections SET last_error=$4, updated_at=now()
                             WHERE org_id=$1 AND provider_code=$2 AND account_ref=$3""",
@@ -293,17 +388,21 @@ async def ensure_webhook(merchant_id, access_token, cfg, api_transport=None, org
 
 
 async def assert_webhook(connection: dict, org_id: str, api_transport=None) -> dict:
-    """Re-assert our receipts.update webhook for a connected account.
+    """Re-assert every app-owned webhook this connection's consent justifies.
 
     Loyverse documents GET/POST /webhooks/ and GET/DELETE /webhooks/{id} and no
     update operation, so a DISABLED hook cannot be re-enabled: ours is deleted by
     the id stored at connect time — re-verified by url and type before the call —
     and a replacement is created. (event type, url) must be unique at the source,
     so the stale hook has to go first. A hook we do not own is never touched, and
-    a failure is recorded without secrets.
+    a failure is recorded without secrets. Events whose scope was never granted
+    are not subscribed: the merchant must re-authorize first.
     """
     account = connection['account_ref']
     cfg = config()
+    granted = await granted_for(account, org_id)
+    wanted = [event for event, capability in WEBHOOK_EVENTS.items()
+              if capability_available(granted, capability)]
     token = await access_token(connection, org_id)
     owned = await db.fetchval(
         'SELECT webhook_ids FROM pos_oauth_credentials WHERE provider_code=$1 AND account_ref=$2 AND org_id=$3',
@@ -314,6 +413,8 @@ async def assert_webhook(connection: dict, org_id: str, api_transport=None) -> d
         except ValueError:
             owned = []
     owned_ids = {str(x) for x in (owned or []) if x} if isinstance(owned, list) else set()
+    healthy, removed, foreign, missing = [], 0, [], []
+    enabled_ids: set[str] = set()
     async with httpx.AsyncClient(base_url=loyverse.API_BASE, timeout=20, follow_redirects=False,
                                  trust_env=False, transport=api_transport,
                                  headers={'Authorization': 'Bearer ' + token}) as c:
@@ -322,26 +423,39 @@ async def assert_webhook(connection: dict, org_id: str, api_transport=None) -> d
             raise loyverse.SourceAuthError('Loyverse denied access to webhooks')
         if listed.status_code != 200:
             return {'state': 'failed', 'detail': f'Loyverse did not list webhooks (HTTP {listed.status_code})'}
-        ours = [w for w in webhook_list(listed.json())
-                if w.get('type') == 'receipts.update' and w.get('url') == cfg['webhook_url'] and w.get('id')]
-        enabled = [w for w in ours if w.get('status') == 'ENABLED']
-        if enabled:
-            await db.execute(
-                """UPDATE pos_oauth_credentials SET webhook_ids=$3, updated_at=now()
-                   WHERE provider_code=$1 AND account_ref=$2""", PROVIDER, account, [str(enabled[0]['id'])])
-            return {'state': 'healthy', 'detail': None}
-        # Only a hook that is ours by url and type, and whose id we recorded, is removed.
-        removed = 0
-        for hook in ours:
-            if str(hook['id']) in owned_ids:
+        hooks = [w for w in webhook_list(listed.json())
+                 if w.get('type') in wanted and w.get('url') == cfg['webhook_url'] and w.get('id')]
+        for event in wanted:
+            ours = [w for w in hooks if w.get('type') == event]
+            live = [w for w in ours if w.get('status') == 'ENABLED']
+            if live:
+                healthy.append(event)
+                enabled_ids.update(str(w['id']) for w in live)
+                continue
+            # Only a hook that is ours by url and type, and whose id we recorded, is removed.
+            deletable = [w for w in ours if str(w['id']) in owned_ids]
+            if ours and not deletable:
+                foreign.append(event)
+                continue
+            for hook in deletable:
                 gone = await c.delete(f"/webhooks/{hook['id']}")
                 removed += gone.status_code in (200, 202, 204)
-        if ours and not removed:
-            return {'state': 'failed',
-                    'detail': 'A disabled Loyverse webhook on this URL is not one IDRAK created; '
-                              'remove it in Loyverse so automatic updates can resume.'}
-    hook = await ensure_webhook(account, token, cfg, api_transport, org_id=org_id)
-    if not hook:
+            missing.append(event)
+    if foreign:
+        return {'state': 'failed',
+                'detail': 'A disabled Loyverse webhook on this URL is not one IDRAK created; '
+                          'remove it in Loyverse so automatic updates can resume.'}
+    if not missing:
+        if enabled_ids - owned_ids:
+            # Record ids seen in the listing just made; no further API call.
+            await db.execute(
+                'UPDATE pos_oauth_credentials SET webhook_ids=$4::jsonb, updated_at=now()'
+                ' WHERE provider_code=$1 AND account_ref=$2 AND org_id=$3',
+                PROVIDER, account, org_id, json.dumps(sorted(owned_ids | enabled_ids)))
+        return {'state': 'healthy',
+                'detail': None if wanted else 'no webhook is justified by the granted permissions'}
+    created = await ensure_webhook(account, token, cfg, api_transport, org_id=org_id, events=tuple(wanted))
+    if not created and 'receipts.update' in wanted:
         return {'state': 'failed', 'detail': 'Loyverse did not accept a replacement receipts webhook'}
     return {'state': 'replaced' if removed else 'recreated', 'detail': None}
 
@@ -401,7 +515,7 @@ async def handle_webhook(raw: bytes, signature: str | None, background=None) -> 
         merchant_id, kind = str(body.get('merchant_id') or ''), body.get('type')
     except (ValueError, AttributeError):
         return {'status': 'ignored'}
-    if kind != 'receipts.update' or not _ACCOUNT.fullmatch(merchant_id):
+    if kind not in WEBHOOK_EVENTS or not _ACCOUNT.fullmatch(merchant_id):
         return {'status': 'ignored'}
     from . import autosync
     bound = await db.fetchrow('SELECT org_id FROM pos_oauth_credentials WHERE provider_code=$1 AND account_ref=$2 AND credentials_encrypted IS NOT NULL',
@@ -413,9 +527,20 @@ async def handle_webhook(raw: bytes, signature: str | None, background=None) -> 
                              bound['org_id'], PROVIDER, merchant_id)
     if not conn or not autosync.enabled_globally() or not autosync.connection_enabled(dict(conn)):
         return {'status': 'ignored'}
-    job_id = await jobs.enqueue(bound['org_id'], conn['id'], trigger='webhook')
+    if kind == 'receipts.update':
+        job_id = await jobs.enqueue(bound['org_id'], conn['id'], trigger='webhook')
+        if not job_id:
+            return {'status': 'ignored'}
+        if background is not None:
+            background.add_task(jobs.run_one, bound['org_id'], conn['id'])
+        return {'status': 'queued'}
+    # items.update / inventory_levels.update: queue the matching stream. The
+    # notification is only a trigger — the data is read from the API by the
+    # worker, within the merchant's shared request budget.
+    stream = 'catalog' if kind == 'items.update' else 'inventory'
+    job_id = await jobs.enqueue_stream(bound['org_id'], conn['id'], stream)
     if not job_id:
         return {'status': 'ignored'}
     if background is not None:
-        background.add_task(jobs.run_one, bound['org_id'], conn['id'])
-    return {'status': 'queued'}
+        background.add_task(jobs.run_maintenance_one)
+    return {'status': 'queued', 'stream': stream}

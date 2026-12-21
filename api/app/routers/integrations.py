@@ -456,6 +456,7 @@ async def cron_connect_maintenance(request: Request):
     if not store_key.cron_authorized(request.headers.get("authorization")):
         raise HTTPException(401, "Unauthorized")
     queued = {kind: await jobs.schedule_maintenance_due(kind) for kind in jobs.MAINTENANCE_KINDS}
+    queued |= {kind: await jobs.schedule_streams_due(kind) for kind in jobs.STREAM_KINDS}
     worked = await jobs.run_maintenance()
     return JSONResponse({"queued": queued, "processed": worked["processed"]},
                         headers={"Cache-Control": "no-store"})
@@ -530,4 +531,9 @@ async def _detail(conn_id: str, org_id: str) -> dict | None:
         "select count(*) from pos_sync_errors where connection_id=$1 and status='open'", conn_id)
     conn["sales_count"] = await db.fetchval(
         "select count(*) from sales where pos_connection_id=$1 and org_id=$2", conn_id, org_id)
+    if conn["provider_code"] == "loyverse":
+        # What this consent actually permits, so the client is told to reconnect
+        # instead of meeting a 403 it cannot interpret (T2.1).
+        from ..services.pos import loyverse_oauth
+        conn["permissions"] = await loyverse_oauth.connection_scopes(dict(conn), org_id)
     return conn
