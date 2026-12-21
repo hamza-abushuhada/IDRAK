@@ -437,3 +437,96 @@ connections still use the in-process loop.
   requirement, but the two rows coexist until T4.1.
 - The nine owner decisions in section 10.
 - Migrations 018, 019 and 020 have **not** been applied to staging or production.
+
+## 13. Batch 3 status — T2.1 and T2.2 (2026-12-22)
+
+### 13.1 What is implemented
+
+**T2.1 — wider scopes and re-consent.** The authorization request now asks for ten documented
+read scopes (`MERCHANT_READ STORES_READ RECEIPTS_READ` first, then `ITEMS_READ INVENTORY_READ
+TAXES_READ PAYMENT_TYPES_READ SUPPLIERS_READ CUSTOMERS_READ EMPLOYEES_READ`) — read-only, no
+`_WRITE` anywhere. The `scope` string Loyverse returns with the token is stored with the
+credentials and is the single authority on what a connection may do: `connection_scopes` reports
+`granted`, `missing`, `capabilities` and `needs_reconsent` in the connection payload, and a
+capability whose scope was never granted is skipped before any request is made, so a merchant who
+has not re-authorized spends none of their rate budget on a guaranteed 403.
+
+**Backward compatibility.** A connection whose stored consent records no scope at all — every
+connection that existed before this batch — is treated as holding the three core scopes, because
+it is demonstrably importing sales. Its receipts webhook is still asserted, its sales keep
+importing, and only the wider capabilities report as needing re-consent. Nothing is assumed about
+the wider scopes: `effective_scopes` never invents one.
+
+**T2.2 — catalogue and inventory.** Two new job kinds, `catalog` and `inventory`, run on the
+durable queue beside the maintenance kinds: same fenced lease, same shared 300-request budget,
+same identity resolver, same idempotent event path. Each has its own partial unique index, so a
+burst of `items.update` notifications coalesces into one open pass. They are queued three ways —
+at connect time (only for granted capabilities), by the signed webhooks `items.update` and
+`inventory_levels.update`, and daily by `schedule_streams_due` from the connection's own
+`catalog_checked_at` / `inventory_checked_at`. A stream advances only its own cursor keys; the
+receipt checkpoint is never touched.
+
+- **One product per variant.** `external_id` is the `variant_id` — the identifier a receipt line
+  already carries — so the same Loyverse variant resolves to one IDRAK product whether it arrives
+  from the catalogue or from a sale. Name is `item_name / option1 / option2 / option3`; price is
+  the authorized store's `FIXED` price, else the variant default; a `VARIABLE` price (asked at the
+  till) is no catalogue price and is left null. Deleted items and variants are skipped, never
+  deleted locally.
+- **Absolute stock.** `GET /inventory.in_stock` is the balance at a store and Loyverse documents no
+  movement endpoint, so a level becomes `InventoryMovement(absolute=True)` identified by
+  `variant_id:store_id`. Replay is a duplicate, a new balance is an update that *sets* the level,
+  and an older balance arriving late is stale and ignored. Stock is never added twice.
+- **Attribution.** The catalogue pass refreshes `config.employee_names` from `/employees`, and a
+  receipt's `employee_id` is looked up there before reaching the existing org+branch-scoped
+  employee matcher. An id the merchant's own employee list does not contain leaves the sale
+  unattributed — no name is inferred from a receipt.
+- **Catalogue authority.** `Resolver(catalogue=True)`, used only by the catalogue stream, may create
+  a product nothing matched: the merchant's item list is the authority on what exists. A receipt
+  line and a stock level still may not (T1.3), and an ambiguous SKU or barcode is parked in
+  `pos_conflicts`.
+
+### 13.2 Migration
+
+`api/db/migrations/021_connect_catalog.sql` — additive, one statement: the partial unique index
+`pos_jobs_active_stream_idx` for `kind in ('catalog','inventory') and state in ('queued','leased')`.
+`pos_jobs.kind` already allowed both kinds (018), so no constraint changes. Applied to the
+disposable test container only. Future placeholders moved again: T3.1 → `022_woocommerce.sql`,
+T4.1 → `023_connect_dedup.sql`.
+
+### 13.3 Verified test results (2026-12-22, PostgreSQL 16.16, synthetic data only)
+
+- `python -m unittest app.services.pos.test_catalog` → **20 passed**, 0 failed, 0 skipped.
+- `python -m unittest app.services.pos.test_catalog_pg` → **34 passed**, 0 failed, 0 skipped.
+- Full backend suite, `python -m unittest discover -s app -t . -p "test_*.py"` → **775 run, 0
+  failed, 0 skipped** (278 s).
+- CI guard loader, run verbatim → **253 tests, OK**, no missing module, no skip.
+- `npx tsc --noEmit` → exit 0. `npm run build` → exit 0. `npm run lint` → 999 errors / 7917
+  warnings, **all** in the stale `web/.next-pairing-ui` build output and 22 pre-existing source
+  findings; this batch changed no file under `web/`, and the same counts appear without its changes.
+
+### 13.4 Defects found and fixed in this batch
+
+1. A receipt with no `employee_id` could be attributed to an employee map's `None` key. Now only a
+   non-empty string id is looked up (`loyverse._cashier`), with a unit test.
+2. The latent `identity.Resolver._mapped` branch `KeyError` (carried over from the Stage 1 report)
+   is fixed by the table map including `branch`.
+3. `assert_webhook` re-listed webhooks to record their ids, costing a second request on a healthy
+   check; it now records the ids from the listing it already made.
+
+### 13.5 Release blockers (unchanged, still open)
+
+- **T0.1 / T0.2** need a real merchant account. Everything here is fixtures over a mocked
+  transport, grounded in the official reference response shapes; "a real catalogue really
+  imported" is unproven.
+- **Vercel cron registration is unverified.** The production deployment of `idrak-api` still comes
+  from `main` at `a22c382`, which predates every cron entry; `crons` is a legacy feature and
+  Schedules is its successor. Verify with `vercel crons ls` or the production build's
+  `.vercel/output/config.json` once this reaches production.
+- **Cross-source duplicate sales detection is T4.1**, so a sync over an invoice Excel already holds
+  still leaves two sales side by side.
+- **Conflict review has no surface until T4.1**: an ambiguous product or an unmapped legacy store is
+  parked correctly but invisible to the client.
+- **Migrations 018–021 are not applied to staging or production.**
+- **The parked-connection recovery policy needs a release-level review** of its cumulative retry
+  limit across multiple days (bounded re-admission at six hours, at most daily, audited).
+- Only Loyverse runs through the durable queue; WooCommerce (T3.x) and T2.3/T2.4 are untouched.

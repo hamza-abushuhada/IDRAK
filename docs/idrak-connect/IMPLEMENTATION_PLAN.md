@@ -103,32 +103,51 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
 
 ## Stage 2 — Loyverse widening
 
-### T2.1 — Wider scopes and re-consent
+### T2.1 — Wider scopes and re-consent — **done (2026-12-22, Batch 3)**
 - **Goal:** reach items, variants, inventory, taxes, payment types, suppliers, customers, employees.
-- **Files:** `loyverse_oauth.py` (`SCOPES`), the wizard's consent copy, status derivation.
-- **Changes:** add the read scopes from TECHNICAL_DESIGN §3; detect insufficient scope (403) and
-  surface **needs reconnection** rather than a generic error.
-- **Blocked by:** T0.2 (Q1: do these scopes return data on the merchant's plan?).
-- **Risks:** **existing consents become insufficient** — every connected merchant must re-authorize.
-- **Acceptance:** a connection granted the old scopes reports needs-reconnection with a clear
-  message; a re-authorized connection reads `/items` successfully.
-- **Tests:** 403 → needs-reconnection; scope string composition.
+- **Files:** `loyverse_oauth.py` (`CORE_SCOPES`, `WIDER_SCOPES`, `SCOPES`, `CAPABILITY_SCOPES`,
+  `WEBHOOK_EVENTS`, `scope_set`, `effective_scopes`, `missing_scopes`, `capability_available`,
+  `granted_for`, `connection_scopes`), `app/routers/integrations.py` (`_detail` → `permissions`).
+- **Changes:** ten documented `*_READ` scopes are requested, the three original ones first; the
+  `scope` the token response reports is stored with the credentials and is the only authority on
+  what a connection may do; a capability whose scope was never granted is **skipped, not
+  attempted**, so no request is spent earning a 403; a 403 that does arrive still maps to
+  `SourceAuthError` → `reconnect_required`; `_detail` reports `granted`, `missing`,
+  `capabilities` and `needs_reconsent`.
+- **Deviation from the plan:** a connection whose stored consent records no scope (every
+  connection made before this batch) is treated as holding the three core scopes — it is
+  demonstrably importing sales — so sales keep working unchanged while the wider capabilities
+  report as needing re-consent. Nothing is assumed about the wider scopes.
+- **Acceptance (met, synthetic):** an old consent reports needs-reconnection and names the
+  missing scopes; a full consent reads `/items`; sales keep importing throughout.
+- **Tests:** `test_catalog.ScopeTests`, `test_catalog_pg.PermissionTests`,
+  `test_loyverse.OAuthTests` (least privilege: every scope ends `_READ`, none contains `_WRITE`).
 
-### T2.2 — Catalogue and inventory import
+### T2.2 — Catalogue and inventory import — **done (2026-12-22, Batch 3)**
 - **Goal:** products, variants, SKU, barcode, categories, cost, price, stock balances.
-- **Files:** `loyverse.py` (`fetch_catalog`, `fetch_inventory`), `pipeline.py` (no new primitives —
-  `EVENT_PRODUCT` and `EVENT_INVENTORY` with `absolute=True` already exist).
-- **Changes:** map `/items` + `/variants` → `ProductUpdate`; `/inventory` →
-  `InventoryMovement(absolute=True)`; subscribe `items.update` and `inventory_levels.update`
-  webhooks; set `capabilities.inventory=True`.
-- **Blocked by:** T2.1, T1.3.
-- **Risks:** IDRAK `products` has **no variant dimension** — decide: one product per variant (keeps
-  SKU/barcode truthful, recommended) or collapse variants (loses stock accuracy). Do not decide
-  silently.
-- **Acceptance:** stock in IDRAK equals `/inventory` `in_stock` per store after a sync; a price
-  change at the source appears after the next sync; **historical `sale_items.unit_cost` is
-  unchanged** by a catalogue import.
-- **Tests:** absolute-vs-delta inventory; cost-immutability regression; variant mapping.
+- **Files:** `loyverse.py` (`Client._paged/items/categories/inventory/employees`, `variant_name`,
+  `variant_price`, `map_variant`, `map_inventory_level`, `_cashier`, `LoyverseAdapter.fetch_catalog`,
+  `fetch_inventory`, `fetch_employees`), `pipeline.py` (`run_stream`, `_refresh_employees`,
+  `apply_events(cursor_patch=, catalogue=)`), `jobs.py` (`STREAM_KINDS`, `BACKGROUND_KINDS`,
+  `enqueue_stream`, `schedule_streams_due`, `run_maintenance_one`), `identity.py`
+  (`Resolver(catalogue=)`), `loyverse_oauth.py` (`handle_webhook` dispatch, `ensure_webhook(events=)`),
+  `app/routers/integrations.py`, `api/db/migrations/021_connect_catalog.sql`.
+- **Decision (variant dimension):** **one IDRAK product per Loyverse variant**, `external_id` =
+  `variant_id` — the identifier a receipt line already carries, so a catalogue product and a sold
+  product resolve to the same row. Variants are named `item_name / option1 / option2 / option3`.
+- **Inventory semantics:** `GET /inventory.in_stock` is the **balance** at a store, and Loyverse
+  documents no movement endpoint, so a level becomes `InventoryMovement(absolute=True)` identified
+  by `variant_id:store_id`. A replay is `SKIP_DUPLICATE`, a changed balance an `UPDATE` that sets
+  the level, and an older balance arriving late is `SKIP_STALE` — no stock is ever added twice.
+- **Attribution:** `/employees` fills `config.employee_names` (`employee_id → name`); a receipt's
+  `employee_id` is looked up there and resolved through the existing org+branch-scoped employee
+  matcher. An id absent from the merchant's own employee list leaves the sale unattributed.
+- **Catalogue authority:** `Resolver(catalogue=True)` — used **only** by the catalogue stream — may
+  create a product that nothing matched, since the merchant's item list is the authority on what
+  exists. A receipt line and a stock level still may not (T1.3), and an ambiguous match is parked.
+- **Acceptance (met, synthetic):** stock equals `in_stock` per store after a pass; a price change
+  appears on the next pass; `sale_items.unit_cost` and Excel-owned products are untouched.
+- **Tests:** `test_catalog.py` (20), `test_catalog_pg.py` (34).
 
 ### T2.3 — Payment fidelity and branch mapping
 - **Goal:** stop collapsing every non-cash payment to `card`; stop matching branches by name.
@@ -158,7 +177,7 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
 ### T3.1 — Auth and store binding
 - **Goal:** link a WooCommerce store in the fewest merchant steps, read-only.
 - **Files:** new `api/app/services/pos/woocommerce_auth.py`; new
-  `api/db/migrations/021_woocommerce.sql` (`pos_wc_credentials` keyed by normalised store origin,
+  `api/db/migrations/022_woocommerce.sql` (`pos_wc_credentials` keyed by normalised store origin,
   mirroring `pos_oauth_credentials`); `integrations.py`; new callback page under
   `web/src/app/[locale]/app/integrations/woocommerce/callback/`.
 - **Reuse:** the signed-intent pattern, Fernet encryption, advisory-lock binding and currency guard
@@ -220,7 +239,7 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
 
 ### T4.1 — Cross-platform deduplication and the conflict queue
 - **Goal:** data-safety rules 1, 2 and 4.
-- **Files:** `api/db/migrations/022_connect_dedup.sql` (`pos_sale_identity`, extend
+- **Files:** `api/db/migrations/023_connect_dedup.sql` (`pos_sale_identity`, extend
   `pos_conflicts`); `pipeline.py`; new review UI.
 - **Changes:** fingerprint from strong evidence only; first source wins; partial matches go to
   review; **deduplication is off unless the owner declares the two systems share orders.**
