@@ -25,8 +25,12 @@ def barcode(value: str | None) -> str | None:
 
 
 class Resolver:
-    def __init__(self, org_id, connection: dict):
+    def __init__(self, org_id, connection: dict, *, catalogue: bool = False):
         self.org = org_id
+        # A catalogue pass reads the merchant's own item list, which is the
+        # authority on what exists; a receipt or a stock level is not, and may
+        # only link to a product that is already known (T1.3).
+        self.catalogue = catalogue
         self.connection_id = connection["id"]
         self.provider = connection["provider_code"]
         self.account = connection.get("account_ref") or "default"
@@ -68,8 +72,11 @@ class Resolver:
         pid = await self._mapped(c, "product", external_id)
         if pid is None:
             pid = await self._match_product(c, code, sku, external_id)
-            # Only the internal fixture providers bootstrap their own catalogues.
-            if pid is None and self.synthetic and (code or sku):
+            # The internal fixture providers bootstrap their own catalogues, and
+            # so does an explicit catalogue pass — never a receipt line, which
+            # carries no authority to invent a product.
+            may_create = (self.synthetic and (code or sku)) or (self.catalogue and external_id and ref.name)
+            if pid is None and may_create:
                 pid = await c.fetchval(
                     """insert into products(org_id,name,name_ar,sku,barcode,cost,price,pos_connection_id)
                        values($1,$2,$3,$4,$5,$6,$7,$8) returning id""",

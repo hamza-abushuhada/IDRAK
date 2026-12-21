@@ -111,8 +111,21 @@ def _payment(payments: list) -> str:
     return 'cash' if best == 'CASH' else 'card'
 
 
-def map_receipt(r: dict, stores: dict, allowed: set | None = None) -> 'model.Event | None':
-    """One Loyverse receipt -> one model.Event, or None if it is outside the authorized stores."""
+def _cashier(employee_id, employees: dict | None) -> str | None:
+    """A name only for an id the merchant's employee list actually contains."""
+    if not isinstance(employee_id, str) or not employee_id or not employees:
+        return None
+    name = employees.get(employee_id)
+    return str(name).strip() or None if name else None
+
+
+def map_receipt(r: dict, stores: dict, allowed: set | None = None,
+                employees: dict | None = None) -> 'model.Event | None':
+    """One Loyverse receipt -> one model.Event, or None if it is outside the authorized stores.
+
+    `employees` maps the documented `employee_id` to the employee's name as
+    /employees reports it. An id that is absent from that map leaves the sale
+    unattributed: the receipt carries no name, so there is nothing to guess."""
     if not isinstance(r, dict):
         raise model.InvalidEvent('receipt is not an object')
     number = r.get('receipt_number')
@@ -142,7 +155,7 @@ def map_receipt(r: dict, stores: dict, allowed: set | None = None) -> 'model.Eve
     status = 'returned' if rtype == 'REFUND' else 'completed'
     sale = model.Sale(external_id=number, invoice_number=number, occurred_at=when, lines=lines,
                       branch=(stores.get(store) or {}).get('name') if store else None, store_id=store,
-                      customer_external_id=r.get('customer_id') or None,
+                      customer_external_id=r.get('customer_id') or None, cashier=_cashier(r.get('employee_id'), employees),
                       payment_method=_payment(r.get('payments')), discount=Decimal('0'), tax=added_tax, status=status)
     if r.get('cancelled_at'):
         void = model.Sale(external_id=number, invoice_number=number, occurred_at=when, lines=lines or [
@@ -154,6 +167,86 @@ def map_receipt(r: dict, stores: dict, allowed: set | None = None) -> 'model.Eve
         raise ReconciliationError(f'receipt {number}: lines {sale.total()} do not reconcile with Loyverse total {model.q3(expected)}')
     return model.Event(type=model.EVENT_REFUND if rtype == 'REFUND' else model.EVENT_SALE,
                        external_id=number, occurred_at=when, payload=sale, version=version)
+
+
+# --------------------------------------------------------------------------
+# Catalogue and inventory (T2.2). One IDRAK product per Loyverse **variant**:
+# the variant is what carries SKU, barcode and cost, and what a receipt line
+# names (`variant_id`), so catalogue and sales resolve to the same product.
+# Collapsing variants would make SKU and stock untruthful.
+# --------------------------------------------------------------------------
+def variant_name(item: dict, variant: dict) -> str:
+    """`item_name` plus the option values the merchant chose, as the POS shows them."""
+    options = [str(variant.get(f'option{i}_value')).strip() for i in (1, 2, 3)
+               if variant.get(f'option{i}_value')]
+    base = str(item.get('item_name') or '').strip()
+    return (base + (' / ' + ' / '.join(options) if options else '')).strip() or base or 'Item'
+
+
+def variant_price(variant: dict, allowed: set | None) -> Decimal | None:
+    """The price for a store IDRAK imports from, else the variant default.
+
+    IDRAK keeps one price per product; Loyverse may price per store. The first
+    authorized store with a fixed price wins, deterministically by store id.
+    """
+    for store in sorted(variant.get('stores') or [], key=lambda s: str(s.get('store_id') or '')):
+        if allowed is not None and store.get('store_id') not in allowed:
+            continue
+        if store.get('pricing_type') in (None, 'FIXED') and store.get('price') is not None:
+            return _d(store.get('price'))
+    if variant.get('default_pricing_type') in (None, 'FIXED') and variant.get('default_price') is not None:
+        return _d(variant.get('default_price'))
+    return None
+
+
+def map_variant(item: dict, variant: dict, categories: dict | None = None,
+                allowed: set | None = None) -> 'model.Event | None':
+    """One item variant -> one EVENT_PRODUCT. A deleted variant is skipped, never deleted here."""
+    if not isinstance(item, dict) or not isinstance(variant, dict):
+        raise model.InvalidEvent('item or variant is not an object')
+    vid = variant.get('variant_id') or variant.get('id')
+    if not isinstance(vid, str) or not vid:
+        raise model.InvalidEvent('variant has no variant_id')
+    if variant.get('deleted_at') or item.get('deleted_at'):
+        return None
+    category = (categories or {}).get(item.get('category_id')) if item.get('category_id') else None
+    product = model.ProductRef(name=variant_name(item, variant), sku=variant.get('sku') or None,
+                               barcode=variant.get('barcode') or None, category=category or None,
+                               external_id=vid)
+    cost = variant.get('cost')
+    update = model.ProductUpdate(external_id=vid, product=product,
+                                 cost=None if cost is None else _d(cost),
+                                 price=variant_price(variant, allowed))
+    version = variant.get('updated_at') or item.get('updated_at') or ''
+    return model.Event(type=model.EVENT_PRODUCT, external_id=vid,
+                       occurred_at=_iso(version or _fmt(dt.datetime.now(dt.timezone.utc))),
+                       payload=update, version=version)
+
+
+def map_inventory_level(level: dict, stores: dict, allowed: set | None = None) -> 'model.Event | None':
+    """One /inventory row -> one absolute EVENT_INVENTORY.
+
+    `in_stock` is the balance at that store, so the event sets the level rather
+    than adding to it; Loyverse exposes no movement feed. The external id is the
+    (variant, store) pair, so a replay of the same balance is a duplicate and a
+    new balance is an update — never a second adjustment.
+    """
+    if not isinstance(level, dict):
+        raise model.InvalidEvent('inventory level is not an object')
+    vid, store = level.get('variant_id'), level.get('store_id')
+    if not isinstance(vid, str) or not vid:
+        raise model.InvalidEvent('inventory level has no variant_id')
+    if allowed is not None and store not in allowed:
+        return None
+    if level.get('in_stock') is None:
+        raise model.InvalidEvent(f'inventory level for {vid} has no in_stock')
+    when = _iso(level.get('updated_at') or _fmt(dt.datetime.now(dt.timezone.utc)))
+    movement = model.InventoryMovement(
+        external_id=f'{vid}:{store}', product=model.ProductRef(name='', external_id=vid),
+        branch=(stores.get(store) or {}).get('name') if store else None, delta=_d(level.get('in_stock')),
+        occurred_at=when, reason='loyverse_balance', absolute=True, store_id=store)
+    return model.Event(type=model.EVENT_INVENTORY, external_id=f'{vid}:{store}',
+                       occurred_at=when, payload=movement, version=str(level.get('updated_at') or ''))
 
 
 class UnimportableReceipt(model.Event):
@@ -229,6 +322,40 @@ class Client:
         raise _WindowTooLarge()
 
 
+    def _paged(self, path: str, key: str, params: dict, max_pages: int = 60) -> list[dict]:
+        """Cursor pagination exactly as documented: `cursor` absent means last page."""
+        out, cursor = [], None
+        for _ in range(max_pages):
+            page = {**params, 'limit': PAGE_LIMIT}
+            if cursor:
+                page['cursor'] = cursor
+            data = self.get(path, page)
+            out += data.get(key) or []
+            cursor = data.get('cursor')
+            if not cursor:
+                return out
+        raise SourceTemporaryError(f'too many {key} pages')
+
+    def items(self, updated_min: str | None = None) -> list[dict]:
+        """GET /items — each item carries its variants; deleted items stay hidden."""
+        return self._paged('/items', 'items', {'updated_at_min': updated_min} if updated_min else {})
+
+    def categories(self) -> list[dict]:
+        return self._paged('/categories', 'categories', {})
+
+    def inventory(self, store_ids: list | None = None, updated_min: str | None = None) -> list[dict]:
+        """GET /inventory — in_stock is the current balance per store, not a movement."""
+        params = {}
+        if store_ids:
+            params['store_ids'] = ','.join(store_ids)
+        if updated_min:
+            params['updated_at_min'] = updated_min
+        return self._paged('/inventory', 'inventory_levels', params)
+
+    def employees(self) -> list[dict]:
+        return self._paged('/employees', 'employees', {})
+
+
 class _WindowTooLarge(Exception):
     pass
 
@@ -241,7 +368,8 @@ class LoyverseAdapter(adapter.POSAdapter):
     provider_code = 'loyverse'
     display_name = 'Loyverse POS'
     implemented = True
-    capabilities = adapter.Capabilities(initial_import=True, incremental=True, refunds=True, webhook=True)
+    capabilities = adapter.Capabilities(initial_import=True, incremental=True, refunds=True,
+                                        webhook=True, inventory=True)
 
     def __init__(self, access_token: str, config: dict, transport=None, now=None, *,
                  before_request=None, single_window=False):
@@ -252,7 +380,53 @@ class LoyverseAdapter(adapter.POSAdapter):
         self.stores = {s: {'name': n} for s, n in (self.config.get('store_names') or {}).items()}
         allowed = self.config.get('allowed_store_ids')
         self.allowed = set(allowed) if isinstance(allowed, list) else None
+        # Written by the catalogue pass; absent until a connection has EMPLOYEES_READ.
+        employees = self.config.get('employee_names')
+        self.employees = {str(k): str(v) for k, v in employees.items()} if isinstance(employees, dict) else {}
         self._now = now or (lambda: dt.datetime.now(dt.timezone.utc))
+
+    # ------------------------------------------------------------------
+    # Catalogue and inventory streams (T2.2). Each keeps its own cursor key,
+    # so neither can disturb the receipt checkpoint, and both page completely.
+    # ------------------------------------------------------------------
+    def fetch_catalog(self, ctx):
+        """Items updated since this stream's cursor -> EVENT_PRODUCT per variant."""
+        cur = ctx.cursor or {}
+        since = cur.get('catalog_updated_at_min')
+        started = self._now()
+        categories = {c.get('id'): c.get('name') for c in self.client.categories()
+                      if isinstance(c, dict) and c.get('id')}
+        events = []
+        for item in sorted(self.client.items(since), key=lambda i: str(i.get('updated_at') or '')):
+            for variant in (item.get('variants') or []):
+                ev = map_variant(item, variant, categories, self.allowed)
+                if ev is not None:
+                    events.append(ev)
+        # The pass end becomes the next minimum; a boundary item is re-read once
+        # and skipped as a duplicate by content hash.
+        return events, {'catalog_updated_at_min': _fmt(started), 'catalog_checked_at': _fmt(self._now())}
+
+    def fetch_inventory(self, ctx):
+        """Balances per (variant, store) -> absolute EVENT_INVENTORY."""
+        cur = ctx.cursor or {}
+        since = cur.get('inventory_updated_at_min')
+        started = self._now()
+        stores = sorted(self.allowed) if self.allowed else None
+        events = []
+        for level in sorted(self.client.inventory(stores, since), key=lambda l: str(l.get('updated_at') or '')):
+            try:
+                ev = map_inventory_level(level, self.stores, self.allowed)
+            except model.InvalidEvent as exc:
+                ev = UnimportableReceipt.of({'receipt_number': str(level.get('variant_id') or '')}, exc)
+            if ev is not None:
+                events.append(ev)
+        return events, {'inventory_updated_at_min': _fmt(started), 'inventory_checked_at': _fmt(self._now())}
+
+    def fetch_employees(self) -> dict:
+        """`employee_id` -> name, for attribution. Deleted employees are kept:
+        a sale they rang up still belongs to them."""
+        return {str(e['id']): str(e.get('name') or '').strip() for e in self.client.employees()
+                if isinstance(e, dict) and e.get('id') and str(e.get('name') or '').strip()}
 
     def probe(self) -> list:
         """Light connection test: merchant + the 5 most recent receipts (mapped, not stored)."""
@@ -298,7 +472,7 @@ class LoyverseAdapter(adapter.POSAdapter):
                 continue
             for r in sorted(receipts, key=lambda x: (x.get('updated_at') or '', x.get('receipt_number') or '')):
                 try:
-                    ev = map_receipt(r, self.stores, self.allowed)
+                    ev = map_receipt(r, self.stores, self.allowed, self.employees)
                 except model.InvalidEvent as exc:
                     # Surfaces as a reviewable sync error (pos_sync_errors), never silently dropped.
                     ev = UnimportableReceipt.of(r, exc)

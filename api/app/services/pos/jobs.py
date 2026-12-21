@@ -61,6 +61,10 @@ async def enqueue(org_id, connection_id, *, kind="incremental", trigger="manual"
 
 
 MAINTENANCE_KINDS = ("reconcile", "webhook_health")
+# Catalogue and inventory: their own kinds, so a long catalogue pass never blocks
+# a sale window and vice versa.
+STREAM_KINDS = ("catalog", "inventory")
+BACKGROUND_KINDS = MAINTENANCE_KINDS + STREAM_KINDS
 # A parked connection is re-admitted by maintenance at most this often. Bounded by
 # the daily schedule as well, so a faulting worker cannot spin.
 READMIT_AFTER = "6 hours"
@@ -87,6 +91,53 @@ async def enqueue_maintenance(org_id, connection_id, kind) -> str | None:
            do nothing
            returning id""", org_id, connection_id, kind)
     return str(job_id) if job_id else None
+
+
+async def enqueue_stream(org_id, connection_id, kind) -> str | None:
+    """Queue one catalogue or inventory pass. Never duplicates an open one, so a
+    burst of items.update webhooks costs one pass, not one per notification."""
+    if kind not in STREAM_KINDS:
+        raise ValueError("Unsupported stream job")
+    job_id = await db.fetchval(
+        """with live as (
+               select org_id, id from pos_connections where org_id=$1 and id=$2
+                 and (status='connected' or (status='error' and last_error is distinct from 'reconnect_required'))
+               for update
+           )
+           insert into pos_jobs(org_id, connection_id, kind, payload)
+           select org_id, id, $3, '{"trigger":"scheduled"}'::jsonb from live
+           on conflict (org_id, connection_id, kind)
+               where kind in ('catalog','inventory') and state in ('queued','leased')
+           do nothing
+           returning id""", org_id, connection_id, kind)
+    return str(job_id) if job_id else None
+
+
+async def schedule_streams_due(kind, *, every="24 hours", limit=50) -> int:
+    """Queue the connections whose last pass of this stream is older than `every`.
+
+    The stream records its own completion in the connection cursor, so this needs
+    no extra table and cannot be confused with a sale checkpoint.
+    """
+    if kind not in STREAM_KINDS:
+        raise ValueError("Unsupported stream job")
+    checked = f"{kind}_checked_at"
+    return await db.fetchval(
+        """with due as (
+               select p.org_id, p.id
+               from pos_connections p
+               where p.provider_code='loyverse'
+                 and (p.status='connected' or (p.status='error' and p.last_error is distinct from 'reconnect_required'))
+                 and (p.cursor->>$1 is null
+                      or (p.cursor->>$1)::timestamptz < now()-($2::text)::interval)
+               order by p.cursor->>$1 nulls first, p.id
+               for update of p skip locked limit $3
+           ), inserted as (
+               insert into pos_jobs(org_id, connection_id, kind, payload)
+               select org_id, id, $4, '{"trigger":"scheduled"}'::jsonb from due
+               on conflict do nothing returning id
+           )
+           select count(*) from inserted""", checked, every, limit, kind)
 
 
 async def schedule_maintenance_due(kind, *, every="24 hours", limit=50) -> int:
@@ -179,7 +230,7 @@ async def claim(org_id=None, connection_id=None, kinds=("incremental", "initial_
     if (org_id is None) != (connection_id is None):
         raise ValueError("Scoped claims require both organization and connection")
     kinds = list(kinds)
-    if not kinds or any(k not in ("incremental", "initial_import", *MAINTENANCE_KINDS) for k in kinds):
+    if not kinds or any(k not in ("incremental", "initial_import", *BACKGROUND_KINDS) for k in kinds):
         raise ValueError("Unsupported job kind")
     async with db.transaction() as c:
         row = await c.fetchrow(
@@ -307,10 +358,11 @@ async def run_one(org_id=None, connection_id=None) -> dict:
 
 
 async def run_maintenance_one() -> dict:
-    """Claim and run one reconcile or webhook_health pass, fenced like a sync window."""
+    """Claim and run one background pass — reconcile, webhook health, catalogue or
+    inventory — fenced exactly like a sync window."""
     from . import reconcile as maintenance
 
-    job = await claim(kinds=MAINTENANCE_KINDS)
+    job = await claim(kinds=BACKGROUND_KINDS)
     if not job:
         return {"status": "idle"}
     connection = job["connection"]
@@ -318,8 +370,10 @@ async def run_maintenance_one() -> dict:
         async with asyncio.timeout(240):
             if job["kind"] == "reconcile":
                 result = await maintenance.run(connection)
-            else:
+            elif job["kind"] == "webhook_health":
                 result = await maintenance.check_webhook(connection)
+            else:
+                result = await pipeline.run_stream(connection["org_id"], connection, job["kind"])
     except LostLease:
         return {"status": "lost_lease"}
     except SourceAuthError:
@@ -329,6 +383,11 @@ async def run_maintenance_one() -> dict:
     except Exception:
         # No upstream text, URLs or credentials in queue metadata or responses.
         result = {"status": "failed", "error": "worker_error"}
+    if result["status"] == "skipped":
+        # Nothing was called and nothing is wrong with the queue: a connection that
+        # has not re-consented is left alone rather than retried into a backoff.
+        result = {"status": "success", "error": None, "report": {"kind": job["kind"], "state": "skipped",
+                                                                 "missing": result.get("missing", [])}}
     try:
         outcome = await _finish(job, {"status": result["status"], "error": result.get("error")})
     except LostLease:

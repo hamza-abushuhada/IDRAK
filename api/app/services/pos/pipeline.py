@@ -27,7 +27,7 @@ from decimal import Decimal
 
 from ... import db
 from ...cleaning.arabic import match_key
-from . import identity, model, sync_logic, registry
+from . import adapter, identity, model, sync_logic, registry
 
 AMMAN = model.AMMAN
 
@@ -393,7 +393,7 @@ async def _persist_event(c, p: dict, ev: model.Event) -> str:
     return action
 
 
-def _proc_ctx(connection: dict, org_id: str) -> dict:
+def _proc_ctx(connection: dict, org_id: str, *, catalogue: bool = False) -> dict:
     provider_code = connection["provider_code"]
     cfg = connection.get("config") or {}
     return {"org_id": org_id, "connection_id": str(connection["id"]), "provider_code": provider_code,
@@ -401,7 +401,7 @@ def _proc_ctx(connection: dict, org_id: str) -> dict:
             "paired_lab": _lab_shop(cfg),
             "channel": cfg.get("channel") or _default_channel(provider_code),
             "adjust_inv": bool(cfg.get("sales_adjust_inventory", True)),
-            "resolver": identity.Resolver(org_id, connection)}
+            "resolver": identity.Resolver(org_id, connection, catalogue=catalogue)}
 
 
 # --------------------------------------------------------------------------
@@ -490,7 +490,9 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
     return result
 
 
-async def apply_events(org_id: str, connection: dict, events: list) -> dict:
+async def apply_events(org_id: str, connection: dict, events: list, *,
+                       cursor_patch: dict | None = None, catalogue: bool = False,
+                       audit: str = "pos.reconcile_recovery") -> dict:
     """Re-apply already-fetched events without moving the incremental cursor.
 
     Reconciliation recovers a gap through exactly the sync path — the same lock,
@@ -501,10 +503,10 @@ async def apply_events(org_id: str, connection: dict, events: list) -> dict:
     """
     connection_id = connection["id"]
     counts = sync_logic.SyncCounts()
-    if not events:
+    if not events and not cursor_patch:
         return {"job_id": None, "status": "success", **counts.as_dict()}
     from . import jobs
-    pctx = _proc_ctx(connection, org_id)
+    pctx = _proc_ctx(connection, org_id, catalogue=catalogue)
     cursor = connection.get("cursor") or {}
     async with db.transaction() as c:
         await jobs.check_lease(c, connection)
@@ -515,10 +517,18 @@ async def apply_events(org_id: str, connection: dict, events: list) -> dict:
         for ev in events:
             await _process_event(c, pctx, ev, counts, job_id)
         status = counts.status()
+        if cursor_patch:
+            # Only this stream's keys move; the receipt checkpoint is untouched.
+            await c.execute(
+                """update pos_connections set cursor = coalesce(cursor,'{}'::jsonb) || $2::jsonb,
+                          last_sync_at=now(), updated_at=now()
+                   where id=$1 and org_id=$3 and status<>'disconnected'""",
+                connection_id, cursor_patch, org_id)
         await c.execute(
             """update pos_sync_jobs set status=$2, counts=$3, cursor_after=$4, finished_at=now()
-               where id=$1 and org_id=$5""", job_id, status, counts.as_dict(), cursor, org_id)
-    await db.audit(org_id, None, "pos.reconcile_recovery", "pos_connection", connection_id,
+               where id=$1 and org_id=$5""", job_id, status, counts.as_dict(),
+            {**cursor, **(cursor_patch or {})}, org_id)
+    await db.audit(org_id, None, audit, "pos_connection", connection_id,
                    {"job": str(job_id), **counts.as_dict()})
     db.cache_clear()
     return {"job_id": str(job_id), "status": status, **counts.as_dict()}
@@ -667,3 +677,50 @@ async def _upsert_source_record(c, org_id, connection_id, provider_code, account
                          source_version=excluded.source_version, occurred_at=excluded.occurred_at, updated_at=now()""",
         org_id, connection_id, provider_code, account_ref, ev.type, ev.external_id, ev.entity(),
         (internal_id or None), chash, ev.version_key(), occurred)
+
+async def run_stream(org_id: str, connection: dict, stream: str) -> dict:
+    """One catalogue or inventory pass (T2.2).
+
+    Permissions are read from the consent that was actually granted: a connection
+    authorized before the scopes widened is reported as needing re-consent and is
+    **not** called, so it keeps importing sales and spends none of the merchant's
+    request budget earning a 403. Events go through the ordinary event path, so a
+    replayed balance is a duplicate and a changed one an update — never a second
+    stock adjustment — and a catalogue change can only touch a product this
+    connection owns.
+    """
+    import anyio
+
+    from . import jobs, loyverse_oauth  # noqa: F401 - jobs is imported by apply_events
+    if stream not in ("catalog", "inventory"):
+        raise ValueError("Unsupported stream")
+    if connection["provider_code"] != "loyverse":
+        return {"status": "skipped", "error": "unsupported_provider"}
+    granted = await loyverse_oauth.granted_for(connection["account_ref"], str(connection["org_id"]))
+    missing = loyverse_oauth.missing_scopes(granted, stream)
+    if missing:
+        return {"status": "skipped", "error": "reconsent_required", "missing": list(missing)}
+    adp = await _adapter_for(connection, org_id)
+    ctx = adapter.AdapterContext(org_id=org_id, config=connection.get("config") or {},
+                                 cursor=connection.get("cursor") or {})
+    fetch = adp.fetch_catalog if stream == "catalog" else adp.fetch_inventory
+    events, cursor_patch = await anyio.to_thread.run_sync(lambda: fetch(ctx))
+    if stream == "catalog" and loyverse_oauth.capability_available(granted, "employees"):
+        await _refresh_employees(org_id, connection, adp)
+    result = await apply_events(org_id, connection, list(events), cursor_patch=cursor_patch,
+                                catalogue=(stream == "catalog"), audit=f"pos.{stream}_sync")
+    return {**result, "fetched": len(events)}
+
+
+async def _refresh_employees(org_id: str, connection: dict, adp) -> int:
+    """Store employee_id -> name for attribution. Names come from /employees only;
+    a receipt naming an id we have never seen stays unattributed."""
+    import anyio
+
+    names = await anyio.to_thread.run_sync(adp.fetch_employees)
+    if not names:
+        return 0
+    await db.execute(
+        """update pos_connections set config = coalesce(config,'{}'::jsonb) || $2::jsonb, updated_at=now()
+           where id=$1 and org_id=$3""", connection["id"], {"employee_names": names}, org_id)
+    return len(names)

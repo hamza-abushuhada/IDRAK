@@ -45,7 +45,8 @@ jobs:
           suite = loader.discover("app/services/pos", pattern="test_*.py", top_level_dir=".")
           suite.addTests(loader.loadTestsFromName("app.routers.test_integrations"))
           for module in ("test_jobs_pg", "test_identity_pg", "test_backfill_pg", "test_sync_pg",
-                         "test_reconcile", "test_reconcile_pg", "test_excel_history_pg"):
+                         "test_reconcile", "test_reconcile_pg", "test_excel_history_pg",
+                         "test_catalog", "test_catalog_pg"):
               tests = loader.loadTestsFromName("app.services.pos." + module)
               if not tests.countTestCases() or loader.errors:
                   raise SystemExit(f"Missing integration tests in {module}: {loader.errors}")
