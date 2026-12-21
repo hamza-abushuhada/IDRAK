@@ -530,3 +530,105 @@ T4.1 → `023_connect_dedup.sql`.
 - **The parked-connection recovery policy needs a release-level review** of its cumulative retry
   limit across multiple days (bounded re-admission at six hours, at most daily, audited).
 - Only Loyverse runs through the durable queue; WooCommerce (T3.x) and T2.3/T2.4 are untouched.
+
+## 14. Batch 4 status — T2.3 and T2.4 (2026-12-22)
+
+### 14.1 What is implemented
+
+**T2.3 — payment fidelity.** A receipt's payment types are read as the reference states them and
+mapped with no guessing: `CASH` → cash, `CHECK` → check (a cheque is not a card), the
+non-integrated card type and the sixteen named card gateways → card, merchant-defined `OTHER` →
+other, and any value the reference does not list → other rather than card. `CASHROUNDING` is a
+rounding line, not a tender, and decides nothing. A receipt settled by two different methods is
+`mixed` — the larger half does not speak for the smaller one — and a receipt that states no tender
+is `unspecified`. `VALID_PAYMENTS` gained `check`, `other`, `mixed` and `unspecified` additively;
+`cash`, `card`, `cliq`, `wallet` and `online` are untouched, and reporting groups by
+`payment_method` generically, so the new values appear as their own groups without any engine
+change.
+
+**Split payments are kept whole.** `pos_sale_payments` records every tender — source type, source
+id, source name, the IDRAK method it maps to, amount and `paid_at` — rounding line included, so the
+parts still add up to what was taken. It is reference data: no total, report or formula reads it,
+the sale keeps exactly one `payment_method` as the financial model always has, and the rows belong
+to the sale, so a replacement cannot leave a second set behind and no amount is counted twice.
+`/payment_types` is deliberately **not** called: a receipt embeds `payment_type_id`, `name` and
+`type` inline, so the breakdown costs no extra request.
+
+**T2.3 — branch mapping.** Mapping stays by `store_id` through the existing resolver and
+`branch_map`; nothing matches by name. The catalogue pass now refreshes the store list, so a store
+added at the source after the connection was made gets a branch of its own instead of raising
+unmapped-store conflicts for ever. A store that is merely renamed keeps its branch and its mapping,
+and the IDRAK branch name stays as the owner set it — only the recorded source name changes. An
+existing mapping is never reassigned, a deleted store is left alone, a legacy store whose history
+predates mapping is left for review, and an unmapped or dangling store raises a conflict rather
+than landing in a default branch.
+
+**T2.4 — client-chosen history.** The owner picks how far back the first import reaches (1, 3, 6,
+12, 24 or 36 months) in the wizard, before leaving for Loyverse. The choice travels in the
+tab-scoped pending record and is sent with the code exchange; the server validates it **before**
+spending the authorization code, clamps it to a 36-month ceiling and to now, and writes
+`config.import_since`. The initial import is still enqueued as a windowed job (T1.1), and the UI
+still shows no percentage. Reconnecting never narrows a history already imported; choosing a longer
+range widens it.
+
+### 14.2 Inventory snapshot and delayed receipt — defect found and fixed
+
+The regression the brief asked for exposed a real double count. With an absolute balance of 10
+stated at 09:00 and a receipt for 2 units timed 08:00 arriving afterwards, stock fell to 8: the two
+units were deducted again although the balance already excluded them.
+
+The fix keeps the existing semantics and adds the ordering the source itself provides.
+`inventory_levels.snapshot_at` records the moment a source stated a balance, on the source's own
+clock, and only ever moves forward. A sale's movement — and the reversal of a sale being replaced —
+is skipped for a product and branch whose `snapshot_at` is at or after the sale's moment, because
+that balance already contains it. Verified results: the delayed receipt leaves stock at 10 and is
+still imported in full with its money intact; a sale after the balance still deducts (10 → 8); a
+repeated delivery deducts once; a later balance takes the level back regardless of what moved
+before it; a stale older balance cannot make the level look fresher; a corrected receipt does not
+give back stock a newer balance replaced.
+
+**Limitation, stated rather than papered over:** this rests on the source's own timestamps
+(documented UTC for both `updated_at` on a level and `receipt_date` on a receipt). It is a real
+ordering, not a guarantee — a source whose clock is wrong, or which states a balance without
+updating `updated_at`, would defeat it, and nothing here can detect that. Levels no source has
+stated a balance for (every Excel-owned row, and every connection without `INVENTORY_READ`) have a
+null `snapshot_at` and behave exactly as before.
+
+### 14.3 Migration
+
+`api/db/migrations/022_connect_payments.sql` — additive: the new `pos_sale_payments` table (RLS on,
+privileges revoked, composite FK to `pos_connections(org_id, id)`, `sale_id` cascading from
+`sales`, unique `(sale_id, seq)`, two indexes) and the new nullable column
+`inventory_levels.snapshot_at`. No existing column, constraint, row or financial value is altered.
+Applied to the disposable test container only. Future placeholders moved again: T3.1 →
+`023_woocommerce.sql`, T4.1 → `024_connect_dedup.sql`.
+
+### 14.4 Verified test results (2026-12-22, PostgreSQL 16.16, synthetic data only)
+
+- `python -m unittest app.services.pos.test_payments` → **28 passed**, 0 failed, 0 skipped.
+- `python -m unittest app.services.pos.test_payments_pg` → **36 passed**, 0 failed, 0 skipped.
+- Full backend suite → **839 run, 0 failed, 0 skipped** (252 s).
+- CI guard loader, verbatim → **317 tests, OK**; `test_payments` and `test_payments_pg` are now
+  required modules.
+- `npx tsc --noEmit` → exit 0; `npm run build` → exit 0; `npx eslint` over the four frontend files
+  this batch changed → **no findings**. The repository-wide lint debt (stale
+  `web/.next-pairing-ui` output and 22 pre-existing source findings) is untouched and still open.
+
+One pre-existing test was updated rather than bypassed:
+`test_loyverse.test_payment_method_by_largest_non_rounding_payment` asserted the rule T2.3 replaces,
+and now records the new behaviour under `test_payment_method_follows_the_stated_types`.
+
+### 14.5 Release blockers (all still open)
+
+- **T0.1 / T0.2** need a real merchant account; real catalogue, inventory, payment and webhook
+  behaviour is unverified.
+- **Vercel cron registration is unverified** — `idrak-api`'s production deployment is still `main`
+  at `a22c382`, which predates every cron entry.
+- **Cross-source duplicate sales detection is T4.1**; **conflict review has no surface** until then.
+- **Migrations 018–022 are not applied to staging or production.**
+- **Parked-connection cumulative recovery limits need a release-level review.**
+- **Only Loyverse uses the durable queue.**
+- **The legacy core-scope assumption** (a consent recording no scope is treated as holding the three
+  original scopes) needs real-platform validation.
+- **Frontend lint debt** — stale generated build output plus 22 pre-existing source findings.
+- **Snapshot ordering depends on the source's clock**, as §14.2 states.

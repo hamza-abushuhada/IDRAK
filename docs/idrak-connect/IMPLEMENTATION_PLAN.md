@@ -149,26 +149,51 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
   appears on the next pass; `sale_items.unit_cost` and Excel-owned products are untouched.
 - **Tests:** `test_catalog.py` (20), `test_catalog_pg.py` (34).
 
-### T2.3 — Payment fidelity and branch mapping
+### T2.3 — Payment fidelity and branch mapping — **done (2026-12-22, Batch 4)**
 - **Goal:** stop collapsing every non-cash payment to `card`; stop matching branches by name.
-- **Files:** `loyverse.py` (`_payment`), `loyverse_oauth.py` (`connect` → `branch_map`), `model.py`
-  (`VALID_PAYMENTS` only if genuinely new values appear).
-- **Blocked by:** T2.1, T1.3.
-- **Risks:** changing `VALID_PAYMENTS` touches validation used by the file import — additive only.
-- **Acceptance:** a receipt paid by a named gateway reports that method; renaming a store at the
-  source does not create a second branch.
-- **Tests:** payment-type mapping; store rename → same branch.
+- **Files:** `loyverse.py` (`PAYMENT_METHODS`, `payment_method_for`, `payment_breakdown`, `_payment`,
+  `fetch_stores`), `model.py` (`VALID_PAYMENTS` extended additively, `Sale.payments`),
+  `pipeline.py` (`_record_payments`, `refresh_stores`, the snapshot-ordering rule),
+  `api/db/migrations/022_connect_payments.sql`.
+- **Payment decisions:** the documented `type` enum maps to an IDRAK method with no guessing —
+  `CASH` → cash, `CHECK` → check, the non-integrated card type and the sixteen named card gateways
+  → card, merchant-defined `OTHER` → other, and any value the reference does not list → other,
+  never card. `CASHROUNDING` is not a tender and decides nothing. A receipt settled by two
+  different methods is `mixed`: the larger half does not speak for the smaller one. A receipt that
+  states no tender is `unspecified`.
+- **Split payments:** `pos_sale_payments` keeps every tender — source type, source id, source name,
+  mapped method, amount, `paid_at` — including the rounding line, so the parts still add up to what
+  was taken. It is reference data: no total, report or formula reads it, the sale keeps one
+  `payment_method` as it always has, and the rows belong to the sale, so a replacement cannot leave
+  a second set behind.
+- **Branch decisions:** mapping stays by `store_id` through the existing resolver and `branch_map`.
+  The catalogue pass refreshes the store list, so a store added at the source later gets a branch of
+  its own instead of raising unmapped-store conflicts for ever; a store that is merely renamed keeps
+  its branch and its mapping, and IDRAK's own branch name is left as the owner set it. An existing
+  mapping is never reassigned, a deleted store is left alone, a legacy store with history is left
+  for review, and an unmapped or dangling store is a conflict — never a default branch.
+- **Acceptance (met, synthetic):** a receipt paid by a named gateway reports that method; renaming a
+  store at the source does not create a second branch.
+- **Tests:** `test_payments.py` (28), `test_payments_pg.py` (36).
 
-### T2.4 — Client-chosen historical range
+### T2.4 — Client-chosen historical range — **done (2026-12-22, Batch 4)**
 - **Goal:** replace the fixed `IMPORT_DAYS = 30`.
-- **Files:** `loyverse_oauth.py`, `ConnectWizard.tsx` (new step between authorize and approve).
-- **Changes:** the client picks a start date; `config.import_since` is set from it and the initial
-  import is enqueued as a job (T1.1), not run inline.
-- **Blocked by:** T1.1, T0.2 (Q2: how far back the API really serves).
-- **Risks:** a long range on a busy merchant is a large job — must checkpoint per window.
-- **Acceptance:** choosing 12 months imports 12 months, resumably; the UI never shows a fake
-  percentage.
-- **Tests:** cursor resumption across windows; boundary receipts not duplicated.
+- **Files:** `loyverse_oauth.py` (`import_start`, `IMPORT_MONTHS_MAX`, `IMPORT_MONTHS_CHOICES`,
+  `connect`), `app/routers/integrations.py` (`LoyverseConnectIn`), `ConnectWizard.tsx`,
+  `connect/model.ts` (`HISTORY_CHOICES`), `connect/pending.ts`, the Loyverse callback page.
+- **Changes:** the owner picks the range in the wizard before leaving for Loyverse; the choice
+  travels in the tab-scoped pending record and is sent with the code exchange. The server validates
+  it **before** spending the authorization code, clamps it to its own 36-month ceiling and to now,
+  and writes `config.import_since`; the initial import is enqueued as a job (T1.1) exactly as
+  before. Reconnecting never narrows a history already imported — the earlier start wins — and
+  choosing a longer range widens it.
+- **Deviation:** the range is whole months (1, 3, 6, 12, 24, 36) counted as 31 days each, so a
+  choice never reaches back less than it says. How much history a merchant's own account actually
+  serves is unverified until T0.2; Loyverse documents `created_at_min` with no lower bound.
+- **Acceptance (met, synthetic):** choosing 12 months sets a start at least 12 months back and
+  imports resumably through the existing windowed job; the UI shows no percentage.
+- **Tests:** `test_payments.ImportRangeTests`; window resumption is already covered by
+  `test_sync_pg`.
 
 ---
 
@@ -177,7 +202,7 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
 ### T3.1 — Auth and store binding
 - **Goal:** link a WooCommerce store in the fewest merchant steps, read-only.
 - **Files:** new `api/app/services/pos/woocommerce_auth.py`; new
-  `api/db/migrations/022_woocommerce.sql` (`pos_wc_credentials` keyed by normalised store origin,
+  `api/db/migrations/023_woocommerce.sql` (`pos_wc_credentials` keyed by normalised store origin,
   mirroring `pos_oauth_credentials`); `integrations.py`; new callback page under
   `web/src/app/[locale]/app/integrations/woocommerce/callback/`.
 - **Reuse:** the signed-intent pattern, Fernet encryption, advisory-lock binding and currency guard
@@ -239,7 +264,7 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
 
 ### T4.1 — Cross-platform deduplication and the conflict queue
 - **Goal:** data-safety rules 1, 2 and 4.
-- **Files:** `api/db/migrations/023_connect_dedup.sql` (`pos_sale_identity`, extend
+- **Files:** `api/db/migrations/024_connect_dedup.sql` (`pos_sale_identity`, extend
   `pos_conflicts`); `pipeline.py`; new review UI.
 - **Changes:** fingerprint from strong evidence only; first source wins; partial matches go to
   review; **deduplication is off unless the owner declares the two systems share orders.**
