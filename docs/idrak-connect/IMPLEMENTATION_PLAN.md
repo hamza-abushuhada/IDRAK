@@ -254,28 +254,50 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
   path waits for T3.3 and for the owner's decision on historical cost (HANDOFF §15.5).
 - **Tests:** the mapping, payment, refund and eligibility suites in `test_woocommerce.py`.
 
-### T3.3 — Incremental sync, webhooks and polling
+### T3.3 — Incremental sync and webhooks — **done (2026-12-22, Batch 6), sales held back**
 - **Goal:** keep a store in sync continuously.
-- **Files:** `woocommerce.py` (`fetch_changes`), `jobs.py`, `integrations.py` (webhook receiver).
-- **Changes:** poll `orders?modified_after=&orderby=modified&order=asc` with `Link`-header
-  pagination and an overlap window (the `OVERLAP = 5 min` pattern from `loyverse.py`); verify
-  `X-WC-Webhook-Signature` (base64 HMAC-SHA256, raw body) if option B is chosen; refunds are
-  discovered through `order.updated` plus reconciliation, since **no refund topic exists**.
-- **Blocked by:** T3.2, T1.1, T0.2 (`read` key + webhooks; max `per_page`).
-- **Risks:** no documented rate limit means a store's host may throttle — be polite and back off.
-- **Acceptance:** an order edited at the source updates in IDRAK without duplicating; a missed
-  delivery is recovered by reconciliation.
-- **Tests:** pagination; overlap de-duplication; signature verification; refund discovery.
+- **Files:** `woocommerce.py` (`fetch_changes`, `verify_webhook`), `jobs.py`, `pipeline.py`.
+- **As built:** orders are read on the store's own `date_modified_gmt` axis with
+  `modified_after`/`modified_before` + `dates_are_gmt`, `orderby=modified&order=asc`, pages read to
+  the count the store reports, in windows of seven days re-entered five minutes before the
+  checkpoint; a boundary order is read twice and settled by content hash. `has_more` requeues
+  rather than running past a lease. An order is asked for in the realised, cancelled **and**
+  refunded statuses, because an order that stops being a sale shows that only as a status change.
+  A refund is read from `/orders/{id}/refunds` only when the order says it has one, and only once
+  per pass.
+- **Webhooks, within the read-only model:** IDRAK registers none. Creating a webhook is
+  `POST /webhooks`, a write, which a `read` key cannot do, and the scope is deliberately not
+  widened. What is implemented is the receiving half: `verify_webhook` checks
+  `X-WC-Webhook-Signature` (base64 HMAC-SHA256 of the raw body) against a secret the merchant
+  supplies, accepts only the three documented order topics, and refuses everything when no secret
+  is held, so no open receiver exists. There is **no refund topic** in WooCommerce, so a refund is
+  always found by polling or reconciliation.
+- **Acceptance:** an order edited at the source updates without duplicating — met for the mapping
+  and the checkpoint. **Not met, deliberately:** the edited order does not reach `sales`, because
+  T3.2's cost question is unresolved (§15.5 / §16). The gate is in `pipeline`, not in the adapter.
+- **Tests:** windows, overlap, the import-since floor, resumption, refund retrieval and its single
+  call, update detection, auth and temporary failures, signature verification, topic filtering.
 
-### T3.4 — Catalogue and inventory
+### T3.4 — Catalogue and inventory — **done (2026-12-22, Batch 6)**
 - **Goal:** products, variations, SKU, `global_unique_id` (barcode), categories, stock.
-- **Files:** `woocommerce.py`, `pipeline.py` (no new primitives).
-- **Blocked by:** T3.2, T1.3.
-- **Risks:** `stock_quantity` is only meaningful when `manage_stock` is true — otherwise stock is
-  **unavailable**, not zero (rule 14).
-- **Acceptance:** stock appears only where the store manages it; barcode populates from
-  `global_unique_id`.
-- **Tests:** `manage_stock=false` → no stock written; variation mapping.
+- **Files:** `woocommerce.py` (`product_event`, `stock_quantity`, `stock_event`, `fetch_catalog`,
+  `fetch_inventory`), `pipeline.py`, `jobs.py`.
+- **As built:** a variable product is a container, not a thing to sell — it is skipped and its
+  variations are read from `/products/{id}/variations`, keyed by the same `variation_id` an order
+  line carries, named from the parent plus its attributes, with the parent's category. A draft or
+  pending product is not in the catalogue. **No cost is ever written:** `ProductUpdate.cost` is
+  None, so the pipeline leaves `products.cost` alone and a product matched to an Excel item keeps
+  the cost its owner recorded.
+- **Stock:** `manage_stock` is the whole question. True → `stock_quantity` is authoritative and the
+  balance is set, keyed by (store, product). The string `parent` on a variation → the parent's
+  number, and only if the parent manages stock. False → **nothing at all**: `stock_status` is a
+  status, and reading `outofstock` as zero would invent a count the store never kept (rule 14).
+  Managed but with no number given is likewise unknown, not zero.
+- **Acceptance (met):** stock appears only where the store manages it; barcode populates from
+  `global_unique_id`; a variation maps as its own product; a replayed balance is a duplicate and a
+  changed one an update, never a second adjustment.
+- **Tests:** mapping, variations, drafts, the three stock cases, replay, the catalogue cursor's
+  independence from the order checkpoint, tenant isolation, the fence, and scheduling.
 
 ---
 

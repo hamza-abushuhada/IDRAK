@@ -786,3 +786,146 @@ in the margin reports. Nothing here presumes the answer.
 - **Frontend lint debt** — stale generated build output plus 22 pre-existing source findings.
 - **Snapshot ordering depends on the source's clock** (§14.2).
 - **Historical cost for WooCommerce sales** — §15.5, the one new blocker from this batch.
+
+## 16. Batch 6 status — T3.3, T3.4 and the unknown-cost assessment (2026-12-22)
+
+### 16.1 What is implemented
+
+**T3.3 — reading a store on a schedule.** Orders are read on the store's own `date_modified_gmt`
+axis, in seven-day windows re-entered five minutes before the checkpoint, pages read to the count
+the store reports, oldest change first. The window end becomes the next floor, so a boundary order
+is read twice and settled by content hash — a duplicate, never a second sale. `has_more` requeues
+rather than running past a lease, which is how a long history walks forward one window per claim.
+Cancelled and refunded orders are asked for alongside realised ones, because an order that stops
+being a sale shows that only as a status change. A refund is read from `/orders/{id}/refunds` only
+when the order says it has one, and only once per pass.
+
+**Webhooks, honestly bounded.** IDRAK registers none, and the scope was not widened to make that
+possible: creating a webhook is `POST /webhooks`, which a `read` key cannot do. The receiving half
+is implemented — `X-WC-Webhook-Signature` is a base64 HMAC-SHA256 of the raw body, compared in
+constant time, with only the three documented order topics accepted and everything refused when no
+secret is held, so there is no open receiver. WooCommerce has no refund topic at all, so a refund
+is always found by polling or by reconciliation.
+
+**T3.4 — catalogue and stock.** A variable product is a container and is skipped; its variations
+are read separately and keyed by the same `variation_id` an order line carries, named from the
+parent plus its attributes. Drafts are not in the catalogue. Barcodes come from `global_unique_id`.
+Stock is written only where `manage_stock` says the store keeps a number — a variation may defer to
+its parent — and never otherwise: `stock_status` is a status, and reading `outofstock` as a balance
+of zero would invent a count the store never kept. Catalogue and stock passes have their own cursor
+keys and their own job kinds, and are now scheduled for WooCommerce as they are for Loyverse.
+
+**The gate on sales.** `pipeline.sales_blocked()` holds `woocommerce` until the cost policy is
+settled. It sits at `_process_event`, where every path meets — pull, webhook, reconciliation
+recovery alike — not at the callers, so no later route can bypass it, and `run_sync` refuses before
+a single request is made. No sync job is queued and the scheduler skips the connection. A blocked
+sale leaves no source record either, so once the policy is decided the order imports as new rather
+than as an unexplained duplicate.
+
+### 16.2 Defect found and fixed
+
+**A WooCommerce store's branch was created but never mapped.** `finish` created a branch for the
+store and recorded `branch_id`, but the identity resolver maps a source's own location id to a
+branch through `config.branch_map`, which was empty. Every order and every balance would therefore
+have raised `Conflict('branch','unmapped_store')` for ever — correct behaviour by the data-safety
+rule, and invisible until T4.1 gives conflicts a surface. The T3.4 stock pass is what exposed it.
+Fixed where the store is bound: `branch_map: {origin: branch_id}`, by id and never by name, exactly
+as a Loyverse store is mapped. No existing connection is affected (none exists outside the test
+container), and a relink merges the key in.
+
+### 16.3 The unknown historical cost — assessment
+
+**The constraint.** `sale_items.unit_cost` is `numeric(12,3) not null` (`001_core.sql`), and
+`v_sale_lines` computes `gross_profit = round(line_total - unit_cost * quantity, 3)`. Consumers of
+`unit_cost`: `v_sale_lines` and `v_purchases`; `reports/queries.py` (`products`, `categories`,
+`below_cost`, `missing_cost`); `services/insights.py` (gross profit, profit, below-cost, purchase
+cost drift); `routers/workspace.py` (average cost); `services/salesnet.py` (`SALE_COGS`,
+`LINE_PROFIT`); and the assistant's schema description. `purchase_items.unit_cost` is separate and
+untouched by any of this.
+
+**What IDRAK already does with a cost nobody recorded.** This question is not new, and the answer
+already shipped. The file importer prefers the line's own cost, then the same product's cost on
+another row of the file, then the product's current cost — counting the last two as
+`cost_estimated` and saying in the code that this is "an estimate, not this sale's historical
+cost: counted, not hidden" — and otherwise stores 0 and counts `products_no_cost`. The reports then
+disclose it: `missing_cost` counts the lines where `unit_cost = 0` and the revenue they cover, and
+the report says, in both languages, that profit on those lines is overstated by whatever the goods
+actually cost. A standing note already tells every reader that cost of goods is the cost recorded on
+each line at the time of sale, not today's catalogue cost. **So 0 already means "no cost recorded"
+across the product, and there is already a merchant-facing disclosure for it.**
+
+**What WooCommerce offers.** Core keeps no cost of goods at all: the product schema has `price`,
+`regular_price` and `sale_price`, and no cost field. Cost of goods exists only through paid
+extensions (several third-party COGS plugins, each with its own meta key), and an extension's data
+reaches the REST API only as `meta_data` with a key IDRAK cannot know in advance. Reading an
+unknown meta key as a cost would be guessing. So for a core store, the honest answer is that the
+cost is unknown — permanently, not temporarily.
+
+**Can an explicit indicator exist without changing a financial formula?** Yes. A new column
+`sale_items.cost_known boolean not null default true` is additive: every existing row is `true`, no
+existing view or query selects it, so every number IDRAK reports today — Loyverse, Excel, Lab,
+demo — is bit-for-bit unchanged. `model.SaleLine.cost_known` already exists (Batch 5), defaults to
+true and is deliberately left out of `canonical()`, so no content fingerprint moves either.
+
+### 16.4 The smallest safe proposal, for approval
+
+1. **Migration 024** (additive, nothing rewritten): `alter table sale_items add column if not
+   exists cost_known boolean not null default true`. 024 is currently reserved for T4.1, so T4.1
+   moves to 025 — or this takes 025 instead; either is fine, and the plan is updated when approved.
+2. **The pipeline writes it** from `SaleLine.cost_known`, which every existing adapter leaves true.
+   WooCommerce writes `false` with `unit_cost` left at the column's 0 — not as a claim that the cost
+   was zero, but as the placeholder the schema requires beside an explicit "we were not told".
+3. **No financial formula changes.** COGS, gross profit, margin and the below-cost report keep
+   reading `unit_cost` exactly as they do now. Nothing is recomputed, and no historical row moves.
+4. **The disclosure already in place is widened by one clause**, from `unit_cost = 0` to
+   `unit_cost = 0 or not cost_known`, in `reports/queries.missing_cost` only — a coverage count the
+   merchant already sees, not a total. The existing bilingual note then covers online sales
+   verbatim, and the number it quotes becomes exact rather than approximate.
+5. **The merchant is told twice**: on the connection itself ("this store does not record product
+   cost, so profit on its sales is revenue until you record one") and in the report note that
+   already exists. One short line each, no new screen.
+6. **Regression tests**: every existing view and report query produces identical output for
+   Loyverse, Excel and Lab rows before and after the migration; a WooCommerce line is counted by
+   `missing_cost` and excluded from nothing else; `gross_profit` for such a line is unchanged in
+   arithmetic and now explained.
+
+What this does **not** do, and would need a separate decision: a product cost history, which is the
+only thing that could ever give an online sale its true cost as at the sale date. Until then
+"unknown" is the truthful answer, and the proposal above is how IDRAK says it out loud.
+
+**Nothing in §16.4 is implemented.** The gate in §16.1 stays shut until this is approved.
+
+### 16.5 Verified test results (2026-12-22, PostgreSQL 16.16, synthetic data only)
+
+- `python -m unittest app.services.pos.test_woocommerce` → **81 passed**, 0 failed, 0 skipped
+  (was 51; +30 for T3.3/T3.4).
+- `python -m unittest app.services.pos.test_woocommerce_pg` → **49 passed**, 0 failed, 0 skipped
+  (was 32; +17).
+- Full backend suite → **969 run, 0 failed, 0 skipped** (310 s).
+- CI guard loader, verbatim → **447 tests, OK**. No new module was added this batch, so the guard's
+  required list is unchanged and already covers both WooCommerce modules.
+- `npx tsc --noEmit` → exit 0; `npm run build` → exit 0. No frontend file changed in this batch, so
+  the repository-wide lint debt is untouched and still open.
+- **No migration was needed**: the branch-map correction is configuration, not schema. 018–023 are
+  taken, **024 stays reserved for T4.1**.
+
+### 16.6 Release blockers (all still open, plus one carried forward)
+
+- **T0.1 / T0.2** — no merchant account and no WooCommerce test store. Everything here is fixtures
+  over a mocked transport: no real catalogue, stock level, order, refund or webhook delivery has
+  been seen, and the 200-or-deleted callback rule remains the reference's word.
+- **Historical cost for WooCommerce sales** — §16.4 awaits approval; until then no online sale is
+  written, which is the single largest functional gap in Stage 3.
+- **Real Loyverse behaviour** unverified; the legacy core-scope assumption needs real-platform
+  validation.
+- **Vercel cron registration** unverified — `idrak-api` production is still `main` at `a22c382`,
+  predating every cron entry, so none of the scheduling above runs in production yet.
+- **Cross-source duplicate detection is T4.1**, and conflicts have no review surface until then —
+  which is exactly how §16.2's defect stayed invisible.
+- **Migrations 018–023** are applied nowhere but the disposable container.
+- **Parked-connection cumulative recovery limits** need a release-level review.
+- **Webhook secrets have no screen**: a merchant who creates a hook in WooCommerce has no way to
+  give IDRAK the secret yet, so near-real-time updates stay unavailable and polling is the only
+  path. Stage 5, or a small endpoint once the cost policy settles.
+- **Snapshot ordering depends on the source's clock** (§14.2).
+- **Frontend lint debt** — stale generated output plus 22 pre-existing source findings.
