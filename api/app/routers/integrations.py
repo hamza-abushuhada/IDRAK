@@ -449,6 +449,18 @@ async def cron_connect_sync(request: Request):
                         headers={"Cache-Control": "no-store"})
 
 
+@router.get("/cron/connect-maintenance")
+async def cron_connect_maintenance(request: Request):
+    """Daily reconciliation and webhook health: queue what is due, then work the
+    queue within this invocation's budget. Counts only, never connection details."""
+    if not store_key.cron_authorized(request.headers.get("authorization")):
+        raise HTTPException(401, "Unauthorized")
+    queued = {kind: await jobs.schedule_maintenance_due(kind) for kind in jobs.MAINTENANCE_KINDS}
+    worked = await jobs.run_maintenance()
+    return JSONResponse({"queued": queued, "processed": worked["processed"]},
+                        headers={"Cache-Control": "no-store"})
+
+
 @router.get("/cron/store-catch-up")
 async def cron_store_catch_up(request: Request):
     """Scheduled (Vercel Cron) pull of API-key stores that missed notifications.

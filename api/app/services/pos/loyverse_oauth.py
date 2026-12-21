@@ -292,6 +292,60 @@ async def ensure_webhook(merchant_id, access_token, cfg, api_transport=None, org
     return hook
 
 
+async def assert_webhook(connection: dict, org_id: str, api_transport=None) -> dict:
+    """Re-assert our receipts.update webhook for a connected account.
+
+    Loyverse documents GET/POST /webhooks/ and GET/DELETE /webhooks/{id} and no
+    update operation, so a DISABLED hook cannot be re-enabled: ours is deleted by
+    the id stored at connect time — re-verified by url and type before the call —
+    and a replacement is created. (event type, url) must be unique at the source,
+    so the stale hook has to go first. A hook we do not own is never touched, and
+    a failure is recorded without secrets.
+    """
+    account = connection['account_ref']
+    cfg = config()
+    token = await access_token(connection, org_id)
+    owned = await db.fetchval(
+        'SELECT webhook_ids FROM pos_oauth_credentials WHERE provider_code=$1 AND account_ref=$2 AND org_id=$3',
+        PROVIDER, account, org_id)
+    if isinstance(owned, str):
+        try:
+            owned = json.loads(owned)
+        except ValueError:
+            owned = []
+    owned_ids = {str(x) for x in (owned or []) if x} if isinstance(owned, list) else set()
+    async with httpx.AsyncClient(base_url=loyverse.API_BASE, timeout=20, follow_redirects=False,
+                                 trust_env=False, transport=api_transport,
+                                 headers={'Authorization': 'Bearer ' + token}) as c:
+        listed = await c.get('/webhooks/')
+        if listed.status_code in (401, 403):
+            raise loyverse.SourceAuthError('Loyverse denied access to webhooks')
+        if listed.status_code != 200:
+            return {'state': 'failed', 'detail': f'Loyverse did not list webhooks (HTTP {listed.status_code})'}
+        ours = [w for w in webhook_list(listed.json())
+                if w.get('type') == 'receipts.update' and w.get('url') == cfg['webhook_url'] and w.get('id')]
+        enabled = [w for w in ours if w.get('status') == 'ENABLED']
+        if enabled:
+            await db.execute(
+                """UPDATE pos_oauth_credentials SET webhook_ids=$3, updated_at=now()
+                   WHERE provider_code=$1 AND account_ref=$2""", PROVIDER, account, [str(enabled[0]['id'])])
+            return {'state': 'healthy', 'detail': None}
+        # Only a hook that is ours by url and type, and whose id we recorded, is removed.
+        removed = 0
+        for hook in ours:
+            if str(hook['id']) in owned_ids:
+                gone = await c.delete(f"/webhooks/{hook['id']}")
+                removed += gone.status_code in (200, 202, 204)
+        if ours and not removed:
+            return {'state': 'failed',
+                    'detail': 'A disabled Loyverse webhook on this URL is not one IDRAK created; '
+                              'remove it in Loyverse so automatic updates can resume.'}
+    hook = await ensure_webhook(account, token, cfg, api_transport, org_id=org_id)
+    if not hook:
+        return {'state': 'failed', 'detail': 'Loyverse did not accept a replacement receipts webhook'}
+    return {'state': 'replaced' if removed else 'recreated', 'detail': None}
+
+
 async def access_token(connection: dict, org_id: str, transport=None) -> str:
     """A valid access token for this connection's account, refreshed under a lock when near expiry."""
     account = connection['account_ref']

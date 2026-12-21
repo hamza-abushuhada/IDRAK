@@ -1,0 +1,206 @@
+"""Reconciliation and webhook health — recovery without a human.
+
+Reconciliation re-reads a trailing window on the source's own updated_at axis and
+compares **receipt identity and version**, not totals: equal counts never hide a
+missing or stale receipt. What is missing or behind is recovered through the
+ordinary pipeline (same queue, lease, rate budget, resolver and source records),
+so recovery cannot duplicate a sale or a stock movement, and the incremental
+cursor is never rewound. Receipts already awaiting merchant review are counted
+and left alone rather than re-imported on every pass.
+
+Webhook health re-asserts our own receipts.update webhook. Loyverse documents
+GET/POST /webhooks/ and GET/DELETE /webhooks/{id} and no update operation, so a
+disabled hook cannot be re-enabled: the verified IDRAK-owned hook is deleted by
+the id we stored and replaced. No other merchant webhook is ever touched.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+
+import anyio
+
+from ... import db
+from . import model, sync_logic
+from .adapter import AdapterContext
+
+DEFAULT_WINDOW_HOURS = 48
+MAX_WINDOW_HOURS = 24 * 14
+# A bounded pass: more than this in one window is reported and picked up by the
+# next run rather than turning maintenance into an unbounded import.
+MAX_RECOVERED = 100
+
+
+def window_for(config: dict, now: dt.datetime) -> tuple[dt.datetime, dt.datetime]:
+    """The trailing window in UTC, never reaching before the client's import floor."""
+    hours = config.get("reconcile_window_hours") or DEFAULT_WINDOW_HOURS
+    try:
+        hours = max(1, min(MAX_WINDOW_HOURS, int(hours)))
+    except (TypeError, ValueError):
+        hours = DEFAULT_WINDOW_HOURS
+    end = now.astimezone(dt.timezone.utc)
+    start = end - dt.timedelta(hours=hours)
+    since = config.get("import_since")
+    if since:
+        try:
+            floor = model._to_utc(since)
+            start = max(start, floor)
+        except Exception:
+            pass
+    return start, end
+
+
+async def _source_events(connection: dict, org_id: str, start: dt.datetime) -> list:
+    """Read the window through the normal adapter: same token, same rate budget.
+
+    fetch_changes stops at the source's current time, so the window end is now.
+    Its returned cursor is deliberately discarded — see the module docstring.
+    """
+    from . import pipeline
+
+    adapter = await pipeline._adapter_for(connection, org_id)
+    ctx = AdapterContext(org_id=org_id, config=connection.get("config") or {},
+                         cursor={"updated_at_min": start.strftime("%Y-%m-%dT%H:%M:%S.") + f"{start.microsecond // 1000:03d}Z"})
+    events, _ = await anyio.to_thread.run_sync(lambda: adapter.fetch_changes(ctx))
+    return list(events)
+
+
+async def _compare(c, org_id, connection, events: list) -> dict:
+    """Split the window's receipts into present, stale, missing and conflicted."""
+    wanted = {}
+    unimportable = 0
+    for ev in events:
+        if not getattr(ev, "external_id", None):
+            unimportable += 1
+            continue
+        try:
+            ev.validate()
+        except model.InvalidEvent:
+            # Already recorded as a reviewable sync error by the import itself.
+            unimportable += 1
+            continue
+        key = (ev.entity(), ev.external_id)
+        known = wanted.get(key)
+        if known is None or ev.version_key() >= known.version_key():
+            wanted[key] = ev
+    stored = {
+        (r["entity"], r["external_id"]): (r["source_version"] or "", r["content_hash"])
+        for r in await c.fetch(
+            """select entity, external_id, source_version, content_hash from pos_source_records
+               where org_id=$1 and provider_code=$2 and account_ref=$3 and external_id = any($4::text[])""",
+            org_id, connection["provider_code"], connection["account_ref"],
+            [external_id for _, external_id in wanted])
+    }
+    open_conflicts = {
+        r["external_id"] for r in await c.fetch(
+            """select external_id from pos_conflicts where org_id=$1 and connection_id=$2
+               and status='open' and external_id = any($3::text[])""",
+            org_id, connection["id"], [external_id for _, external_id in wanted])
+    }
+    missing, stale, conflicted = [], [], []
+    for key, ev in wanted.items():
+        record = stored.get(key)
+        if ev.external_id in open_conflicts:
+            conflicted.append(ev)
+        elif record is None:
+            missing.append(ev)
+        elif _is_stale(record, ev):
+            stale.append(ev)
+    return {"wanted": wanted, "missing": missing, "stale": stale,
+            "conflicted": conflicted, "present": len(stored), "unimportable": unimportable}
+
+
+def _is_stale(record: tuple[str, str], ev) -> bool:
+    """Stored, but behind what the source now serves.
+
+    The same decision the import would make, so reconciliation never reports a
+    receipt the import would skip: a literal redelivery is current, a receipt
+    whose stored fingerprint predates the identifiers added in T1.3 is current,
+    and an older version arriving late is not a gap.
+    """
+    version, content_hash = record
+    if content_hash == ev.content_hash():
+        return False
+    if isinstance(ev.payload, model.Sale) and content_hash == ev.content_hash(legacy_receipt=True):
+        return False
+    return sync_logic.decide(sync_logic.ExistingRecord(content_hash, version),
+                             ev.content_hash(), ev.version_key()) == sync_logic.UPDATE
+
+
+async def run(connection: dict, *, now: dt.datetime | None = None) -> dict:
+    """One reconciliation pass for one connection."""
+    from . import jobs, pipeline
+
+    org_id = str(connection["org_id"])
+    config = connection.get("config") or {}
+    start, end = window_for(config, now or dt.datetime.now(dt.timezone.utc))
+    events = await _source_events(connection, org_id, start)
+    async with db.pool().acquire() as c:
+        found = await _compare(c, org_id, connection, events)
+    recoverable = (found["missing"] + found["stale"])[:MAX_RECOVERED]
+    report = {"expected": len(found["wanted"]), "present": found["present"],
+              "missing": len(found["missing"]), "stale": len(found["stale"]),
+              "conflicted": len(found["conflicted"]), "recovered": 0}
+    applied = {}
+    if recoverable:
+        applied = await pipeline.apply_events(org_id, connection, recoverable)
+        report["recovered"] = applied.get("imported", 0) + applied.get("updated", 0)
+    gap = sync_logic.reconcile(report["expected"], report["present"] + report["recovered"])
+    status = "healthy"
+    if report["recovered"]:
+        status = "recovered"
+    if not gap["ok"] and (report["missing"] + report["stale"]) > report["recovered"]:
+        status = "gap"
+    detail = None
+    if found["unimportable"]:
+        detail = f"{found['unimportable']} receipt(s) the source serves cannot be imported"
+    elif report["conflicted"]:
+        detail = f"{report['conflicted']} receipt(s) await review"
+    readmitted = await jobs.readmit_parked(connection["org_id"], connection["id"])
+    await _record(org_id, connection["id"], "reconcile", status, report,
+                  window=(start, end), detail=detail, readmitted=readmitted)
+    await db.audit(org_id, None, "pos.reconciled", "pos_connection", str(connection["id"]),
+                   {"status": status, "readmitted": readmitted, **report})
+    return {"status": "success", "report": {"kind": "reconcile", "state": status,
+                                            "readmitted": readmitted, **report}}
+
+
+async def check_webhook(connection: dict) -> dict:
+    """Assert our receipts.update webhook still exists and is enabled."""
+    from . import loyverse_oauth
+
+    org_id = str(connection["org_id"])
+    if connection["provider_code"] != "loyverse":
+        await _record(org_id, connection["id"], "webhook_health", "skipped", {},
+                      detail="no webhook to assert for this provider")
+        return {"status": "success", "report": {"kind": "webhook_health", "state": "skipped"}}
+    outcome = await loyverse_oauth.assert_webhook(connection, org_id)
+    status = {"healthy": "healthy", "recreated": "recovered", "replaced": "recovered"}.get(outcome["state"], "failed")
+    await _record(org_id, connection["id"], "webhook_health", status,
+                  {"recovered": 1 if status == "recovered" else 0}, detail=outcome.get("detail"))
+    await db.audit(org_id, None, "pos.webhook_health", "pos_connection", str(connection["id"]),
+                   {"state": outcome["state"]})
+    return {"status": "success" if status != "failed" else "failed",
+            "error": None if status != "failed" else "temporarily_unavailable",
+            "report": {"kind": "webhook_health", "state": outcome["state"]}}
+
+
+async def _record(org_id, connection_id, kind, status, report: dict, *,
+                  window=None, detail=None, readmitted=False) -> None:
+    start, end = window or (None, None)
+    await db.execute(
+        """insert into pos_reconcile_runs(org_id,connection_id,kind,window_start,window_end,
+               expected,present,missing,stale,conflicted,recovered,readmitted,status,detail)
+           values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)""",
+        org_id, connection_id, kind, start, end,
+        report.get("expected", 0), report.get("present", 0), report.get("missing", 0),
+        report.get("stale", 0), report.get("conflicted", 0), report.get("recovered", 0),
+        readmitted, status, detail)
+
+
+async def last_run(org_id, connection_id, kind="reconcile") -> dict | None:
+    return await db.fetchrow(
+        """select kind, status, window_start, window_end, expected, present, missing, stale,
+                  conflicted, recovered, readmitted, detail, checked_at
+           from pos_reconcile_runs where org_id=$1 and connection_id=$2 and kind=$3
+           order by checked_at desc limit 1""", org_id, connection_id, kind)

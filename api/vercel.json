@@ -9,6 +9,7 @@
   },
   "crons": [
     { "path": "/integrations/cron/connect-sync", "schedule": "* * * * *" },
+    { "path": "/integrations/cron/connect-maintenance", "schedule": "20 2 * * *" },
     { "path": "/integrations/cron/store-catch-up", "schedule": "15 3 * * *" }
   ]
 }

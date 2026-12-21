@@ -2,6 +2,7 @@
 
 import asyncio
 import random
+import time
 
 from ... import db
 from . import pipeline
@@ -59,6 +60,83 @@ async def enqueue(org_id, connection_id, *, kind="incremental", trigger="manual"
     return str(job_id) if job_id else None
 
 
+MAINTENANCE_KINDS = ("reconcile", "webhook_health")
+# A parked connection is re-admitted by maintenance at most this often. Bounded by
+# the daily schedule as well, so a faulting worker cannot spin.
+READMIT_AFTER = "6 hours"
+
+
+async def enqueue_maintenance(org_id, connection_id, kind) -> str | None:
+    """Queue one reconcile or webhook_health pass. Never duplicates an open one.
+
+    Maintenance must still reach a connection parked by our own fault, so a
+    non-reconnect error does not disqualify it; revoked access does.
+    """
+    if kind not in MAINTENANCE_KINDS:
+        raise ValueError("Unsupported maintenance job")
+    job_id = await db.fetchval(
+        """with live as (
+               select org_id, id from pos_connections where org_id=$1 and id=$2
+                 and (status='connected' or (status='error' and last_error is distinct from 'reconnect_required'))
+               for update
+           )
+           insert into pos_jobs(org_id, connection_id, kind, payload)
+           select org_id, id, $3, '{"trigger":"scheduled"}'::jsonb from live
+           on conflict (org_id, connection_id, kind)
+               where kind in ('reconcile','webhook_health') and state in ('queued','leased')
+           do nothing
+           returning id""", org_id, connection_id, kind)
+    return str(job_id) if job_id else None
+
+
+async def schedule_maintenance_due(kind, *, every="24 hours", limit=50) -> int:
+    """Queue the connections whose last pass of this kind is older than `every`."""
+    if kind not in MAINTENANCE_KINDS:
+        raise ValueError("Unsupported maintenance job")
+    return await db.fetchval(
+        """with due as (
+               select p.org_id, p.id
+               from pos_connections p
+               left join lateral (
+                   select checked_at from pos_reconcile_runs
+                   where org_id=p.org_id and connection_id=p.id and kind=$1
+                   order by checked_at desc limit 1
+               ) last_run on true
+               where p.provider_code='loyverse'
+                 and (p.status='connected' or (p.status='error' and p.last_error is distinct from 'reconnect_required'))
+                 and (last_run.checked_at is null or last_run.checked_at < now()-($2::text)::interval)
+               order by last_run.checked_at nulls first, p.id
+               for update of p skip locked limit $3
+           ), inserted as (
+               insert into pos_jobs(org_id, connection_id, kind, payload)
+               select org_id, id, $1, '{"trigger":"scheduled"}'::jsonb from due
+               on conflict do nothing returning id
+           )
+           select count(*) from inserted""", kind, every, limit)
+
+
+async def readmit_parked(org_id, connection_id) -> bool:
+    """Give a connection parked by our own fault one more chance, at most every
+    READMIT_AFTER. Revoked access and a live or queued job are never touched, and
+    an exhausted source outage already returns through schedule_due.
+    """
+    job_id = await db.fetchval(
+        f"""with latest as (
+               select j.id, j.state, j.last_error, j.updated_at
+               from pos_jobs j join pos_connections p on (p.org_id,p.id)=(j.org_id,j.connection_id)
+               where j.org_id=$1 and j.connection_id=$2 and j.kind in ('initial_import','incremental')
+                 and p.status <> 'disconnected' and p.last_error is distinct from 'reconnect_required'
+               order by j.created_at desc limit 1
+           )
+           insert into pos_jobs(org_id, connection_id, kind, payload)
+           select $1, $2, 'incremental', '{{"trigger":"scheduled"}}'::jsonb from latest
+           where state='failed' and last_error in ('lease_expired','worker_error')
+             and updated_at < now()-interval '{READMIT_AFTER}'
+           on conflict do nothing
+           returning id""", org_id, connection_id)
+    return job_id is not None
+
+
 async def schedule_due() -> int:
     """Fill gaps between notifications without resetting a retry or a live lease."""
     return await db.fetchval(
@@ -92,22 +170,29 @@ async def cancel(c, org_id, connection_id):
            where org_id=$1 and connection_id=$2 and state in ('queued','leased')""", org_id, connection_id)
 
 
-async def claim(org_id=None, connection_id=None):
-    """Commit a fenced lease before doing network I/O. Only cron claims globally."""
+async def claim(org_id=None, connection_id=None, kinds=("incremental", "initial_import")):
+    """Commit a fenced lease before doing network I/O. Only cron claims globally.
+
+    Sync and maintenance claim from the same table through disjoint kind sets, so
+    neither can take the other's work or block it.
+    """
     if (org_id is None) != (connection_id is None):
         raise ValueError("Scoped claims require both organization and connection")
+    kinds = list(kinds)
+    if not kinds or any(k not in ("incremental", "initial_import", *MAINTENANCE_KINDS) for k in kinds):
+        raise ValueError("Unsupported job kind")
     async with db.transaction() as c:
         row = await c.fetchrow(
             """select j.id as job_id, j.kind, j.payload, j.attempts, j.max_attempts, j.had_errors,
                       p.id, p.org_id, p.provider_code, p.account_ref, p.config, p.cursor, p.status
                from pos_jobs j join pos_connections p on (p.org_id,p.id)=(j.org_id,j.connection_id)
                where ($1::uuid is null or (j.org_id=$1 and j.connection_id=$2))
-                 and j.kind in ('incremental','initial_import')
+                 and j.kind = any($3::text[])
                  and (p.status='connected' or (p.status='error' and p.last_error is distinct from 'reconnect_required'))
                  and ((j.state='queued' and j.run_after<=now())
                       or (j.state='leased' and j.lease_until<=now()))
                order by coalesce(j.lease_until,j.run_after), j.id
-               for update of j skip locked limit 1""", org_id, connection_id)
+               for update of j skip locked limit 1""", org_id, connection_id, kinds)
         if not row:
             return None
         if row["attempts"] >= row["max_attempts"]:
@@ -219,3 +304,47 @@ async def run_one(org_id=None, connection_id=None) -> dict:
         return await _finish(job, result)
     except LostLease:
         return {"status": "lost_lease"}
+
+
+async def run_maintenance_one() -> dict:
+    """Claim and run one reconcile or webhook_health pass, fenced like a sync window."""
+    from . import reconcile as maintenance
+
+    job = await claim(kinds=MAINTENANCE_KINDS)
+    if not job:
+        return {"status": "idle"}
+    connection = job["connection"]
+    try:
+        async with asyncio.timeout(240):
+            if job["kind"] == "reconcile":
+                result = await maintenance.run(connection)
+            else:
+                result = await maintenance.check_webhook(connection)
+    except LostLease:
+        return {"status": "lost_lease"}
+    except SourceAuthError:
+        result = {"status": "failed", "error": "reconnect_required"}
+    except SourceTemporaryError:
+        result = {"status": "failed", "error": "temporarily_unavailable"}
+    except Exception:
+        # No upstream text, URLs or credentials in queue metadata or responses.
+        result = {"status": "failed", "error": "worker_error"}
+    try:
+        outcome = await _finish(job, {"status": result["status"], "error": result.get("error")})
+    except LostLease:
+        return {"status": "lost_lease"}
+    return {**outcome, "kind": job["kind"], "report": result.get("report")}
+
+
+async def run_maintenance(limit: int = 10, budget_seconds: float = 120) -> dict:
+    """Work the maintenance queue within one invocation's budget."""
+    started = time.monotonic()
+    done, reports = 0, []
+    while done < limit and time.monotonic() - started < budget_seconds:
+        outcome = await run_maintenance_one()
+        if outcome["status"] == "idle":
+            break
+        done += 1
+        if outcome.get("report"):
+            reports.append(outcome["report"])
+    return {"processed": done, "reports": reports}

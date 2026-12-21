@@ -239,8 +239,13 @@ async def _apply_sale(c, org_id: str, connection_id: str, ev: "model.Event",
     if prev_internal_id:
         if adjust_inventory:
             await _reverse_prior_sale_inventory(c, org_id, prev_internal_id)
-        await c.execute("delete from sales where id=$1 and org_id=$2 and pos_connection_id is not null",
-                        prev_internal_id, org_id)
+        removed = await c.execute(
+            "delete from sales where id=$1 and org_id=$2 and pos_connection_id is not null",
+            prev_internal_id, org_id)
+        if removed == "DELETE 0":
+            # The row is Excel-owned or already gone. Replacing it is refused
+            # rather than inserting a second sale beside it (rules 8 and 15).
+            raise identity.Conflict("sale", "excel_owned_sale", ev.external_id)
     branch_id = await resolver.branch(c, sale)
     # Attribution follows the cashier name the source gives, scoped to this
     # organization and the resolved branch. A source that names nobody leaves
@@ -354,6 +359,11 @@ async def _persist_event(c, p: dict, ev: model.Event) -> str:
     if prev_internal and ent == "sales":
         owner = await c.fetchval(
             "select pos_connection_id from sales where id=$1 and org_id=$2 for update", prev_internal, org_id)
+        # Data-safety rules 8 and 15: an Excel-imported sale has no owning
+        # connection, and a sale owned by another connection is not ours to
+        # rewrite. Either way the event is reviewed, never applied.
+        if owner is None:
+            raise identity.Conflict("sale", "excel_owned_sale", ev.external_id)
         if owner != existing["connection_id"]:
             raise identity.Conflict("sale", "invalid_sale_owner", ev.external_id)
     if ev.type in (model.EVENT_SALE, model.EVENT_REFUND):
@@ -363,8 +373,11 @@ async def _persist_event(c, p: dict, ev: model.Event) -> str:
         if prev_internal:
             if p["adjust_inv"]:
                 await _reverse_prior_sale_inventory(c, org_id, prev_internal)
-            await c.execute("update sales set status='void', pos_connection_id=$3 where id=$1 and org_id=$2",
-                            prev_internal, org_id, connection_id)
+            # Voiding is a write to sales too: only a connection-owned sale.
+            await c.execute(
+                """update sales set status='void', pos_connection_id=$3
+                   where id=$1 and org_id=$2 and pos_connection_id is not null""",
+                prev_internal, org_id, connection_id)
         internal_id = prev_internal or ""
     elif ev.type == model.EVENT_PRODUCT:
         internal_id = await _apply_product(c, org_id, connection_id, ev, p["resolver"])
@@ -475,6 +488,40 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
     if queued:
         result["has_more"] = getattr(adp, "has_more", False)
     return result
+
+
+async def apply_events(org_id: str, connection: dict, events: list) -> dict:
+    """Re-apply already-fetched events without moving the incremental cursor.
+
+    Reconciliation recovers a gap through exactly the sync path — the same lock,
+    the same identity resolver, the same source records — so a receipt that is
+    already stored and current is skipped rather than imported twice, and a stale
+    one is replaced rather than duplicated. The cursor belongs to the incremental
+    window alone and is never rewound here.
+    """
+    connection_id = connection["id"]
+    counts = sync_logic.SyncCounts()
+    if not events:
+        return {"job_id": None, "status": "success", **counts.as_dict()}
+    from . import jobs
+    pctx = _proc_ctx(connection, org_id)
+    cursor = connection.get("cursor") or {}
+    async with db.transaction() as c:
+        await jobs.check_lease(c, connection)
+        await _lock_paired_source(c, connection, org_id)
+        job_id = await c.fetchval(
+            """insert into pos_sync_jobs(org_id,connection_id,trigger,status,cursor_before)
+               values($1,$2,'scheduled','running',$3) returning id""", org_id, connection_id, cursor)
+        for ev in events:
+            await _process_event(c, pctx, ev, counts, job_id)
+        status = counts.status()
+        await c.execute(
+            """update pos_sync_jobs set status=$2, counts=$3, cursor_after=$4, finished_at=now()
+               where id=$1 and org_id=$5""", job_id, status, counts.as_dict(), cursor, org_id)
+    await db.audit(org_id, None, "pos.reconcile_recovery", "pos_connection", connection_id,
+                   {"job": str(job_id), **counts.as_dict()})
+    db.cache_clear()
+    return {"job_id": str(job_id), "status": status, **counts.as_dict()}
 
 
 # --------------------------------------------------------------------------
