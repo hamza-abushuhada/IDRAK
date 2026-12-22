@@ -451,3 +451,103 @@ the assistant has no credit, and automatic synchronisation is one credential ste
 working rather than working. **GO for a supervised design-partner pilot** — the same
 verdict as this morning, with the returns gap now closed and the scheduler one action
 from proven rather than entirely unexplained.
+
+---
+
+# Scheduling, diagnosed to the record — 2026-12-22, evening
+
+The owner set `CRON_SECRET` in both places and redeployed. Authentication now
+passes, and the first authenticated run returned `{"scheduled":2,"status":"failed"}`.
+That failure was not the scheduler. It was a real defect the scheduler exposed.
+
+## Root cause
+
+Loyverse returned **HTTP 200** — the receipts were fetched. Two of them,
+`1-0007` and `1-0008`, were then refused with `reason: unmapped_store`,
+`reference_id: bdc40fba…`, the Loyverse store named "central". The connection's
+`branch_map` was `null`, so IDRAK had no way to know which branch those sales
+belonged to, and refused to guess. That part is right, and should stay right.
+
+What was wrong is that the question had no answer. `branch_map` is written only
+while connecting, and connecting **deliberately skips** a store that already has
+history under the older name-matching scheme, rather than split it. Nothing else
+ever wrote it. `POST /conflicts/{id}` only marks a conflict decided — correct for
+a duplicate sale, where acknowledging it *is* the answer — so for this one reason
+it closed the question without answering it, and the next sync raised the same
+conflict and failed again.
+
+**Both production Loyverse connections were in this state.** "central" has
+refused every receipt it has fetched; the other has imported no sales at all.
+The review screen displayed the problem accurately — *"this source sold from a
+store that is not linked to one of your branches"* — and offered only "Handled"
+and "Ignore". A dead end, shown to the merchant.
+
+## The fix (`054aab5`, `7a42287`)
+
+`GET/POST /integrations/connections/{id}/stores`: list a connection's stores with
+the branch each lands in and how many sales are waiting, and name the branch for
+one. Mapping closes that store's open conflicts and queues a sync, so the held
+sales arrive unattended.
+
+Three refusals, each protecting something unrecoverable: a store the connection
+has never reported (a typo must not create a mapping that matches nothing); a
+branch outside the organization (refused by the same org-scoped query that reads
+it); and a remap of an already-mapped store, which would split a shop's history
+across two branches and restate totals already shown.
+
+On the review screen, "Handled" is **no longer offered** for this reason — it was
+the button that lied. In its place is the question that resolves it, with the
+org's branches to choose from. "Ignore" stays: not wanting a store's sales is a
+real choice. The toast says the sales are *on their way*, because linking queues
+a sync and claiming an import that has not happened would send someone looking
+for a number that is not there.
+
+## Evidence of automatic execution — and the limit of it
+
+**Proven.** GitHub Actions run `51163018292` fired, reached `api.idrak.online`,
+authenticated, and returned `{"scheduled":1,"status":"queued"}`. Production's own
+log: `connect-sync ran: scheduled=1 status=queued caller=curl/8.18.0`. A job was
+claimed and run, the cursor advanced one 24-hour window (Dec 12 → Dec 13), and
+`last_success_at` was written — **20:33:49, with nobody pressing anything.**
+
+**Not proven, and not claimed.** That successful window contained **no sales**:
+zero source records, zero rows imported. The pipeline ran correctly over an empty
+window. It is not evidence that a sale imports end to end on a schedule. The
+connection that *has* sales still fails on `unmapped_store`, and will until a
+branch is chosen.
+
+So: scheduled execution works. Scheduled *sale processing* is still unproven.
+
+## The workflow no longer reports a success it did not have
+
+HTTP 200 means the route was reached, nothing more. The workflow now reads the
+body and fails on `failed` or `partial`, warns on `lost_lease`, and accepts
+`idle`, `success`, `queued`, `retry`. A green tick over `"status":"failed"` is
+the one outcome that would have hidden this defect for as long as nobody looked —
+which is exactly how it stayed hidden.
+
+## What still needs the owner
+
+Both affected organizations (`central`, `test`) are real accounts belonging to
+real people, not demo organizations. **No attempt was made to sign in to either**,
+so the mapping was not applied and the fix was not exercised against a live
+conflict. One action, about a minute:
+
+> IDRAK → Connect → Review → the "Store and branch" item → **Link to a branch**.
+> For "central", choose the existing branch **also called "central"** — its nine
+> sales already live there, so this preserves the history rather than splitting
+> it, which is precisely what the connect-time skip was protecting.
+
+The held sales arrive on their own. The next scheduled run then reports
+`success` instead of `failed`, and that will be the missing proof.
+
+## Release checks
+
+1137 backend tests OK (19 new, 8 of them on the three refusals) · 14 UI promises
+OK · `npm run build` clean · GitHub CI **green on `7a42287`**, the deployed commit.
+Note: no CI workflow triggers on a push to `main` — they run on pull requests and
+on their own feature branches — so this run was dispatched by hand. Worth fixing.
+
+**Deployed:** API `dpl_Af1Dxvy8hBVPYWd973iz7mxJzSrB` (`054aab5`, READY 25s),
+web `dpl_LBsNzQpJ1oUHipQfNDRxVUd86obu` (`7a42287`, READY 27s).
+**Rollback:** API `dpl_7pUQwrWhGtHtDi7tGpGqSoqELtLK`, web `dpl_EZRVyV8ec7vzwpJbqXRLgQAsRAs6`.
