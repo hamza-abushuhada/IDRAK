@@ -53,6 +53,8 @@ export default function IntegrationsPage() {
   const providersQ = useApiQuery<Provider[]>("/integrations/providers");
   const statusQ = useApiQuery<{ auto_sync_active: boolean; lab_linking?: boolean; loyverse_available?: boolean; store_key_available?: boolean }>("/integrations/status");
   const connsQ = useApiQuery<Connection[]>("/integrations/connections", { refetchInterval: 15000, refetchOnWindowFocus: true });
+  // Conflicts were recorded from the first batch and shown to nobody until T4.1.
+  const conflictsQ = useApiQuery<{ open: number }>("/integrations/conflicts/summary", { refetchInterval: 60000 });
   const [wizard, setWizard] = useState<{ open: boolean; choice: Choice | null }>({ open: false, choice: null });
   const storeKeys = !!statusQ.data?.store_key_available;
   // Safety net for missed store notifications: pull stores linked by API key that haven't synced lately.
@@ -116,6 +118,19 @@ export default function IntegrationsPage() {
           <Info size={16} className="mt-0.5 shrink-0 text-ink-3" />
           {tx("Syncing is manual in this environment: press “Sync now” to bring in the latest sales.", "المزامنة في هذه البيئة يدوية: اضغط «مزامنة الآن» لجلب أحدث المبيعات.")}
         </p>
+      )}
+
+      {!!conflictsQ.data?.open && (
+        <Card className="mb-5 flex flex-wrap items-center justify-between gap-3 p-4">
+          <span className="flex items-start gap-2 text-[13.5px] text-ink-2">
+            <AlertTriangle size={17} className="mt-0.5 shrink-0 text-saffron" />
+            {tx(`${conflictsQ.data.open} thing(s) your systems reported need a decision — an item we could not match, a store with no branch, or a sale that looks like another system's.`,
+              `${conflictsQ.data.open} أمر سجّلته أنظمتك بحاجة لقرار — صنف ما قدرنا نطابقه، أو متجر بلا فرع، أو بيعة شكلها مكرّرة من نظام ثاني.`)}
+          </span>
+          <Button size="sm" variant="secondary" href="/app/integrations/review">
+            {tx("Open review", "افتح المراجعة")}
+          </Button>
+        </Card>
       )}
 
       <Section id="pos-connections" title={tx("Your connected systems", "أنظمتك المرتبطة")}

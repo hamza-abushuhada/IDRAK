@@ -397,6 +397,149 @@ async def connection_errors(conn_id: str, ctx: Ctx = Depends(require("view_dashb
            order by created_at desc limit 100""", conn_id, ctx.org_id)
 
 
+# --------------------------------------------------------------------------
+# Conflict review (T4.1) and inventory authority (T4.2).
+# --------------------------------------------------------------------------
+class ConflictDecision(BaseModel):
+    action: str                      # resolve | dismiss
+    note: str | None = None
+
+
+class AuthorityIn(BaseModel):
+    branch_id: str
+    connection_id: str | None = None   # None clears the authority for that branch
+
+
+@router.get("/conflicts")
+async def list_conflicts(status: str = "open", limit: int = 100,
+                         ctx: Ctx = Depends(require("view_dashboard"))):
+    """Everything Connect could not decide for itself, for the whole business.
+
+    Until now a conflict was recorded faithfully and seen by nobody: an unmatched
+    product, a store with no branch, a sale that looked like another source's. This
+    is that queue. It is read for the organization rather than one connection,
+    because an owner wants the list, not a tour of their connections.
+    """
+    if status not in ("open", "resolved", "dismissed"):
+        raise HTTPException(400, "Unknown status")
+    return await db.fetch(
+        """select k.id, k.connection_id, p.display_name, p.provider_code, k.event_type,
+                  k.external_id, k.kind, k.reference_id, k.reason, k.details, k.status,
+                  k.created_at, k.resolved_at
+           from pos_conflicts k join pos_connections p on p.id = k.connection_id
+           where k.org_id=$1 and k.status=$2
+           order by k.created_at desc limit $3""",
+        ctx.org_id, status, max(1, min(int(limit), 500)))
+
+
+@router.get("/conflicts/summary")
+async def conflicts_summary(ctx: Ctx = Depends(require("view_dashboard"))):
+    """One line per kind, so a screen can show a badge without reading the list."""
+    rows = await db.fetch(
+        """select kind, reason, count(*) n from pos_conflicts
+           where org_id=$1 and status='open' group by kind, reason order by n desc""",
+        ctx.org_id)
+    return {"open": sum(r["n"] for r in rows), "by_kind": rows}
+
+
+@router.post("/conflicts/{conflict_id}")
+async def decide_conflict(conflict_id: str, body: ConflictDecision,
+                          ctx: Ctx = Depends(require("manage_integrations"))):
+    """The owner's decision on one conflict, and nothing more.
+
+    Deciding here closes the question; it never merges two sales or edits a number.
+    Keeping two honest sales that the owner has seen is the safe outcome, and
+    merging them is a judgement IDRAK does not make on their behalf — they
+    delete or adjust in the app, where every such change is already audited.
+    """
+    if body.action not in ("resolve", "dismiss"):
+        raise HTTPException(400, "Unknown action")
+    status = "resolved" if body.action == "resolve" else "dismissed"
+    row = await db.fetchrow(
+        """update pos_conflicts set status=$3, resolved_at=now()
+           where id=$1 and org_id=$2 and status='open'
+           returning id, kind, reason, connection_id""", conflict_id, ctx.org_id, status)
+    if not row:
+        raise HTTPException(404, "Conflict not found or already decided")
+    await db.audit(ctx.org_id, ctx.user.id, f"pos.conflict_{status}", "pos_conflict", conflict_id,
+                   {"kind": row["kind"], "reason": row["reason"], "note": (body.note or "")[:200]})
+    return {"ok": True, "status": status}
+
+
+@router.get("/inventory-authority")
+async def list_authority(ctx: Ctx = Depends(require("view_dashboard"))):
+    """Who owns each branch's stock, and which other sources are only watching."""
+    return await db.fetch(
+        """select a.branch_id, b.name as branch, a.connection_id, p.display_name,
+                  p.provider_code, a.set_at,
+                  (select count(*) from pos_inventory_observed o
+                    where o.org_id=a.org_id and o.branch_id=a.branch_id) observed_rows
+           from pos_inventory_authority a
+           join branches b on b.id = a.branch_id
+           join pos_connections p on p.id = a.connection_id
+           where a.org_id=$1 order by b.name""", ctx.org_id)
+
+
+@router.post("/inventory-authority")
+async def set_authority(body: AuthorityIn, ctx: Ctx = Depends(require("manage_integrations"))):
+    """Name the one source whose stock figures are this branch's truth, or clear it.
+
+    At most one per branch, which the primary key enforces rather than this code.
+    Clearing returns the branch to how it behaved before anyone chose: every
+    connected source writes, which is what a single-source business wants and what
+    every existing connection already does.
+    """
+    branch = await db.fetchval("select id from branches where id=$1 and org_id=$2",
+                               body.branch_id, ctx.org_id)
+    if not branch:
+        raise HTTPException(404, "Branch not found")
+    if body.connection_id is None:
+        await db.execute("delete from pos_inventory_authority where org_id=$1 and branch_id=$2",
+                         ctx.org_id, body.branch_id)
+        await db.audit(ctx.org_id, ctx.user.id, "pos.inventory_authority_cleared", "branch",
+                       body.branch_id, {})
+        return {"ok": True, "authority": None}
+    conn = await db.fetchval(
+        "select 1 from pos_connections where id=$1 and org_id=$2 and status<>'disconnected'",
+        body.connection_id, ctx.org_id)
+    if not conn:
+        raise HTTPException(404, "Connection not found")
+    await db.execute(
+        """insert into pos_inventory_authority(org_id, branch_id, connection_id, set_by)
+           values($1,$2,$3,$4)
+           on conflict (org_id, branch_id)
+           do update set connection_id=excluded.connection_id, set_by=excluded.set_by,
+                         set_at=now()""",
+        ctx.org_id, body.branch_id, body.connection_id, ctx.user.id)
+    await db.audit(ctx.org_id, ctx.user.id, "pos.inventory_authority_set", "branch", body.branch_id,
+                   {"connection_id": body.connection_id})
+    return {"ok": True, "authority": body.connection_id}
+
+
+@router.get("/connections/{conn_id}/observed-stock")
+async def observed_stock(conn_id: str, limit: int = 200,
+                         ctx: Ctx = Depends(require("view_dashboard"))):
+    """What a non-authoritative source thinks the stock is, beside what IDRAK holds.
+
+    For comparison only: nothing here has been written to inventory_levels, and no
+    report or total reads it.
+    """
+    conn = await db.fetchval("select 1 from pos_connections where id=$1 and org_id=$2",
+                             conn_id, ctx.org_id)
+    if not conn:
+        raise HTTPException(404, "Connection not found")
+    return await db.fetch(
+        """select o.branch_id, b.name as branch, p.name as product, p.sku,
+                  o.quantity as source_quantity, il.quantity as idrak_quantity, o.snapshot_at
+           from pos_inventory_observed o
+           join products p on p.id = o.product_id
+           join branches b on b.id = o.branch_id
+           left join inventory_levels il on il.branch_id = o.branch_id and il.product_id = o.product_id
+           where o.org_id=$1 and o.connection_id=$2
+           order by b.name, p.name limit $3""",
+        ctx.org_id, conn_id, max(1, min(int(limit), 500)))
+
+
 @router.delete("/connections/{conn_id}")
 async def disconnect(conn_id: str, request: Request, ctx: Ctx = Depends(require("manage_integrations"))):
     """قطع الاتصال: يوقف المزامنة ويُبقي كل البيانات. لا يوجد أي مسار حذف دائم:
