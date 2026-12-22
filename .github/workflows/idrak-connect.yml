@@ -66,6 +66,13 @@ jobs:
               tests = loader.loadTestsFromName("app.services.pos.test_woocommerce_pg." + case)
               if not tests.countTestCases() or loader.errors:
                   raise SystemExit(f"Missing real-store regression tests: {case} {loader.errors}")
+          # The defects a real Loyverse merchant found (2026-12-22), named the
+          # same way and for the same reason.
+          for case in ("app.services.pos.test_coverage.WhatARealShopFound",
+                       "app.services.pos.test_loyverse.TheShopOwnsItsStock"):
+              tests = loader.loadTestsFromName(case)
+              if not tests.countTestCases() or loader.errors:
+                  raise SystemExit(f"Missing real-merchant regression tests: {case} {loader.errors}")
           for module in ("app.routers.test_engine_parity",):
               tests = loader.loadTestsFromName(module)
               if not tests.countTestCases() or loader.errors:

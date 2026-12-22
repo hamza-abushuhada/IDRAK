@@ -1435,3 +1435,73 @@ first report did not manage.
   Documented, unchanged, and visible to any merchant comparing the two numbers.
 - Migrations 018–024 are applied to the disposable container only. Conflict review has a screen but
   no decision actions. `reconcile` does not run for WooCommerce. The frontend lint debt is untouched.
+
+## 17. What a real Loyverse merchant found (2026-12-22)
+
+A live shop was linked through the ordinary consent screen - ten read scopes, a
+real token exchange, Loyverse's own signed webhooks - and L1 to L8 were run
+against it. Four things were wrong, and none of them could be seen with a mocked
+transport, because each needed a real consent, a real webhook registration and a
+real sales window in the same run.
+
+**The sales pass was wiping the catalogue and stock checkpoints.** `pipeline.py`
+replaced the whole cursor at both sales write sites while the stream passes merge
+into it, so every sales window deleted `catalog_checked_at` and
+`inventory_checked_at`. Maintenance then re-queued both streams on every single
+invocation - six rounds out of six - which in production drains the merchant's
+hard budget of 300 requests per 300 seconds and can starve the sales sync that
+shares it. Both writes now merge, and the next round queued nothing.
+
+**The integrations list told the merchant their data was unavailable.** The list
+endpoint never attached `permissions`, so `coverage._loyverse` defaulted every
+capability to false: the list said catalogue, stock, cost and staff were
+unavailable while the detail view of the same connection said all four were
+available, with cost importing at 100% coverage. Coverage is now derived from the
+granted consent wherever it is shown, which is what T5.2 asked for.
+
+**A connection with three live signed webhooks reported "polling".** The hook ids
+were recorded against the credentials, where `coverage.updates_by` cannot see
+them, and `assert_webhook`'s healthy path returned before recording anything. A
+connection now records which EVENTS it is subscribed to; the ids stay with the
+credentials, where secret-bearing material belongs.
+
+**Stock was invented, and negative.** The worst of the four. Loyverse's
+`connect()` never set `sales_adjust_inventory`, and the pipeline defaults it
+true, so sales decremented a balance the shop owns. The shop tracks stock for
+neither of its items and reports no level rows at all, yet IDRAK held -9.000 of
+one and -1.000 of the other, the second from its very first sale. Nothing would
+ever have corrected it, because a snapshot never arrives for an item nobody
+counts. Migration `025_loyverse_inventory_authority.sql` sets the flag on
+existing connections and deletes the rows that were never reported (those with a
+null `snapshot_at`, which exist only because a sale moved them); `connect()`
+sets it for new ones. Stock now comes from snapshots alone - true as at its
+`snapshot_at`, up to a day stale between passes, and absent where the shop keeps
+no count. That is the trade this makes, and it is the one T4.2 asks for: one
+authority per organization and branch, and IDRAK is not it.
+
+### What the live run proved
+L1, L2, L3, L4, L7 and L8 pass on real data. Receipts match the source to the
+fils, including a split tender (cash 1.250 + card 1.250 = 2.500, two rows, one
+sale, total unchanged). A REFUND receipt becomes its own `returned` document and
+the engine deducts it correctly. Cashier attribution resolves on every row.
+Loyverse's own servers delivered signed notifications that `verify_signature`
+accepted, and with `POS_AUTOSYNC_WEBHOOKS=on` a receipt rung up at the till
+reached IDRAK through the webhook and the durable queue, the in-process loop
+staying off - so near-real-time is demonstrated, not asserted. Repricing an item
+moved `products.cost` and left all seven historical `unit_cost` values and all
+twelve engine figures identical to a baseline frozen beforehand.
+
+### What it did not prove
+L5, L6, L10 to L14 need actions the shop has not performed (a second store, an
+unknown store, revocation, re-grant, webhook deletion, a day's gap, a second
+account). L9 is partial: "a snapshot arrives and the level follows it" is still
+fixtures only, because the shop tracks no stock. **L15 is impossible** - it needs
+a connection created before Batch 3, and none exists in any environment reachable
+from here. Six months of history took about 186 scheduled invocations at one day
+per window, which is not a defect but is worth knowing before a merchant with
+real volume links a shop.
+
+Verification after the fixes: backend **1104 tests, 0 failures, 0 skips** against
+PostgreSQL 16.16; the CI guard **582**, extended to require the two new
+regression classes by name; `tsc --noEmit` clean, `next build` compiled, UI guard
+12/12. Migrations 018-025 are applied to the disposable container only.
