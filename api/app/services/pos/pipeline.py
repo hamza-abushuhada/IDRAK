@@ -27,7 +27,7 @@ from decimal import Decimal
 
 from ... import db
 from ...cleaning.arabic import match_key
-from . import adapter, identity, model, sync_logic, registry
+from . import adapter, dedup, identity, model, sync_logic, registry
 
 AMMAN = model.AMMAN
 
@@ -192,6 +192,38 @@ async def _move_inventory(c, org_id: str, branch_id, product_id, delta: Decimal)
         org_id, branch_id, product_id, delta)
 
 
+async def inventory_authority(c, org_id: str, branch_id) -> str | None:
+    """Which connection, if any, owns this branch's stock (T4.2).
+
+    None means no owner has been declared, which is how every connection has
+    always behaved and keeps behaving: it writes. Once an owner names an
+    authority, every other source becomes an observer for that branch.
+    """
+    if not branch_id:
+        return None
+    row = await c.fetchval(
+        "select connection_id from pos_inventory_authority where org_id=$1 and branch_id=$2",
+        org_id, branch_id)
+    return str(row) if row else None
+
+
+async def _observe_inventory(c, org_id: str, connection_id: str, branch_id, product_id,
+                             quantity: Decimal, snapshot_at=None) -> None:
+    """Keep a non-authoritative balance for comparison, out of the stock of record.
+
+    The owner can see what the other system thinks without it moving a number any
+    report reads: nothing joins this table to money, and it holds a quantity only.
+    """
+    await c.execute(
+        """insert into pos_inventory_observed(org_id,branch_id,product_id,connection_id,
+                                              quantity,snapshot_at,updated_at)
+           values($1,$2,$3,$4,$5,$6,now())
+           on conflict (branch_id,product_id,connection_id)
+           do update set quantity=excluded.quantity, updated_at=now(),
+                         snapshot_at=greatest(pos_inventory_observed.snapshot_at, excluded.snapshot_at)""",
+        org_id, branch_id, product_id, connection_id, quantity, snapshot_at)
+
+
 async def _set_inventory(c, org_id: str, branch_id, product_id, quantity: Decimal,
                         snapshot_at=None):
     """يضبط رصيد صنف إلى قيمة مطلقة (للمصادر التي ترسل on_hand مطلقاً، كالمختبر).
@@ -245,8 +277,14 @@ async def _apply_sale_inventory(c, org_id: str, branch_id, status: str,
 
 async def _reverse_prior_sale_inventory(c, org_id: str, sale_id: str) -> None:
     """يعكس أثر فاتورة سابقة على المخزون قبل حذفها/تحديثها/إلغائها."""
-    prior = await c.fetchrow("select branch_id, status, sold_at from sales where id=$1 and org_id=$2", sale_id, org_id)
+    prior = await c.fetchrow(
+        "select branch_id, status, sold_at, pos_connection_id from sales where id=$1 and org_id=$2",
+        sale_id, org_id)
     if not prior:
+        return
+    owner = await inventory_authority(c, org_id, prior["branch_id"])
+    if owner and str(prior["pos_connection_id"] or "") != owner:
+        # This sale never moved the stock, so there is nothing to give back.
         return
     sign = _sale_sign(prior["status"])
     if sign == 0:
@@ -301,17 +339,31 @@ async def _apply_sale(c, org_id: str, connection_id: str, ev: "model.Event",
         sale.subtotal(), sale.discount, sale.tax, sale.total(), sale.payment_method, status, connection_id, channel)
     item_recs, inv_lines = [], []
     for line in sale.lines:
-        pid = await resolver.product(c, line.product, price=line.unit_price, cost=line.unit_cost)
+        # A source that states no cost states none for the catalogue either: passing
+        # this line's placeholder zero as the product's cost would write a cost the
+        # merchant never gave, which is the one thing the policy forbids outright.
+        line_cost = line.unit_cost if getattr(line, "cost_known", True) else None
+        pid = await resolver.product(c, line.product, price=line.unit_price, cost=line_cost)
         item_recs.append((uuid.uuid4(), org_id, sid, pid, line.quantity, line.unit_price,
-                          line.unit_cost, line.discount, line.line_total()))
+                          line.unit_cost, line.discount, line.line_total(),
+                          # What the source actually told us. A cost of zero beside
+                          # cost_known=false is a placeholder for a column that
+                          # cannot be null — never a claim that the goods were free.
+                          bool(getattr(line, "cost_known", True))))
         inv_lines.append((pid, line.quantity))
     if item_recs:
         await c.executemany(
-            """insert into sale_items(id,org_id,sale_id,product_id,quantity,unit_price,unit_cost,discount,line_total)
-               values($1,$2,$3,$4,$5,$6,$7,$8,$9)""", item_recs)
+            """insert into sale_items(id,org_id,sale_id,product_id,quantity,unit_price,discount,
+                                      line_total,unit_cost,cost_known)
+               values($1,$2,$3,$4,$5,$6,$8,$9,$7,$10)""", item_recs)
     await _record_payments(c, org_id, connection_id, sid, sale)
     if adjust_inventory:
-        await _apply_sale_inventory(c, org_id, branch_id, status, inv_lines, sold_at)
+        owner = await inventory_authority(c, org_id, branch_id)
+        if not owner or owner == str(connection_id):
+            await _apply_sale_inventory(c, org_id, branch_id, status, inv_lines, sold_at)
+        # Otherwise the sale is recorded in full and the stock is left to the
+        # branch's authority: its next balance states the truth, and a delta from
+        # here would fight it. Revenue, taxes and quantities are unaffected.
     return str(sid)
 
 
@@ -349,13 +401,22 @@ async def _apply_product(c, org_id: str, connection_id: str, ev: "model.Event", 
     return pid
 
 
-async def _apply_inventory(c, org_id: str, ev: "model.Event", resolver: identity.Resolver) -> str:
+async def _apply_inventory(c, org_id: str, ev: "model.Event", resolver: identity.Resolver,
+                           connection_id: str | None = None) -> str:
     """حركة مخزون صريحة (رصيد افتتاحي أو تسوية). تحرّك الكمية بالدلتا على
     inventory_levels الموجود؛ كل حركة لها external_id فريد فتُطبَّق مرّة واحدة
     (idempotent عبر خريطة المصدر)."""
     mv: model.InventoryMovement = ev.payload
     branch_id = await resolver.branch(c, mv)
     pid = await resolver.product(c, mv.product)
+    if connection_id:
+        owner = await inventory_authority(c, org_id, branch_id)
+        if owner and owner != str(connection_id):
+            # Not this branch's stock of record: kept for comparison, and the
+            # authoritative balance is left exactly as it stands (rules 5 and 6).
+            await _observe_inventory(c, org_id, connection_id, branch_id, pid,
+                                     Decimal(mv.delta), model._to_utc(mv.occurred_at))
+            return ""
     if getattr(mv, "absolute", False):
         inv_id = await _set_inventory(c, org_id, branch_id, pid, Decimal(mv.delta),
                                       model._to_utc(mv.occurred_at))
@@ -402,16 +463,21 @@ async def _process_event(c, p: dict, ev: "model.Event", counts, job_id) -> None:
 
 
 # --------------------------------------------------------------------------
-# Sources whose sales may not be written yet.
+# Sources whose sales may not be written.
 # --------------------------------------------------------------------------
-# WooCommerce core records no cost of goods, and `sale_items.unit_cost` is not
-# null with gross profit computed from it, so there is no honest value to write
-# for an online sale until the owner decides what an unknown historical cost
-# should be (HANDOFF §15.5). Reading, mapping, the catalogue and stock all work;
-# only the sale itself stops here. The gate sits at the one point every path
-# goes through — pull, webhook, reconciliation recovery alike — rather than at
-# the callers, so no later route can quietly bypass it.
-SALES_BLOCKED = ("woocommerce",)
+# WooCommerce core records no cost of goods. Between Batch 6 and Batch 7 that held
+# its sales back entirely, because `sale_items.unit_cost` is not null and gross
+# profit is computed from it, so there was nowhere to say "we were not told".
+# There is now: `sale_items.cost_known` (migration 024), written from the line
+# itself. An online sale therefore imports with its revenue, quantities and taxes
+# intact and its cost marked unknown, and every report that shows profit says how
+# much of it is uncovered — rather than a sale being withheld from the owner
+# altogether, which served nobody.
+#
+# The list stays, empty, because it is the chokepoint: it sits where pull, webhook
+# and reconciliation recovery all meet, so holding a future source back is one
+# line here rather than a guard at every caller.
+SALES_BLOCKED: tuple[str, ...] = ()
 SALES_BLOCKED_REASON = "cost_policy_pending"
 
 
@@ -451,9 +517,23 @@ async def _persist_event(c, p: dict, ev: model.Event) -> str:
             raise identity.Conflict("sale", "excel_owned_sale", ev.external_id)
         if owner != existing["connection_id"]:
             raise identity.Conflict("sale", "invalid_sale_owner", ev.external_id)
+    near_match = ""
     if ev.type in (model.EVENT_SALE, model.EVENT_REFUND):
+        # Cross-source identity (T4.1), and only where the owner has declared that
+        # these systems share orders. Asked BEFORE the sale is written, so a proven
+        # duplicate links to the sale that already exists rather than creating a
+        # second one and taking it back.
+        if ev.type == model.EVENT_SALE and not prev_internal and dedup.enabled(p.get("config")):
+            linked = await _linked_duplicate(c, p, ev)
+            if linked:
+                await _upsert_source_record(c, org_id, connection_id, p["provider_code"],
+                                            p["account_ref"], ev, linked, chash)
+                return sync_logic.SKIP_DUPLICATE
         internal_id = await _apply_sale(c, org_id, connection_id, ev, prev_internal, p["resolver"],
                                         channel=p["channel"], adjust_inventory=p["adjust_inv"])
+        if ev.type == model.EVENT_SALE and dedup.enabled(p.get("config")):
+            await _claim_identity(c, p, ev, internal_id)
+            near_match = internal_id
     elif ev.type == model.EVENT_SALE_VOID:
         if prev_internal:
             if p["adjust_inv"]:
@@ -467,7 +547,7 @@ async def _persist_event(c, p: dict, ev: model.Event) -> str:
     elif ev.type == model.EVENT_PRODUCT:
         internal_id = await _apply_product(c, org_id, connection_id, ev, p["resolver"])
     elif ev.type == model.EVENT_INVENTORY:
-        internal_id = await _apply_inventory(c, org_id, ev, p["resolver"])
+        internal_id = await _apply_inventory(c, org_id, ev, p["resolver"], connection_id)
     else:
         raise model.InvalidEvent("unknown event type")
     await _upsert_source_record(c, org_id, connection_id, p["provider_code"], p["account_ref"], ev, internal_id, chash)
@@ -475,7 +555,107 @@ async def _persist_event(c, p: dict, ev: model.Event) -> str:
         """update pos_conflicts set status='resolved', resolved_at=now()
            where org_id=$1 and connection_id=$2 and event_type=$3 and external_id=$4 and status='open'""",
         org_id, connection_id, ev.type, ev.external_id)
+    # After the clearing above, not before it: this event imported cleanly, so the
+    # question it raises is not "did this fail" but "are these two the same sale",
+    # and that one stays open until a human answers it.
+    if near_match:
+        await _flag_near_match(c, p, ev, near_match)
     return action
+
+
+async def _linked_duplicate(c, p: dict, ev: "model.Event") -> str | None:
+    """Has another source already claimed this sale? Then it is theirs.
+
+    The first source to claim a fingerprint owns the sale. This one is recorded as
+    a linked duplicate — its source record points at the existing sale, so the
+    event is accounted for, is idempotent on replay, and adds no revenue. The link
+    is written to the conflict log as already resolved, so the owner can see what
+    was joined and to what rather than having to trust that nothing was lost.
+    """
+    sale: model.Sale = ev.payload
+    org_id, connection_id = p["org_id"], p["connection_id"]
+    for fingerprint, strength, evidence in dedup.fingerprints(sale, p.get("config")):
+        existing = await c.fetchrow(
+            """select sale_id, source_connection_id from pos_sale_identity
+               where org_id=$1 and fingerprint=$2 for update""", org_id, fingerprint)
+        if not existing or str(existing["source_connection_id"]) == connection_id:
+            continue
+        sale_id = str(existing["sale_id"])
+        still_there = await c.fetchval(
+            "select invoice_number from sales where id=$1 and org_id=$2", sale_id, org_id)
+        if still_there is None:
+            continue        # the sale it pointed at is gone; this one is not a duplicate
+        await c.execute(
+            """insert into pos_conflicts(org_id, connection_id, event_type, external_id, kind,
+                                         reference_id, reason, details, status, resolved_at)
+               values($1,$2,$3,$4,'sale',$5,'cross_source_duplicate_linked',$6,'resolved',now())""",
+            org_id, connection_id, ev.type, ev.external_id, sale_id,
+            {"linked_to": sale_id, "invoice_number": still_there, "strength": strength,
+             "evidence": evidence, "total": str(sale.total())})
+        return sale_id
+    return None
+
+
+async def _claim_identity(c, p: dict, ev: "model.Event", sale_id: str) -> None:
+    """Record this sale's cross-source identity, or refuse the sale as a duplicate.
+
+    Called only once the owner has declared that these systems share orders. The
+    first source to claim a fingerprint owns the sale; a second claim is a linked
+    duplicate and is not a sale at all. A near match is never merged — it is put
+    in front of a human and both sales stand.
+    """
+    sale: model.Sale = ev.payload
+    org_id, connection_id = p["org_id"], p["connection_id"]
+    cfg = p.get("config") or {}
+    for fingerprint, strength, evidence in dedup.fingerprints(sale, cfg):
+        existing = await c.fetchrow(
+            """select sale_id, source_connection_id from pos_sale_identity
+               where org_id=$1 and fingerprint=$2 for update""", org_id, fingerprint)
+        if existing:
+            # Either our own earlier claim re-read in a later window, or another
+            # source's — and another source's was already linked above, before any
+            # sale was written, so there is nothing to take back here.
+            continue
+        await c.execute(
+            """insert into pos_sale_identity(org_id,fingerprint,sale_id,source_connection_id,evidence)
+               values($1,$2,$3,$4,$5) on conflict (org_id, fingerprint) do nothing""",
+            org_id, fingerprint, sale_id, connection_id, {"strength": strength, **evidence})
+
+
+async def _flag_near_match(c, p: dict, ev: "model.Event", sale_id: str) -> None:
+    """Bring a pair that looks related but is not provably one sale to review.
+
+    Same money, same moment, another source — and anything but the same items or
+    the same customer. That is not evidence enough to merge, so both sales are
+    kept and the owner is asked. Written after the sale, so the conflict points at
+    something they can open.
+    """
+    sale: model.Sale = ev.payload
+    org_id, connection_id = p["org_id"], p["connection_id"]
+    rows = await c.fetch(
+        """select s.id, s.invoice_number, s.pos_connection_id, s.total
+           from sales s
+           where s.org_id=$1 and s.id <> $2 and s.status=$3
+             and s.total=$4 and s.pos_connection_id is not null
+             and s.pos_connection_id <> $5
+             and s.sold_at between $6::timestamptz - make_interval(mins => $7)
+                              and $6::timestamptz + make_interval(mins => $7)
+           limit 3""",
+        org_id, sale_id, "completed", sale.total(), connection_id,
+        model._to_utc(sale.occurred_at), dedup.TOLERANCE_MINUTES)
+    if not rows:
+        return
+    await c.execute(
+        """insert into pos_conflicts(org_id, connection_id, event_type, external_id, kind,
+                                     reference_id, reason, details)
+           values($1,$2,$3,$4,'sale',$5,'possible_cross_source_duplicate',$6)
+           on conflict (connection_id, event_type, external_id) where status = 'open'
+           do nothing""",
+        org_id, connection_id, ev.type, ev.external_id, str(rows[0]["id"]),
+        {"this_sale": sale_id, "total": str(sale.total()),
+         "tolerance_minutes": dedup.TOLERANCE_MINUTES,
+         "candidates": [{"sale_id": str(r["id"]), "invoice_number": r["invoice_number"]}
+                        for r in rows]})
 
 
 def _proc_ctx(connection: dict, org_id: str, *, catalogue: bool = False) -> dict:
@@ -483,6 +663,7 @@ def _proc_ctx(connection: dict, org_id: str, *, catalogue: bool = False) -> dict
     cfg = connection.get("config") or {}
     return {"org_id": org_id, "connection_id": str(connection["id"]), "provider_code": provider_code,
             "account_ref": connection.get("account_ref") or "default",
+            "config": cfg,
             "paired_lab": _lab_shop(cfg),
             "channel": cfg.get("channel") or _default_channel(provider_code),
             "adjust_inv": bool(cfg.get("sales_adjust_inventory", True)),

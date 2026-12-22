@@ -104,7 +104,8 @@ async def headline(org_id: str, start: dt.date, end: dt.date, branch_id: str | N
     Keys: gross_sales, returns_value, revenue (= net sales), tx, discounts,
     voids, returns, customers, gross_profit, profit (net of returns), units,
     net_sales, returns_profit, basket, margin, gross_margin_before_returns,
-    units_per_tx.
+    units_per_tx, and the cost coverage beside them: lines_without_cost,
+    cost_lines, revenue_without_cost, cost_coverage_pct, profit_incomplete.
     """
     bf, bargs = _branch_filter(branch_id, 4)
     r = await db.fetchrow(f"""
@@ -122,7 +123,19 @@ async def headline(org_id: str, start: dt.date, end: dt.date, branch_id: str | N
                 - (select coalesce(sum(si.unit_cost*si.quantity),0) from sale_items si join s on s.id=si.sale_id where s.status='completed' or s.lab_flip)) gross_profit,
                ((select coalesce(sum((s.subtotal - s.discount)*s.sg),0) from s)
                 - (select coalesce(sum(si.unit_cost*si.quantity*s.sg),0) from sale_items si join s on s.id=si.sale_id)) profit,
-               (select coalesce(sum(si.quantity*s.sg),0) from sale_items si join s on s.id=si.sale_id) units
+               (select coalesce(sum(si.quantity*s.sg),0) from sale_items si join s on s.id=si.sale_id) units,
+               -- Cost coverage, so profit is never shown as if it were complete.
+               -- A line has no cost when it carries none or when its source keeps
+               -- none; both are the same fact to the owner. Counted, never used in
+               -- any sum above: every figure here is exactly what it always was.
+               (select count(*) from sale_items si join s on s.id=si.sale_id
+                 where (s.status='completed' or s.lab_flip)
+                   and (si.unit_cost = 0 or not si.cost_known)) lines_without_cost,
+               (select count(*) from sale_items si join s on s.id=si.sale_id
+                 where s.status='completed' or s.lab_flip) cost_lines,
+               (select coalesce(sum(si.line_total),0) from sale_items si join s on s.id=si.sale_id
+                 where (s.status='completed' or s.lab_flip)
+                   and (si.unit_cost = 0 or not si.cost_known)) revenue_without_cost
     """, org_id, start, end, *bargs)
     # revenue = NET sales (after returns); basket = average ticket of completed sales.
     r["net_sales"] = r["revenue"]
@@ -131,6 +144,15 @@ async def headline(org_id: str, start: dt.date, end: dt.date, branch_id: str | N
     r["margin"] = 100 * r["profit"] / r["revenue"] if r["revenue"] else 0
     r["gross_margin_before_returns"] = 100 * r["gross_profit"] / r["gross_sales"] if r["gross_sales"] else 0
     r["units_per_tx"] = r["units"] / r["tx"] if r["tx"] else 0
+    # Sales, revenue and quantities stand on their own; profit and margin depend on
+    # a cost somebody recorded. Where part of the window has none, say so next to
+    # the number instead of leaving the reader to assume it is complete.
+    # `in` rather than indexing, so a caller that supplies its own row (tests,
+    # and any future shortcut) is not broken by a key it never set.
+    lines = (r["cost_lines"] or 0) if "cost_lines" in r else 0
+    without = (r["lines_without_cost"] or 0) if "lines_without_cost" in r else 0
+    r["profit_incomplete"] = bool(without)
+    r["cost_coverage_pct"] = round(100 * (lines - without) / lines, 1) if lines else None
     return r
 
 

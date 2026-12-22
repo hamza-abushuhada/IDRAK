@@ -194,13 +194,14 @@ TOOL_LABELS = {
 
 SCHEMA_DOC = """Read-only views/tables you can query (PostgreSQL). Row-level security already limits rows to this shop; do NOT filter by org_id.
 - v_sales(sale_id, invoice_number, sold_at timestamptz, sale_date date, branch, cashier, customer, subtotal, discount, tax, total, payment_method[cash|card|cliq|wallet], status[completed|void|returned])
-- v_sale_lines(sold_at, sale_date, branch, cashier, product, product_ar, category, quantity, unit_price, unit_cost, discount, line_total, gross_profit, status)
+- v_sale_lines(sold_at, sale_date, branch, cashier, product, product_ar, category, quantity, unit_price, unit_cost, cost_known, discount, line_total, gross_profit, status)
 - v_inventory(branch, product, product_ar, category, quantity, reorder_level, cost, price, stock_value_cost)
 - v_products(product_id, sku, barcode, name, name_ar, brand, category, supplier, cost, price, margin_pct, reorder_level, is_perishable, is_active)
 - v_purchases(po_number, ordered_at, received_at, status, supplier, branch, product, quantity, unit_cost, line_total)
 - branches(id, name, name_ar, city, area), employees(id, branch_id, full_name, full_name_ar, job_title, monthly_salary), customers(id, full_name, full_name_ar, phone, area, loyalty_points, first_seen),
   suppliers(id, name, name_ar, contact_name, phone, email, payment_terms_days), categories(id, name, name_ar), inventory_batches(branch_id, product_id, quantity, expiry_date), goals(branch_id, period_month, target)
-Rules: status='returned' rows are separate return documents; net sales = sum(total) of completed minus sum(total) of returned (void never counts). Say 'gross' when using completed only. Money is JOD with 3 decimals. Use sale_date for calendar days (Amman time)."""
+Rules: status='returned' rows are separate return documents; net sales = sum(total) of completed minus sum(total) of returned (void never counts). Say 'gross' when using completed only. Money is JOD with 3 decimals. Use sale_date for calendar days (Amman time).
+COST COVERAGE — a line whose cost_known is false, or whose unit_cost is 0, carries no cost at all: its gross_profit equals its revenue because nobody recorded what the goods cost, NOT because the sale was pure margin. Online sales from a platform that keeps no cost of goods are all like this. Whenever a profit, margin, COGS or 'most profitable' answer includes such lines, count them (e.g. `count(*) filter (where not cost_known or unit_cost = 0)`), state plainly that profit for that part is incomplete and overstated by whatever the goods cost, and do NOT present it as a finding, a ranking or a recommendation to act on. Sales, revenue, quantities and discounts are unaffected: use those freely when cost is missing."""
 
 SYSTEM = """You are **Idrak** (إدراك), the built-in AI analyst of the Idrak app for small businesses in Jordan.
 The business you work for, the person you are talking to and the screen they are on are given in CONTEXT at the end.

@@ -296,12 +296,19 @@ async def below_cost(org_id: str, start: dt.date, end: dt.date, branch_id: str |
 
 async def missing_cost(org_id: str, start: dt.date, end: dt.date, branch_id: str | None = None) -> dict:
     """Lines carrying no cost at all. Their profit is overstated by exactly the
-    cost nobody recorded, and the report has to say so rather than imply zero."""
+    cost nobody recorded, and the report has to say so rather than imply zero.
+
+    Two ways a line has no cost: it carries none (`unit_cost = 0`, how a file
+    import with no cost column has always looked), or its source states that it
+    keeps no cost at all (`cost_known = false`, which is what a WooCommerce sale
+    says about itself). Both belong in the same count, because to the owner they
+    are the same fact. This is a coverage statistic, not a total: no money
+    anywhere is computed from it."""
     bf, ba = _bf(branch_id, 4)
     return await db.fetchrow(f"""
-        select count(*) filter (where si.unit_cost = 0) lines_without_cost,
+        select count(*) filter (where si.unit_cost = 0 or not si.cost_known) lines_without_cost,
                count(*) total_lines,
-               coalesce(sum({N.NET_LINE}) filter (where si.unit_cost = 0),0) revenue_without_cost
+               coalesce(sum({N.NET_LINE}) filter (where si.unit_cost = 0 or not si.cost_known),0) revenue_without_cost
         from sale_items si join sales s on s.id=si.sale_id
         join {N.line_gross()} lg on lg.sale_id=si.sale_id
         where s.org_id=$1 and s.status='completed'

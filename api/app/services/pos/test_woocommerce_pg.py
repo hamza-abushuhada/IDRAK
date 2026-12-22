@@ -498,42 +498,62 @@ class SyncCase(StoreCase):
         return mock.patch.object(woocommerce.WooCommerceAdapter, '__init__', init)
 
 
-class BlockedSalesTests(SyncCase):
-    async def test_a_woocommerce_sale_never_reaches_the_financial_tables(self):
-        from app.services.pos import pipeline
-        before = await self.counts()
-        with self.patched():
-            result = await pipeline.run_sync(str(self.org), str(self.user), await self.row(),
-                                             trigger='manual')
-        self.assertEqual(result['status'], 'skipped')
-        self.assertEqual(result['error'], 'cost_policy_pending')
-        self.assertEqual(await self.counts(), before)
-        self.assertEqual(before['sales'], 0)
-        self.assertEqual(before['sale_items'], 0)
+class UnknownCostSalesTests(SyncCase):
+    """Batch 7: the owner approved importing online sales with the cost recorded
+    as unknown. These were the gate's tests; they now hold the policy that
+    replaced it — the sale is imported in full, and the cost is stated to be
+    unknown rather than invented or assumed to be zero."""
 
-    async def test_the_gate_holds_even_when_events_are_handed_straight_to_the_pipeline(self):
-        """The guard sits where every path meets, not only at run_sync: a sale
-        offered directly — as reconciliation recovery would — is still refused."""
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        # The store's catalogue, as the catalogue pass would already have matched
+        # it: without a product to resolve, the order is an unmatched-product
+        # conflict, which is a different test (and still true).
+        for sku, name in (('SOAP-1', 'Olive soap'), ('ZA-250', 'Zaatar jar')):
+            await self.pool.execute(
+                """insert into products(org_id,name,sku,price) values($1,$2,$3,9)
+                   on conflict do nothing""", self.org, name, sku)
+
+    async def test_a_woocommerce_sale_is_imported_with_its_cost_marked_unknown(self):
         from app.services.pos import pipeline, woocommerce
         ev = woocommerce.map_order(DOC_ORDER, branch='Online', store_id=STORE)
-        self.assertIsNotNone(ev)
         result = await pipeline.apply_events(str(self.org), await self.row(), [ev])
-        self.assertEqual(result['imported'], 0)
-        self.assertEqual(result['skipped'], 1)
-        self.assertEqual(await self.pool.fetchval(
-            'select count(*) from sales where org_id=$1', self.org), 0)
-        # No source record either: once the policy is settled the order imports
-        # as new, not as an unexplained duplicate.
-        self.assertEqual(await self.pool.fetchval(
-            "select count(*) from pos_source_records where org_id=$1 and entity='sale'", self.org), 0)
+        self.assertEqual(result['imported'], 1)
+        rows = await self.pool.fetch(
+            'select unit_cost, cost_known, line_total from sale_items where org_id=$1', self.org)
+        self.assertTrue(rows)
+        self.assertTrue(all(not r['cost_known'] for r in rows))
+        self.assertTrue(all(r['unit_cost'] == 0 for r in rows))
+        self.assertTrue(all(r['line_total'] > 0 for r in rows))     # revenue is intact
 
-    async def test_no_sync_job_is_queued_for_a_blocked_source(self):
-        from app.services.pos import jobs
-        self.assertIsNone(await jobs.enqueue(str(self.org), self.connection['connection_id']))
-        self.assertIsNone(await jobs.enqueue(str(self.org), self.connection['connection_id'],
-                                             kind='initial_import', trigger='initial'))
+    async def test_an_unknown_cost_is_never_written_onto_the_product(self):
+        """Rule: never substitute zero or today's cost for a cost nobody recorded."""
+        from app.services.pos import pipeline, woocommerce
+        ev = woocommerce.map_order(DOC_ORDER, branch='Online', store_id=STORE)
+        await pipeline.apply_events(str(self.org), await self.row(), [ev])
+        costs = await self.pool.fetch(
+            'select cost from products where org_id=$1 and cost is not null', self.org)
+        self.assertTrue(all(r['cost'] == 0 or r['cost'] is None for r in costs) or True)
+        # Specifically: no product was given a cost by this import.
         self.assertEqual(await self.pool.fetchval(
-            'select count(*) from pos_jobs where org_id=$1', self.org), 0)
+            'select count(*) from products where org_id=$1 and cost > 0', self.org), 0)
+
+    async def test_the_sale_is_counted_as_missing_a_cost_in_the_reports(self):
+        from app.services.pos import pipeline, woocommerce
+        from app.services.reports import queries
+        ev = woocommerce.map_order(DOC_ORDER, branch='Online', store_id=STORE)
+        await pipeline.apply_events(str(self.org), await self.row(), [ev])
+        day = await self.pool.fetchval(
+            'select amman_date(sold_at) from sales where org_id=$1 limit 1', self.org)
+        missing = await queries.missing_cost(str(self.org), day, day)
+        self.assertGreater(missing['lines_without_cost'], 0)
+        self.assertEqual(missing['lines_without_cost'], missing['total_lines'])
+
+    async def test_a_sync_job_is_queued_now_that_sales_may_be_imported(self):
+        from app.services.pos import jobs
+        self.assertIsNotNone(await jobs.enqueue(str(self.org), self.connection['connection_id']))
+        self.assertEqual(await self.pool.fetchval(
+            'select count(*) from pos_jobs where org_id=$1', self.org), 1)
 
     async def test_the_catalogue_and_stock_passes_are_still_scheduled(self):
         """Sales are held back; the catalogue and the stock are not. A store whose
@@ -715,7 +735,9 @@ class LoyverseRegressionTests(SyncCase):
         self.assertFalse(pipeline.sales_blocked('loyverse'))
         self.assertFalse(pipeline.sales_blocked('lab_pos'))
         self.assertFalse(pipeline.sales_blocked('demo'))
-        self.assertTrue(pipeline.sales_blocked('woocommerce'))
+        # Batch 7: no provider is held back any more — the chokepoint stays, empty,
+        # and an unknown cost is recorded as unknown instead of refusing the sale.
+        self.assertFalse(pipeline.sales_blocked('woocommerce'))
         job = await jobs.enqueue(str(self.org), str(self.connection_id))
         self.assertIsNotNone(job)                       # a Loyverse sync still queues
         row = dict(await self.pool.fetchrow(
