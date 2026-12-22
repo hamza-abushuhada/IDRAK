@@ -81,6 +81,9 @@ class WooBeginIn(BaseModel):
 
 class WooFinishIn(BaseModel):
     intent: str
+    # How much history to import, on the same terms as every other source (T2.4).
+    import_months: int | None = None
+    import_since: str | None = None
 
 
 @router.post('/woocommerce/begin')
@@ -114,7 +117,9 @@ async def woocommerce_callback(request: Request):
 @router.post('/woocommerce/connect')
 async def woocommerce_connect(body: WooFinishIn, ctx: Ctx = Depends(require("manage_integrations"))):
     """The owner is back from their store: check the key's currency and connect."""
-    return JSONResponse(await woocommerce_auth.finish(body.intent, ctx),
+    return JSONResponse(await woocommerce_auth.finish(body.intent, ctx,
+                                                      import_months=body.import_months,
+                                                      import_since=body.import_since),
                         headers={'Cache-Control': 'no-store'})
 
 

@@ -74,9 +74,9 @@ from decimal import Decimal
 import httpx
 
 try:
-    from . import adapter, model, net_guard
+    from . import adapter, identity, model, net_guard
 except ImportError:  # pragma: no cover
-    import adapter, model, net_guard  # type: ignore
+    import adapter, identity, model, net_guard  # type: ignore
 
 API_PATH = '/wp-json/wc/v3'
 PROBE_PATH = '/wp-json/wc/v3'
@@ -309,7 +309,7 @@ def map_refund(refund: dict, order: dict, *, branch: str | None = None,
     number = str(order.get('number') or oid).strip()
     lines = [l for l in (_line(li, inclusive) for li in refund.get('line_items') or []) if l is not None]
     if not lines:
-        raise model.InvalidEvent(
+        raise NoRefundLines(
             f'refund {rid} on order {number}: no line items, so it cannot be attributed to products')
     when = _gmt(refund.get('date_created_gmt'))
     tax = Decimal('0') if inclusive else model.q3(
@@ -458,6 +458,11 @@ def verify_signature(body: bytes, secret: str, signature: str) -> bool:
     return hmac.compare_digest(mac, sent)
 
 
+class NoRefundLines(model.InvalidEvent):
+    """A refund the source gave as an amount only. Still an InvalidEvent, so every
+    existing caller keeps refusing it; named so the adapter can route it to review."""
+
+
 class UnimportableOrder(model.Event):
     """An order that could not be mapped. Carries the reason to pos_sync_errors
     instead of disappearing, exactly as UnimportableReceipt does for Loyverse."""
@@ -473,6 +478,30 @@ class UnimportableOrder(model.Event):
 
     def validate(self) -> None:
         raise model.InvalidEvent(getattr(self, 'reason', 'order cannot be imported'))
+
+
+class UnattributableRefund(model.Event):
+    """A refund the source recorded as a sum, with no lines behind it.
+
+    WooCommerce lets a shopkeeper refund an amount without saying which items it
+    covers, and that is the ordinary gesture in wp-admin. Such a refund cannot be
+    attributed to products, and inventing an allocation is exactly what must not
+    happen — so it is still refused. What changes here is that it is refused
+    *visibly*: a conflict the owner can read and act on in the review screen,
+    carried under the refund's own id, instead of a line in a log nobody sees.
+    """
+
+    @classmethod
+    def of(cls, key: str, order: dict, refund: dict):
+        when = dt.datetime.now(dt.timezone.utc)
+        ev = cls(type=model.EVENT_REFUND, external_id=key, occurred_at=when,
+                 payload=model.Sale(external_id=key, invoice_number=key, occurred_at=when, lines=[]))
+        ev.order_number = str((order or {}).get('number') or (order or {}).get('id') or '')
+        ev.amount = str((refund or {}).get('amount') or '')
+        return ev
+
+    def validate(self) -> None:
+        raise identity.Conflict('refund', 'refund_without_lines', self.external_id)
 
 
 class Client:
@@ -718,6 +747,9 @@ class WooCommerceAdapter(adapter.POSAdapter):
             seen_refunds.add(key)
             try:
                 rev = map_refund(refund, order, branch=self.branch, store_id=self.store_id)
+            except NoRefundLines:
+                out.append(UnattributableRefund.of(key, order, refund))
+                continue
             except model.InvalidEvent as exc:
                 out.append(UnimportableOrder.of({**order, 'number': key}, exc))
                 continue

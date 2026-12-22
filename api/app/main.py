@@ -31,6 +31,8 @@ async def lifespan(app: FastAPI):
             print("warm-up failed:", e)
     async def auto_sync_loop():
         """مزامنة تزايدية تلقائية احتياطية لاتصالات POS المفعّلة (config.auto_sync).
+        الموصّلات التي يجدولها الطابور (jobs.QUEUED_PROVIDERS) تُستثنى هنا: تعمل
+        عبر schedule_due/run_one أعلاه، فلا يقودها مجدولان معاً.
         الفاصل = POS_AUTOSYNC_INTERVAL ثانية (افتراضي 15). لا يفقد الطلبات: عند
         تعذّر الوصول للمصدر يفشل الجلب فلا يتقدّم المؤشّر، فتُعاد المحاولة الدورة
         التالية (تعافٍ بعد الانقطاع). الأحداث الفاسدة تُسجَّل في pos_sync_errors."""
@@ -47,8 +49,9 @@ async def lifespan(app: FastAPI):
                 conns = await db.fetch(
                     """select c.id, c.org_id, c.provider_code, c.account_ref, c.config, c.cursor
                        from pos_connections c
-                       where c.provider_code <> 'loyverse' and c.status='connected'
-                         and coalesce((c.config->>'auto_sync')::boolean, false)""")
+                       where not (c.provider_code = any($1::text[])) and c.status='connected'
+                         and coalesce((c.config->>'auto_sync')::boolean, false)""",
+                    list(jobs.QUEUED_PROVIDERS))
             except Exception as e:
                 print("auto-sync query failed:", e); continue
             for conn in conns:

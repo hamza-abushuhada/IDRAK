@@ -71,6 +71,10 @@ MAINTENANCE_KINDS = ("reconcile", "webhook_health")
 # Catalogue and inventory: their own kinds, so a long catalogue pass never blocks
 # a sale window and vice versa.
 STREAM_KINDS = ("catalog", "inventory")
+# The providers whose sales the durable queue schedules and works. One list, so
+# the in-process fallback loop in main.py can stand aside for exactly these and
+# no connection is ever driven by two schedulers at once.
+QUEUED_PROVIDERS = ("loyverse", "woocommerce")
 BACKGROUND_KINDS = MAINTENANCE_KINDS + STREAM_KINDS
 # A parked connection is re-admitted by maintenance at most this often. Bounded by
 # the daily schedule as well, so a faulting worker cannot spin.
@@ -210,7 +214,7 @@ async def schedule_due() -> int:
                    where org_id=p.org_id and connection_id=p.id and kind in ('initial_import','incremental')
                    order by created_at desc limit 1
                ) latest on true
-               where p.provider_code='loyverse' and p.status='connected'
+               where p.provider_code = any($1::text[]) and p.status='connected'
                  and p.config @> '{"auto_sync":true}'::jsonb
                  and (p.last_sync_at is null or p.last_sync_at < now()-interval '15 minutes')
                  and coalesce(latest.state,'') not in ('queued','leased')
@@ -222,7 +226,7 @@ async def schedule_due() -> int:
                select org_id, id, 'incremental', '{"trigger":"scheduled"}'::jsonb from due
                on conflict do nothing returning id
            )
-           select count(*) from inserted""")
+           select count(*) from inserted""", list(QUEUED_PROVIDERS))
 
 
 async def cancel(c, org_id, connection_id):

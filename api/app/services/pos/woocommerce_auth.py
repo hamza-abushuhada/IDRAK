@@ -56,7 +56,8 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 
 from ... import db
-from . import net_guard, pairing, woocommerce
+from . import jobs, net_guard, pairing, woocommerce
+from .loyverse_oauth import import_start
 
 PROVIDER = 'woocommerce'
 TTL = 600                      # ten minutes, as for every other connect flow
@@ -296,9 +297,11 @@ async def store_currency(client) -> str:
     return ''
 
 
-async def finish(token, ctx, transport=None) -> dict:
+async def finish(token, ctx, transport=None, *, import_months=None, import_since=None) -> dict:
     """The owner is back from their store: verify, check currency, bind, connect."""
     config()
+    # Validated before the intent is spent, so a bad range cannot burn the approval.
+    chosen_since = import_start(import_months, import_since)
     parsed = parse_intent(token)
     row = await db.fetchrow(
         'select org_id, user_id, origin, used_at from pos_wc_intents where nonce=$1',
@@ -337,33 +340,71 @@ async def finish(token, ctx, transport=None) -> dict:
             branch_id = str(await c.fetchval(
                 'insert into branches(org_id,name,name_ar) values($1,$2,$2) returning id',
                 ctx.org_id, account_ref[:60]))
-        conf = {'channel': 'online', 'auto_sync': False, 'autosync': 'off', 'currency': currency,
+        previous = (existing['config'] or {}) if existing else {}
+        # The floor the connection ends up with: reconnecting never narrows the
+        # history already imported, and the client is told the effective one, not
+        # merely what this request asked for.
+        effective_since = min([x for x in (previous.get('import_since'), chosen_since) if x])
+        conf = {'channel': 'online', 'auto_sync': True,
+                # Polling, and said so plainly: a read-only key cannot create a
+                # webhook, so there is no near-real-time path to claim.
+                'autosync': 'polling', 'currency': currency,
                 'origin': origin, 'branch_id': branch_id, 'branch_name': account_ref[:60],
+                # The store keeps its own stock and the inventory pass reads it as the
+                # balance of record. Letting imported sales move it as well would count
+                # every order twice and invent a position for the products the store
+                # does not track at all — so sales do not adjust it, exactly as for
+                # every other source that owns its stock.
+                'sales_adjust_inventory': False,
                 # The identity resolver maps a source's own location id to a branch,
                 # and a store addresses itself by its origin. Without this entry every
                 # order and every balance would raise an unmapped-store conflict, even
                 # though the branch exists — so the store is mapped as it is bound, by
                 # id, never by name, exactly as a Loyverse store is.
                 'branch_map': {account_ref: branch_id},
-                # Reading is implemented (T3.3/T3.4) and the catalogue and stock
-                # passes are scheduled; the sale itself waits for the owner's
-                # decision on what an unknown historical cost should hold.
-                'sync_pending_task': 'cost_policy'}
+                'import_since': chosen_since}
         if existing:
             cid = existing['id']
             await c.execute(
                 """update pos_connections set status='connected', config=$3, last_error=null,
                    updated_at=now() where id=$1 and org_id=$2""",
-                cid, ctx.org_id, {**(existing['config'] or {}), **conf})
+                cid, ctx.org_id, {k: v for k, v in {**previous, **conf,
+                                  'import_since': effective_since,
+                                  # The cost question was answered: an unknown cost is
+                                  # recorded as unknown. Clear the gate a reconnect of a
+                                  # store linked before that decision would carry over.
+                                  'sync_pending_task': None}.items() if v is not None})
+        if existing:
+            # Fence a worker still holding the previous key.
+            await jobs.cancel(c, ctx.org_id, cid)
         else:
             cid = await c.fetchval(
                 '''insert into pos_connections(org_id,provider_code,account_ref,display_name,status,config,created_by)
                    values($1,$2,$3,$4,'connected',$5,$6) returning id''',
                 ctx.org_id, PROVIDER, account_ref, account_ref[:60], conf, ctx.user.id)
+        # The history the owner asked for is read by the ordinary worker, through the
+        # same durable queue, lease fencing and rate budget as every other source.
+        # Always `incremental`, even the first time. A WooCommerce store has no
+        # separate historical endpoint: `initial_events` is empty by design and the
+        # history is read by walking forward from the floor above, window by
+        # window. Queueing `initial_import` would spend the first pass setting a
+        # cursor and reading nothing, and report success having imported nothing.
+        await jobs.enqueue(ctx.org_id, cid, conn=c, user_id=ctx.user.id,
+                           kind='incremental',
+                           trigger='manual' if existing else 'initial')
+        # The catalogue first, then the stock: a sale can only be attributed to a
+        # product that exists, and the balance of record comes from the store.
+        for stream in ('catalog', 'inventory'):
+            await c.execute(
+                """insert into pos_jobs(org_id, connection_id, kind, payload)
+                   values($1,$2,$3,'{"trigger":"initial"}'::jsonb)
+                   on conflict (org_id, connection_id, kind)
+                       where kind in ('catalog','inventory') and state in ('queued','leased')
+                   do nothing""", ctx.org_id, cid, stream)
     await db.audit(ctx.org_id, ctx.user.id, 'pos.woocommerce_connected', 'pos_connection', str(cid),
                    {'store': account_ref, 'currency': currency, 'scope': SCOPE})
     return {'connection_id': str(cid), 'name': account_ref[:60], 'currency': currency,
-            'automatic_updates': False}
+            'automatic_updates': True, 'import_since': effective_since}
 
 
 async def disconnect(connection: dict, org_id: str) -> None:

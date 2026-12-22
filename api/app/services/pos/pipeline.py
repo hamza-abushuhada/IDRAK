@@ -555,6 +555,15 @@ async def _persist_event(c, p: dict, ev: model.Event) -> str:
         """update pos_conflicts set status='resolved', resolved_at=now()
            where org_id=$1 and connection_id=$2 and event_type=$3 and external_id=$4 and status='open'""",
         org_id, connection_id, ev.type, ev.external_id)
+    # And the error it was recorded under. The two are written together when an
+    # event fails, so they have to clear together when it stops failing: a stock
+    # balance that arrived before its product left an unmatched-product error
+    # behind, and an error nobody can act on any more held the whole shop at
+    # "update delayed" for good, long after the next pass had put it right.
+    await c.execute(
+        """update pos_sync_errors set status='resolved', resolved_at=now()
+           where org_id=$1 and connection_id=$2 and event_type=$3 and external_id=$4 and status='open'""",
+        org_id, connection_id, ev.type, ev.external_id)
     # After the clearing above, not before it: this event imported cleanly, so the
     # question it raises is not "did this fail" but "are these two the same sale",
     # and that one stays open until a human answers it.
@@ -701,6 +710,12 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
         # Revoked/expired access needs the owner to reconnect; temporary errors retry next run.
         revoked = isinstance(exc, SourceAuthError)
         error = "reconnect_required" if revoked else "temporarily_unavailable"
+        # The job row keeps the source's own words, which is what support needs to
+        # read. The connection keeps the canonical code, because that is what the
+        # client-facing state is derived from: a revoked key has to reach
+        # coverage.RECONNECT_ERRORS and offer the owner a way back in, whether the
+        # pass came off the durable queue or ran in process. Writing the sentence
+        # there instead left a dead connection reading merely "update delayed".
         message = error if queued else str(exc)[:200]
         async with db.transaction() as c:
             await jobs.check_lease(c, connection)
@@ -714,7 +729,7 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
                     """update pos_connections set
                          status = case when status='disconnected' then 'disconnected' when $3 then 'error' else status end,
                          last_sync_at=now(), last_error=$2, updated_at=now()
-                       where id=$1 and org_id=$4""", connection_id, message, revoked, org_id)
+                       where id=$1 and org_id=$4""", connection_id, error, revoked, org_id)
         return {"job_id": str(job_id), "status": "failed", "imported": 0, "updated": 0, "skipped": 0, "failed": 0,
                 "error": error}
 
