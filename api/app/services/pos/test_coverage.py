@@ -162,3 +162,36 @@ class SummaryTests(unittest.TestCase):
         self.assertIn('cost', s['unavailable'])
         self.assertIn('inventory', s['partial'])
         self.assertNotIn('inventory', s['unavailable'])
+
+
+class WhatARealShopFound(unittest.TestCase):
+    """Two things a live Loyverse merchant exposed that no fixture had.
+
+    Both were failures of honesty in the merchant's own direction: the screen
+    understated what the link could do. A merchant who grants ten scopes and is
+    told that products, stock, cost and staff are unavailable has been given a
+    reason to reconnect that does not exist; one whose receipts arrive by signed
+    webhook and is told "polling" will not trust the figures they see.
+    """
+
+    def test_a_connection_with_live_webhooks_is_not_called_polling(self):
+        # The subscription is recorded on the connection; the ids stay with the
+        # credentials, where coverage can never see them.
+        subscribed = conn(config={'auto_sync': True,
+                                  'webhooks': ['inventory_levels.update', 'items.update', 'receipts.update']})
+        self.assertEqual(coverage.updates_by(subscribed), 'webhook')
+        self.assertEqual(coverage.summary(subscribed, permissions=caps(), now=NOW)['updates_by'], 'webhook')
+
+    def test_without_a_recorded_subscription_polling_is_still_the_honest_answer(self):
+        self.assertEqual(coverage.updates_by(conn()), 'polling')
+
+    def test_full_consent_is_never_reported_as_nothing_but_sales(self):
+        """The list endpoint omitted `permissions`, so every capability defaulted
+        to false and the integrations screen contradicted the detail view of the
+        same connection. Coverage must be derived wherever it is shown."""
+        granted = coverage.data_coverage(conn(), caps())
+        self.assertEqual({k: v for k, v in granted.items() if k != 'expenses'},
+                         {'sales': 'yes', 'catalog': 'yes', 'inventory': 'yes',
+                          'cost': 'yes', 'customers': 'yes', 'employees': 'yes'})
+        # And the fallback, when nothing is known, must not claim coverage either.
+        self.assertEqual(coverage.data_coverage(conn(), None)['catalog'], 'no')

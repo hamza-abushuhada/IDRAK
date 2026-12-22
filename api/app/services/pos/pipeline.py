@@ -736,7 +736,9 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
     # استطلاع تلقائي بلا جديد: نلمس آخر مزامنة ونخرج بلا مهمّة فارغة في السجلّ.
     if not events and trigger in ("scheduled", "webhook") and not initial and not queued:
         await db.execute(
-            "update pos_connections set last_sync_at=now(), last_success_at=now(), last_error=null, cursor=$2, updated_at=now() where id=$1 and org_id=$3 and status<>'disconnected'",
+            "update pos_connections set last_sync_at=now(), last_success_at=now(), last_error=null, "
+            "cursor = coalesce(cursor,'{}'::jsonb) || $2::jsonb, updated_at=now() "
+            "where id=$1 and org_id=$3 and status<>'disconnected'",
             connection_id, next_cursor, org_id)
         return {"job_id": None, "status": "success", "imported": 0, "updated": 0, "skipped": 0, "failed": 0}
 
@@ -761,7 +763,7 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
             """update pos_connections set
                  status = case when status='disconnected' then 'disconnected'
                                when $2='failed' and not $7 then 'error' else 'connected' end,
-                 cursor=$3, last_sync_at=$4,
+                 cursor = coalesce(cursor,'{}'::jsonb) || $3::jsonb, last_sync_at=$4,
                  last_success_at = case when $2 <> 'failed' then $4 else last_success_at end,
                  last_error = $5, sync_count = sync_count + 1, updated_at=now()
                where id=$1 and org_id=$6""",

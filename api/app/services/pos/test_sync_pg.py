@@ -49,6 +49,8 @@ class SyncPostgresTests(ConnectPostgresCase):
         await self.pool.execute("update pos_connections set config=$2 where id=$1", self.connection_id,
                                 {"channel": "in_store", "auto_sync": True, "store_names": {STORE: "Main store"},
                                  "allowed_store_ids": [STORE], "branch_map": {STORE: str(self.branch)},
+                                 # As finish() writes it: the shop owns its stock.
+                                 "sales_adjust_inventory": False,
                                  "import_since": IMPORT_SINCE})
         real_adapter = loyverse.LoyverseAdapter
 
@@ -108,7 +110,8 @@ class SyncPostgresTests(ConnectPostgresCase):
                          (Decimal("2.000"), Decimal("12.000"), Decimal("5.000"), Decimal("7.400")))
         self.assertEqual(str(item["product_id"]), str(self.product_id), "resolved by SKU, no new product")
         self.assertEqual(await self.pool.fetchval("select count(*) from products where org_id=$1", self.org), 1)
-        self.assertEqual(await self.stock(), Decimal("-2.000"))
+        self.assertIsNone(await self.stock(),
+                          "a sale must not invent a balance the shop itself owns")
 
         # The checkpoint and its attempt record commit with the events.
         self.assertEqual((await self.cursor())["updated_at_min"], FIRST_CHECKPOINT)
@@ -129,11 +132,33 @@ class SyncPostgresTests(ConnectPostgresCase):
         self.assertEqual(await self.counts() | {"pos_sync_errors": 0, "pos_conflicts": 0},
                          {"sales": 1, "sale_items": 1, "pos_source_records": 1,
                           "pos_sync_errors": 0, "pos_conflicts": 0})
-        self.assertEqual(await self.stock(), Decimal("-2.000"))
+        self.assertIsNone(await self.stock(),
+                          "a sale must not invent a balance the shop itself owns")
         self.assertIsNone(await jobs.claim(), "nothing left to claim once the source is caught up")
         self.assertTrue(await self.pool.fetchval(
             """select last_success_at is not null and last_error is null and sync_count=2
                from pos_connections where id=$1""", self.connection_id))
+
+    async def test_a_sales_window_keeps_the_catalogue_and_stock_checkpoints(self):
+        """A real shop found this: the sales pass replaced the whole cursor, wiping the
+        catalogue and inventory checkpoints that the stream passes had merged in. The
+        streams then looked never-checked and were re-queued on every maintenance
+        invocation, spending the merchant's 300-per-300s budget for nothing."""
+        await self.pool.execute(
+            """update pos_connections set cursor = coalesce(cursor,'{}'::jsonb) || $2::jsonb
+               where id=$1""", self.connection_id,
+            {"catalog_checked_at": "2026-12-01T00:00:00.000Z",
+             "inventory_checked_at": "2026-12-01T00:00:00.000Z",
+             "catalog_updated_at_min": "2026-11-30T00:00:00.000Z"})
+
+        await jobs.enqueue(self.org, self.connection_id, kind="initial_import", trigger="initial")
+        self.assertEqual((await jobs.run_one())["status"], "queued")
+
+        cursor = await self.cursor()
+        self.assertEqual(cursor["updated_at_min"], FIRST_CHECKPOINT, "the window still advances")
+        for key in ("catalog_checked_at", "inventory_checked_at", "catalog_updated_at_min"):
+            self.assertIn(key, cursor, f"the sales window dropped {key}")
+        self.assertEqual(cursor["catalog_checked_at"], "2026-12-01T00:00:00.000Z")
 
     async def test_replayed_window_adds_no_duplicate_sale_or_stock_movement(self):
         await jobs.enqueue(self.org, self.connection_id)
@@ -147,7 +172,8 @@ class SyncPostgresTests(ConnectPostgresCase):
         self.assertEqual((await jobs.run_one())["status"], "queued")
 
         self.assertEqual(await self.counts(), before)
-        self.assertEqual(await self.stock(), Decimal("-2.000"))
+        self.assertIsNone(await self.stock(),
+                          "a sale must not invent a balance the shop itself owns")
         replay = await self.latest_sync_job()
         self.assertEqual(replay["counts"], {"imported": 0, "updated": 0, "skipped": 1, "failed": 0})
 
@@ -165,7 +191,8 @@ class SyncPostgresTests(ConnectPostgresCase):
         await self.expire()
         self.assertEqual(await jobs.run_one(), {"job_id": job_id, "status": "success"})
         self.assertEqual((await self.counts())["sales"], 1, "the replayed overlap did not duplicate the sale")
-        self.assertEqual(await self.stock(), Decimal("-2.000"))
+        self.assertIsNone(await self.stock(),
+                          "a sale must not invent a balance the shop itself owns")
         self.assertEqual((await self.cursor())["updated_at_min"], LAST_CHECKPOINT)
 
     async def test_stale_lease_cannot_write_events_after_another_worker_takes_over(self):
@@ -194,7 +221,7 @@ class SyncPostgresTests(ConnectPostgresCase):
         self.assertEqual((totals["sales"], totals["sale_items"], totals["pos_source_records"]), (1, 1, 1))
         self.assertEqual(await self.pool.fetchval("select invoice_number from sales where org_id=$1", self.org),
                          "2-1008", "the sound receipt is kept")
-        self.assertEqual(await self.stock(), Decimal("-2.000"), "no stock moved for the refused receipt")
+        self.assertIsNone(await self.stock(), "no stock moved for the refused receipt")
         self.assertEqual(await self.pool.fetchval("select count(*) from products where org_id=$1", self.org), 1,
                          "an unmatched line never invents a product")
 

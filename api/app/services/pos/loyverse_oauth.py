@@ -278,7 +278,13 @@ async def connect(code: str, intent: str, state: str, ctx, transport=None, api_t
                     'INSERT INTO branches(org_id,name,name_ar) VALUES($1,$2,$2) RETURNING id',
                     ctx.org_id, name)
                 branch_map[store_id] = str(branch_id)
+        # The shop owns its stock: it publishes absolute levels under
+        # INVENTORY_READ, so a sale here must not also move a balance the source
+        # will restate. A real merchant proved the cost of the old default -
+        # -9.000 of an item the shop does not track, invented from sales alone.
+        # The Lab, the store key and WooCommerce refuse this for the same reason.
         conf = {'channel': 'in_store', 'auto_sync': True, 'autosync': 'webhook', 'store_names': names,
+                'sales_adjust_inventory': False,
                 'branch_map': branch_map,
                 'allowed_store_ids': sorted(names), 'currency': currency, 'import_since': since}
         if row:
@@ -388,6 +394,25 @@ async def connection_scopes(connection: dict, org_id: str | None = None) -> dict
             'needs_reconsent': bool(missing_scopes(granted))}
 
 
+async def record_subscription(org_id, account_ref, events) -> None:
+    """Record on the CONNECTION which webhook events it is subscribed to.
+
+    A real shop found this: the ids were stored against the credentials only,
+    where coverage.updates_by cannot see them, so a connection with three live
+    signed webhooks was reported to the merchant as "polling" for ever. The ids
+    themselves stay with the credentials, which is where secret-bearing material
+    belongs; the connection carries just the event names, which is all any screen
+    needs in order to say near-real-time truthfully.
+    """
+    if org_id is None or not events:
+        return
+    await db.execute(
+        """UPDATE pos_connections SET config = coalesce(config,'{}'::jsonb) || jsonb_build_object('webhooks', $4::jsonb),
+                  updated_at=now()
+           WHERE org_id=$1 AND provider_code=$2 AND account_ref=$3""",
+        org_id, PROVIDER, account_ref, sorted(events))
+
+
 async def ensure_webhook(merchant_id, access_token, cfg, api_transport=None, org_id=None, events=None):
     """Create (or reuse) the app-owned webhooks for the given events.
     One event per webhook, as documented; `events` defaults to receipts alone, so a
@@ -420,6 +445,7 @@ async def ensure_webhook(merchant_id, access_token, cfg, api_transport=None, org
     if hooks:
         await db.execute("UPDATE pos_oauth_credentials SET webhook_ids=$3, updated_at=now() WHERE provider_code=$1 AND account_ref=$2",
                          PROVIDER, merchant_id, sorted(hooks.values()))
+        await record_subscription(org_id, merchant_id, hooks)
     elif org_id is not None:
         await db.execute("""UPDATE pos_connections SET last_error=$4, updated_at=now()
                             WHERE org_id=$1 AND provider_code=$2 AND account_ref=$3""",
@@ -492,6 +518,7 @@ async def assert_webhook(connection: dict, org_id: str, api_transport=None) -> d
                 'UPDATE pos_oauth_credentials SET webhook_ids=$4::jsonb, updated_at=now()'
                 ' WHERE provider_code=$1 AND account_ref=$2 AND org_id=$3',
                 PROVIDER, account, org_id, json.dumps(sorted(owned_ids | enabled_ids)))
+        await record_subscription(org_id, account, healthy)
         return {'state': 'healthy',
                 'detail': None if wanted else 'no webhook is justified by the granted permissions'}
     created = await ensure_webhook(account, token, cfg, api_transport, org_id=org_id, events=tuple(wanted))

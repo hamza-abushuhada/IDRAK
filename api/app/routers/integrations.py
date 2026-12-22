@@ -270,6 +270,15 @@ async def list_connections(ctx: Ctx = Depends(require("view_dashboard"))):
                      and j.lease_until > clock_timestamp() limit 1) running
            from pos_connections c join pos_providers p on p.code=c.provider_code
            where c.org_id=$1 and c.removed_at is null order by c.created_at desc""", ctx.org_id)
+    # A real shop found this: without the granted consent the list fell back to
+    # "nothing but sales", so the integrations screen told the merchant that
+    # products, stock, cost and staff were unavailable while the detail view of
+    # the same connection said otherwise. Coverage is derived from the consent
+    # on every surface that shows it (T5.2), not only on the detail page.
+    for r in rows:
+        if r.get("provider_code") == "loyverse":
+            from ..services.pos import loyverse_oauth
+            r["permissions"] = await loyverse_oauth.connection_scopes(dict(r), ctx.org_id)
     return [_public(r, ctx) for r in rows]
 
 

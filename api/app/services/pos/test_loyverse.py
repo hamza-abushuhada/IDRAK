@@ -315,7 +315,13 @@ class WebhookSetupTests(unittest.IsolatedAsyncioTestCase):
         hook, write = await self.run_setup(handler)
         self.assertEqual(hook, "wh-9")
         self.assertEqual(posted, [{"url": self.CFG["webhook_url"], "type": "receipts.update", "status": "ENABLED"}])
-        self.assertIn("pos_oauth_credentials", write.await_args.args[0])
+        # The ids go to the credentials and the event names to the connection, so
+        # a screen can say "webhook" without ever touching secret-bearing rows.
+        statements = [c.args[0] for c in write.await_args_list]
+        self.assertTrue(any("pos_oauth_credentials" in q and "webhook_ids" in q for q in statements),
+                        "the hook ids are recorded against the credentials")
+        self.assertTrue(any("pos_connections" in q and "webhooks" in q for q in statements),
+                        "the connection records which events it is subscribed to")
 
     async def test_reuses_existing_from_real_shape(self):
         def handler(req):
@@ -335,3 +341,28 @@ class WebhookSetupTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("pos_connections", sql)
             self.assertIn("Sync now still works", args[-1])
             self.assertNotIn("SECRET", args[-1])
+
+
+class TheShopOwnsItsStock(unittest.TestCase):
+    """A real merchant showed IDRAK holding -9.000 of an item the shop does not
+    track and has never reported a level for, invented from sales alone because
+    connect() left sales_adjust_inventory unset and the pipeline defaults it true.
+    connect() needs a live token exchange, so no test could reach its config; this reads
+    the source instead, which is enough to stop the line being removed again.
+    """
+
+    def test_connect_records_the_source_as_the_inventory_authority(self):
+        import inspect
+        from . import loyverse_oauth
+        source = inspect.getsource(loyverse_oauth.connect)
+        self.assertIn("'sales_adjust_inventory': False", source,
+                      "a Loyverse connection must not let sales move a balance the shop publishes")
+
+    def test_every_source_owned_connector_agrees(self):
+        """The Lab, the store key and WooCommerce already refuse this. If one of
+        them ever stops, the merchant sees a stock figure nobody stated."""
+        import inspect
+        from . import pairing, store_key, woocommerce_auth
+        for mod in (pairing, store_key, woocommerce_auth):
+            self.assertIn("'sales_adjust_inventory': False", inspect.getsource(mod),
+                          f"{mod.__name__} stopped treating its source as the stock authority")
