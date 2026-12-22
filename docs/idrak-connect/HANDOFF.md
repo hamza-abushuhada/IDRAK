@@ -1271,3 +1271,167 @@ here, because neither was asked for and both are outside a frozen scope.
 No platform, feature, framework, architecture or financial formula. No retry policy. No migration.
 No production or staging system was touched, no production database read, and the 32 protected files
 were neither opened nor staged.
+
+## 20. The defects a real WooCommerce store found, and their corrections (2026-12-22)
+
+A live WordPress 7.2 / WooCommerce 11.4.1 shop was linked, read and broken on purpose. Five defects
+were confirmed there (§20.1–§20.5), two more surfaced while proving the corrections (§20.6), and all
+were fixed and re-verified against the same shop. Everything below was observed, not inferred; where
+something is still unproven it says so.
+
+### 20.1 D1 — a linked store imported nothing, for ever
+
+**What happened.** `finish()` wrote `auto_sync: False`, `autosync: 'off'` and
+`sync_pending_task: 'cost_policy'` — the gate from Batch 6, left behind when Batch 7 answered the
+cost question — and no `import_since`. So no scheduler would touch the connection, and had one
+touched it, `fetch_changes` would have started its window at `now`, reading an empty slice of time
+while every order already in the shop stayed invisible. In the first live run the store imported
+**0 of 11 orders** and only began importing after a hand-written database row.
+
+**The correction.** The gate is gone. A linked store is written `auto_sync: True`,
+`autosync: 'polling'` — polling, said plainly, because a read-only key cannot create a webhook — and
+an `import_since` floor from the **approved history policy already in the codebase**
+(`loyverse_oauth.import_start`: 30 days by default, up to 36 months, clamped), computed *before* the
+intent is spent so a bad range cannot burn the owner's approval. `POST /woocommerce/connect` now
+accepts `import_months` / `import_since` on the same terms as every other source, and the reply
+states the floor the connection ended up with.
+
+**Reconnection.** The same connection id, the same branch and branch map, and the **earliest** of the
+two floors: reconnecting never narrows history already imported. A store linked before the cost
+decision has its stale `sync_pending_task` cleared on reconnect. Proven live: a six-month floor
+survived a reconnect that asked for the 30-day default.
+
+**One thing deliberately changed from the Loyverse shape.** The first pass is queued as
+`incremental`, not `initial_import`. WooCommerce has no historical endpoint — `initial_events` is
+empty by design and the history is walked forward from the floor — so an `initial_import` would spend
+the first pass setting a cursor, read nothing, and report success having imported nothing. Observed
+exactly that before the change.
+
+### 20.2 D2 — imported sales moved stock the shop already keeps
+
+**What happened.** `pipeline` defaults `sales_adjust_inventory` to `True`, and the WooCommerce
+config never said otherwise, so every imported order subtracted its quantities from a balance the
+inventory pass had just read from the shop. The live run ended with **BLEND-FINE at −3.000** and a
+*service* (`TRAIN-1H`, which WooCommerce tracks no stock for at all) at **−1.000**, and BEANS-1KG at
+28 against the shop's 27.
+
+**The correction.** One key: `'sales_adjust_inventory': False`, exactly as `store_key`, `pairing` and
+the generic connection route already set it for every other source that owns its stock. The shop's
+own balance is the balance of record; a product the shop does not track has no row at all —
+unavailable, never zero and never negative.
+
+**Proven live, in the order that matters.** A snapshot of 37 was read; order 39 (2 × BEANS-1KG) was
+then imported and the balance **stayed 37**; the next inventory pass read the shop's own 35 and wrote
+**35, not 33**. `TIN-LTD` and `TRAIN-1H` have no stock row.
+
+### 20.3 D3 — a revoked key read as "update delayed", with no way back in
+
+**What happened.** On the in-process path the connection's `last_error` was set to the source's own
+sentence ("the store rejected the API key") instead of the canonical code. `coverage.state` matches
+`last_error` against `RECONNECT_ERRORS`, so a dead connection reported **update_delayed** and the
+merchant was offered nothing to act on.
+
+**The correction.** The job row keeps the source's words, which is what support reads; the connection
+keeps the canonical code, which is what the client-facing state is derived from. One parameter.
+
+**Proven live on both paths** after deleting both API keys at the shop: queued →
+`reconnect_required`, state `needs_reconnection`; the merchant's own "Sync now" → the same, with
+"the store rejected the API key" preserved on the failed job. Reconnecting restored it.
+
+### 20.4 D4 — an amount-only refund was refused invisibly
+
+**What happened.** WooCommerce lets a shopkeeper refund a sum without saying which items it covers,
+and that is the ordinary gesture in wp-admin. Such a refund cannot be attributed to products and
+inventing an allocation is exactly what must not happen — so it was refused. But it was refused into
+`pos_sync_errors` only, where no merchant can see it.
+
+**The correction.** The rule is unchanged: nothing is allocated, no formula is touched. What changed
+is that the refusal is now **visible**. `NoRefundLines` (still an `InvalidEvent`, so every existing
+caller keeps refusing it) lets the adapter route it to `UnattributableRefund`, whose `validate()`
+raises `Conflict('refund', 'refund_without_lines', …)`, which the existing pipeline records as a
+conflict under the refund's own id. The review screen says, in both languages: *"This refund was
+recorded as an amount, without saying which items it covers, so it was not taken off any product.
+Re-enter it in your store against the items refunded."*
+
+**Proven live.** Two such refunds (`32-r33`, `23-r35`) stand open in the merchant's review queue, and
+nothing financial was written from either.
+
+**The limitation that remains.** A refund given as an amount is still not in the sales figures. The
+merchant must re-enter it against items, or accept that revenue is overstated by that amount. IDRAK
+will not guess which products a sum refers to.
+
+### 20.5 D5 — in production nothing scheduled a WooCommerce sales pass
+
+**What happened — and a correction to the earlier report.** The first live report said catalogue and
+inventory were unscheduled too. That was wrong: `schedule_streams_due` already admitted WooCommerce,
+and the earlier run simply never called `/cron/connect-maintenance`, which is the cron that queues
+them. What *was* Loyverse-only is `schedule_due`, the **sales** scheduler. Locally the in-process
+`auto_sync_loop` in `main.py` covered WooCommerce, which is why the first run appeared to sync; that
+loop does not run on a serverless deployment (`db.SERVERLESS`), so in production a linked store would
+have polled for orders never.
+
+**The correction.** One list, `jobs.QUEUED_PROVIDERS = ("loyverse", "woocommerce")`, used by
+`schedule_due`, with `main.py`'s fallback loop excluding exactly those providers — so no connection
+is ever driven by two schedulers at once. No second scheduler, no parallel architecture. Linking also
+queues the catalogue and the stock, as the Loyverse flow does.
+
+**Proven live, on the production path only** (`POS_AUTOSYNC=0`, so the in-process loop was off): a
+new paid order placed at the shop was picked up by `/cron/connect-sync` reporting `scheduled: 1`,
+imported by the ordinary worker with the shop's exact total, and four further rounds added nothing.
+`reconcile` and `webhook_health` remain Loyverse-only, which is in scope for neither this batch nor
+a source with no webhooks; the incremental window's own overlap covers missed orders.
+
+### 20.6 Two defects found while proving the corrections
+
+1. **A resolved event left its error row open for ever.** Conflicts were cleared when an event
+   finally imported; the `pos_sync_errors` row it was filed under was not. A stock balance that
+   arrived before its product (the ordering the new scheduling makes possible) therefore held a
+   healthy shop at **update_delayed** permanently. Fixed in the same statement block that clears the
+   conflict, and proven live: four stale `unmatched_product` errors moved to `resolved` the moment
+   the next balance applied.
+2. **The connect reply echoed the requested floor, not the stored one.** On a reconnect that asked
+   for less history than the connection already had, the reply said 30 days while the connection kept
+   six months. The client shows this value, so it now reports the effective floor.
+
+### 20.7 W1–W16 on the live shop — one verdict each
+
+Store `fleece-trivia-usa-involves.trycloudflare.com` (WordPress 7.2, WooCommerce 11.4.1, JOD, three
+decimals), isolated database `idrak_wootest2`, migrations 001–024, synthetic data only.
+
+| # | Verdict | Evidence |
+|---|---|---|
+| W1 | **PASS** with one nuance | Real consent screen listed four read permissions; key `permissions = read`; coverage `sales yes / catalog yes / inventory partial / cost no`; `automatic_updates: true`; six-month floor. State reads `update_delayed`, not `connected`, while two records await review — honest, by T5.2's own rule that something to act on outranks a green tick |
+| W2 | **PASS** | Order 39 placed and paid at the shop; `/cron/connect-sync` reported `scheduled: 1`; imported at 25.000 = source, `cost_known false` |
+| W3 | **PASS** | Dashboard `profit_incomplete 1, cost_coverage_pct 0.0, lines_without_cost 9 of 9, revenue_without_cost 185.1`; all three profit-bearing reports carry the incomplete-cost sentence |
+| W4 | **PASS** | Orders 28, 29, 30, 31, 40 (pending, cancelled, failed, on-hold) and 22 (processing, unpaid) are absent from `sales` |
+| W5 | **PASS** | Line-attributed refund 37 imported as `21-R37` at −14.500, order 21 intact; the two amount-only refunds stand in review (§20.4) |
+| W6 | **PASS**, convention documented | Every mapped total equals the source total to the fils. On a tax-inclusive order (38: total 12.500, source `total_tax` 1.724) IDRAK records `tax 0.000` — the tax inside the price is not separated. **Pre-existing and system-wide**: Loyverse does the same (`tax = added_tax`). Not changed. A merchant on inclusive pricing reads zero tax collected on online sales |
+| W7 | **PASS** | Order 36: coupon 0.900 deducted once — line 4.500×2, line_total 8.100, sale discount 0.000, 8.100 + 1.296 = 9.396 = source |
+| W8 | **PASS** | Managed stock follows the shop exactly (41 → 39 → 37 → 35 as the shop changed); untracked `TIN-LTD` and `TRAIN-1H` have no row at all. A sale already reflected at the source does not reduce stock again (§20.2) |
+| W9 | **PASS** | `BLEND-WHOLE` (10.000) and `BLEND-FINE` (10.500) are their own products; the parent `BLEND` is absent |
+| W10 | **PASS** | Order 39's quantity changed at the shop to 3 (total 43.500); re-read on `date_modified_gmt`, the single sale was updated in place — one row, quantity 3, total 43.500 |
+| W11 | **PASS** | Four further full rounds after the import: sales 11, items 11, products 7, stock rows 4, source records 23 — unchanged |
+| W12 | **PASS** | Both API keys deleted at the shop → queued and in-process paths both record `reconnect_required`, state `needs_reconnection`; reconnect restored the same connection (§20.3) |
+| W13 | **PASS** | `https://example.com` → 400 "No WooCommerce REST API was found at this address"; nothing stored |
+| W14 | **PASS** | Six refusals, all 400, nothing stored: loopback with a path, 192.168 private, 169.254.169.254 metadata, `::ffff:127.0.0.1`, http scheme, credentials in the URL. No success of any kind |
+| W15 | **PASS** | A second business → 409 "This store is already linked to another business"; its connection list is empty |
+| W16 | **PASS** | `updates_by: polling` throughout; no screen claims near-real-time updates; there is still nowhere to enter a webhook secret |
+
+Sixteen scenarios, sixteen verdicts, no scenario counted twice and none left implicit — which the
+first report did not manage.
+
+### 20.8 What is still not proven
+
+- **T0.1 / T0.2 stand.** This is one synthetic shop on one machine. No real merchant's catalogue,
+  no real traffic, no real webhook delivery, no real cross-source duplicate.
+- **The callback rule is still undocumented.** The reference says nothing about what WooCommerce does
+  when the callback does not answer 200. Ours answered 200 and the key survived; nothing contradicts
+  the assumption and nothing confirms it.
+- **Vercel cron registration** remains unverified: `idrak-api`'s production deployment is still `main`
+  at `a22c382`, which predates every cron entry. Until that is settled, none of the scheduling proven
+  here runs in production — and D5's whole point is that the queue, not the in-process loop, is what
+  production uses.
+- **Shipping** stays out of `sale_items` (order 25: 14.500 goods-only against the shop's 17.400).
+  Documented, unchanged, and visible to any merchant comparing the two numbers.
+- Migrations 018–024 are applied to the disposable container only. Conflict review has a screen but
+  no decision actions. `reconcile` does not run for WooCommerce. The frontend lint debt is untouched.

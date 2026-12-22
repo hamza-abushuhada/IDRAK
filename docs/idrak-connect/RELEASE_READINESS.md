@@ -112,6 +112,15 @@ scenario with no recorded evidence counts as not run.
 | W15 | Link the same store to a second IDRAK business | Refused: a store belongs to one business |
 | W16 | Watch the sync for a day | Polling only. **The UI must never claim near-real-time updates**, because no webhook secret can be entered anywhere today |
 
+### 2.3a Status: run on a synthetic shop, 2026-12-22
+
+W1–W16 were executed against a live WordPress 7.2 / WooCommerce 11.4.1 shop with synthetic data, and
+every scenario now carries exactly one verdict — all sixteen PASS, with the tax-inclusive and
+shipping conventions documented rather than changed. Five defects were found and corrected, two more
+surfaced while proving the corrections, and the whole run is written up in **HANDOFF §20**, scenario
+by scenario. That was one synthetic shop: it does not retire §2.1's requirement for a real merchant's
+store, and the scheduling it proves still depends on the Vercel verification in §5.
+
 ### 2.4 Three questions only a real store can answer
 
 1. Does WooCommerce really delete a key whose callback did not return 200? The code is written to
