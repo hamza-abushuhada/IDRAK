@@ -216,19 +216,17 @@ def _public(conn, ctx: Ctx | None = None) -> dict:
 
 
 def auto_sync_active() -> bool:
-    """True only when something really drives the queue in this deployment, so
-    the UI never promises a merchant automatic sync that nobody performs.
+    """True only when the background scheduler really runs in this deployment.
+    It never runs on serverless hosts, and POS_AUTOSYNC=0 disables it.
 
-    Two things can drive it. In-process, the background scheduler, which never
-    runs on a serverless host. On serverless, a scheduler calling
-    /integrations/cron/connect-sync from outside — Vercel Schedules does, and
-    that route refuses anyone without CRON_SECRET, so a secret long enough to
-    pass cron_authorized is what makes the claim true there.
-
-    POS_AUTOSYNC=0 stays the kill switch for both."""
-    if os.getenv("POS_AUTOSYNC", "1") == "0":
-        return False
-    return (not db.SERVERLESS) or len(os.getenv("CRON_SECRET", "")) >= 32
+    A scheduler outside the process could drive the queue just as well, and on
+    Vercel one is configured to. It is deliberately NOT counted here: holding a
+    CRON_SECRET proves only that such a caller *could* get in, never that one
+    exists and runs. Promising a merchant automatic sync that nobody performs
+    is the expensive mistake — they stop looking, and the data quietly ages.
+    Count an external scheduler once a run of it has been *observed*, by the
+    heartbeat cron_connect_sync writes, not because the config looks right."""
+    return not db.SERVERLESS and os.getenv("POS_AUTOSYNC", "1") != "0"
 
 
 @router.get("/status")
@@ -681,6 +679,9 @@ async def cron_connect_sync(request: Request):
         raise HTTPException(401, "Unauthorized")
     scheduled = await jobs.schedule_due()
     result = await jobs.run_one()
+    # A heartbeat, so that "did the scheduler actually run?" is answerable from
+    # the logs of any host. Counts and a status only, never connection details.
+    print(f"connect-sync ran: scheduled={scheduled} status={result['status']}", flush=True)
     return JSONResponse({"scheduled": scheduled, "status": result["status"]},
                         headers={"Cache-Control": "no-store"})
 

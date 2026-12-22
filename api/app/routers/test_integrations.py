@@ -215,22 +215,14 @@ class ConnectUiApiTests(unittest.TestCase):
                 patch.dict(os.environ, {"POS_AUTOSYNC": "1", "CRON_SECRET": ""}):
             self.assertTrue(self._auto_sync_active())
 
-    def test_a_scheduler_outside_the_process_counts_as_automatic(self):
-        """On Vercel the queue is driven by Schedules calling the cron route, so
-        the UI must not keep telling merchants that syncing is manual."""
+    def test_a_secret_alone_never_promises_automatic_sync(self):
+        """A CRON_SECRET says an external scheduler COULD call in, not that one
+        does. Until a run is observed, the UI must not promise automatic sync:
+        a merchant who believes it stops checking, and stale data looks fine."""
         self.as_role("cashier")
         from app.routers import integrations
-        secret = "c" * 32
         with patch.object(integrations.db, "SERVERLESS", True), \
-                patch.dict(os.environ, {"POS_AUTOSYNC": "1", "CRON_SECRET": secret}):
-            self.assertTrue(self._auto_sync_active())
-        # A secret too short for cron_authorized drives nothing, so promise nothing.
-        with patch.object(integrations.db, "SERVERLESS", True), \
-                patch.dict(os.environ, {"POS_AUTOSYNC": "1", "CRON_SECRET": "short"}):
-            self.assertFalse(self._auto_sync_active())
-        # The kill switch still wins over an external scheduler.
-        with patch.object(integrations.db, "SERVERLESS", True), \
-                patch.dict(os.environ, {"POS_AUTOSYNC": "0", "CRON_SECRET": secret}):
+                patch.dict(os.environ, {"POS_AUTOSYNC": "1", "CRON_SECRET": "c" * 32}):
             self.assertFalse(self._auto_sync_active())
 
     def test_list_hides_internals_and_account_ref_for_non_managers(self):
