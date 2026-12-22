@@ -367,3 +367,35 @@ the new one fails against the old code. The banner is gone from idrak.online.
 `7952fbf` · no runtime errors on either Vercel project · api `/health`,
 `/assistant/screens` 200 · unsigned Loyverse webhook 401 · cron route without the
 secret 401 · 16 app routes 200 in both locales, `dir="rtl"`/`"ltr"` correct.
+
+### 7.1 Scheduling, as it ended — and the one thing still unproven
+
+The Schedules entry deployed and the build accepted it, but **no scheduled run
+was ever observed**. For thirty-three minutes on production, across two full
+15-minute jitter windows, with two `auto_sync` connections whose `last_sync_at`
+was hours and days old — connections `schedule_due()` would enqueue the instant
+the route ran — `pos_jobs` stayed at **0**. On Hobby there is no way to ask
+Vercel directly: `vercel.schedule_operation.count` needs Observability Plus,
+which is Pro. Nothing was purchased.
+
+So the release ends in the conservative shape:
+
+- The two **daily** passes are back on `crons`, the mechanism this project was
+  already running one of. Daily is legal on Hobby; they lose nothing and depend
+  on nothing unproven.
+- **connect-sync stays a Schedule** at `*/15`, because that cadence is the point
+  and no cron on this plan can do it. No route is in both lists, so nothing runs
+  twice.
+- `auto_sync_active()` does **not** count `CRON_SECRET`. A secret shows a caller
+  *could* get in, never that one exists. The Connect page therefore still says
+  syncing is manual — the safe direction, since a merchant told their sales sync
+  by themselves stops looking, and stale data still looks like data.
+- `cron_connect_sync` now prints one line per run, counts only. **That is how to
+  settle this**: if `connect-sync ran: scheduled=… status=…` appears in the API's
+  runtime logs, Schedules works here, and `auto_sync_active()` can then be taught
+  to trust an observed heartbeat. If it never appears, minute-or-quarter-hour
+  sync on this plan needs either Vercel **Pro** or an external scheduler calling
+  the endpoint with the same bearer secret.
+
+Webhooks are unaffected throughout: Loyverse pushes sales as they happen, and
+"Sync now" works. What is unproven is only the unattended catch-up.
