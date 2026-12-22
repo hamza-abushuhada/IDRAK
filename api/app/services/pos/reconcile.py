@@ -97,7 +97,7 @@ async def _compare(c, org_id, connection, events: list) -> dict:
                and status='open' and external_id = any($3::text[])""",
             org_id, connection["id"], [external_id for _, external_id in wanted])
     }
-    missing, stale, conflicted = [], [], []
+    missing, stale, conflicted, settled = [], [], [], []
     for key, ev in wanted.items():
         record = stored.get(key)
         if ev.external_id in open_conflicts:
@@ -106,8 +106,45 @@ async def _compare(c, org_id, connection, events: list) -> dict:
             missing.append(ev)
         elif _is_stale(record, ev):
             stale.append(ev)
-    return {"wanted": wanted, "missing": missing, "stale": stale,
+        else:
+            # Stored, current, and nothing awaiting a decision: whatever once
+            # went wrong with this receipt has been put right.
+            settled.append(ev.external_id)
+    return {"wanted": wanted, "missing": missing, "stale": stale, "settled": settled,
             "conflicted": conflicted, "present": len(stored), "unimportable": unimportable}
+
+
+async def _clear_settled(c, org_id, connection_id, settled: list) -> int:
+    """Retire errors recorded against receipts that are now correct.
+
+    An error is a thing a merchant is asked to act on. Once the receipt it was
+    raised for is stored, current, and has no question of its own awaiting an
+    answer, there is nothing left to act on — and an unactionable error is not
+    harmless: open_errors holds the whole connection at "update delayed", so the
+    screen reports a problem the shop cannot find and cannot clear.
+
+    Production had exactly that. Receipts 1-0007 and 1-0008 were imported by
+    webhook, once each, into the right branch; a later pass re-read them while
+    branch_map was missing and refused both with unmapped_store. The mapping was
+    then settled, but the two errors could not clear: the import path clears an
+    error only when the same event imports or updates, and a receipt that is
+    already correct is skipped before it gets there — and these two had fallen
+    behind the incremental cursor, so no ordinary pass would read them again.
+    Reconciliation does read them, because it re-reads a trailing window on the
+    source's own axis. So it is reconciliation that says so.
+
+    Conflicts are deliberately left alone: a conflict is a question for a person,
+    and answering it quietly would be worse than leaving it open.
+    """
+    if not settled:
+        return 0
+    return await c.fetchval(
+        """with done as (
+             update pos_sync_errors set status='resolved', resolved_at=now()
+              where org_id=$1 and connection_id=$2 and status='open'
+                and external_id = any($3::text[])
+              returning 1)
+           select count(*) from done""", org_id, connection_id, settled) or 0
 
 
 def _is_stale(record: tuple[str, str], ev) -> bool:
@@ -137,10 +174,12 @@ async def run(connection: dict, *, now: dt.datetime | None = None) -> dict:
     events = await _source_events(connection, org_id, start)
     async with db.pool().acquire() as c:
         found = await _compare(c, org_id, connection, events)
+        cleared = await _clear_settled(c, org_id, connection["id"], found["settled"])
     recoverable = (found["missing"] + found["stale"])[:MAX_RECOVERED]
     report = {"expected": len(found["wanted"]), "present": found["present"],
               "missing": len(found["missing"]), "stale": len(found["stale"]),
-              "conflicted": len(found["conflicted"]), "recovered": 0}
+              "conflicted": len(found["conflicted"]), "recovered": 0,
+              "cleared": cleared}
     applied = {}
     if recoverable:
         applied = await pipeline.apply_events(org_id, connection, recoverable)

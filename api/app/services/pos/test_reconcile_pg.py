@@ -451,3 +451,89 @@ class WebhookHealthTests(ReconcileCase):
         row = await self.pool.fetchrow(
             "select kind, status from pos_reconcile_runs where org_id=$1", self.org)
         self.assertEqual((row["kind"], row["status"]), ("webhook_health", "healthy"))
+
+
+class SettledErrorsAreRetired(ReconcileCase):
+    """An error nobody can act on held the whole connection at "update delayed".
+
+    On production, receipts 1-0007 and 1-0008 were imported by webhook, once
+    each, into the right branch. A later pass re-read them while the connection
+    had no branch_map and refused both with unmapped_store. Once the mapping was
+    settled the two errors could not clear by any ordinary route: the import path
+    clears an error only when the same event imports or updates, a receipt that
+    is already correct is skipped before it reaches that, and both had fallen
+    behind the incremental cursor so nothing would read them again. The merchant
+    was left with two errors, a connection reporting a problem, and no way to
+    find or clear it.
+
+    Reconciliation does read them, because it re-reads a trailing window on the
+    source's own axis. So it is reconciliation that retires them.
+    """
+
+    async def _imported_receipt(self) -> str:
+        receipt = synthetic(number="1-0007", total="2.500")
+        self.receipts = [receipt]
+        await pipeline.run_sync(self.org, None, await self.connection(),
+                                trigger="webhook", initial=False)
+        return receipt["receipt_number"]
+
+    async def _open_error(self, external_id, error="unmapped_store"):
+        await self.pool.execute(
+            """insert into pos_sync_errors(org_id, connection_id, event_type, external_id, payload, error)
+               values($1,$2,'sale',$3,'{}'::jsonb,$4)""",
+            self.org, self.connection_id, external_id, error)
+
+    async def _open_errors(self) -> int:
+        return await self.pool.fetchval(
+            "select count(*) from pos_sync_errors where connection_id=$1 and status='open'",
+            self.connection_id)
+
+    async def test_a_receipt_that_is_stored_and_current_has_its_error_retired(self):
+        number = await self._imported_receipt()
+        await self._open_error(number)
+        self.assertEqual(await self._open_errors(), 1)
+        report = await self.run_reconcile()
+        self.assertEqual(report["cleared"], 1)
+        self.assertEqual(await self._open_errors(), 0)
+        row = await self.pool.fetchrow(
+            "select status, resolved_at from pos_sync_errors where external_id=$1", number)
+        self.assertEqual(row["status"], "resolved")
+        self.assertIsNotNone(row["resolved_at"])
+
+    async def test_the_sale_itself_is_not_touched(self):
+        """Retiring an error is a statement about the error, not about the books."""
+        number = await self._imported_receipt()
+        await self._open_error(number)
+        before = await self.sales()
+        await self.run_reconcile()
+        self.assertEqual(await self.sales(), before)
+        self.assertEqual(len(before), 1, "and certainly not imported a second time")
+
+    async def test_an_error_for_a_receipt_the_window_does_not_cover_is_left_open(self):
+        """Reconciliation only speaks about what it actually read."""
+        await self._imported_receipt()
+        await self._open_error("1-9999")
+        report = await self.run_reconcile()
+        self.assertEqual(report["cleared"], 0)
+        self.assertEqual(await self._open_errors(), 1)
+
+    async def test_a_receipt_still_awaiting_a_decision_keeps_its_error(self):
+        """An open conflict is a question for a person; it is not settled."""
+        number = await self._imported_receipt()
+        await self._open_error(number)
+        await self.pool.execute(
+            """insert into pos_conflicts(org_id, connection_id, kind, reason, reference_id,
+                                         status, event_type, external_id)
+               values($1,$2,'sale','possible_duplicate',$3,'open','sale',$3)""",
+            self.org, self.connection_id, number)
+        report = await self.run_reconcile()
+        self.assertEqual(report["cleared"], 0)
+        self.assertEqual(await self._open_errors(), 1)
+
+    async def test_a_missing_receipt_is_still_recovered_not_merely_declared_settled(self):
+        """The new path must not swallow a genuine gap."""
+        self.receipts = [synthetic(number="1-0042", total="5.000")]
+        report = await self.run_reconcile()
+        self.assertEqual(report["missing"], 1)
+        self.assertEqual(report["recovered"], 1)
+        self.assertEqual(report["cleared"], 0)
