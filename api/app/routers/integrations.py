@@ -10,6 +10,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 import hashlib
+import json
 import os
 
 from .. import db
@@ -441,6 +442,11 @@ class ConflictDecision(BaseModel):
     note: str | None = None
 
 
+class StoreMapIn(BaseModel):
+    store_id: str
+    branch_id: str
+
+
 class AuthorityIn(BaseModel):
     branch_id: str
     connection_id: str | None = None   # None clears the authority for that branch
@@ -500,6 +506,103 @@ async def decide_conflict(conflict_id: str, body: ConflictDecision,
     await db.audit(ctx.org_id, ctx.user.id, f"pos.conflict_{status}", "pos_conflict", conflict_id,
                    {"kind": row["kind"], "reason": row["reason"], "note": (body.note or "")[:200]})
     return {"ok": True, "status": status}
+
+
+@router.get("/connections/{conn_id}/stores")
+async def list_stores(conn_id: str, ctx: Ctx = Depends(require("view_dashboard"))):
+    """Every store this connection can see, and the branch its sales land in.
+
+    A store with no branch is not a cosmetic gap. Every sale from it is refused
+    with unmapped_store, and the sync reports a failure — correctly, because
+    IDRAK will not guess which branch a sale belongs to.
+
+    Until now there was no way to answer that question. branch_map is written
+    while connecting, and connecting deliberately skips a store that already has
+    history under the older name-matching scheme, so as not to split it. The
+    result was a connection that could never import another sale and offered
+    nobody a way to say where its sales go. This endpoint, and the POST beside
+    it, are that way.
+    """
+    row = await db.fetchrow(
+        """select id, provider_code, display_name, config from pos_connections
+           where id=$1 and org_id=$2""", conn_id, ctx.org_id)
+    if not row:
+        raise HTTPException(404, "Connection not found")
+    config = row["config"] or {}
+    if isinstance(config, str):
+        config = json.loads(config)
+    names = config.get("store_names") or {}
+    mapped = {str(k): str(v) for k, v in (config.get("branch_map") or {}).items()}
+    known = sorted(set(names) | set(config.get("allowed_store_ids") or []) | set(mapped))
+    branches = {str(b["id"]): b["name"] for b in await db.fetch(
+        "select id, name from branches where org_id=$1", ctx.org_id)}
+    held = {r["reference_id"]: r["n"] for r in await db.fetch(
+        """select reference_id, count(*) n from pos_conflicts
+           where org_id=$1 and connection_id=$2 and reason='unmapped_store' and status='open'
+           group by 1""", ctx.org_id, conn_id)}
+    return {"connection_id": conn_id, "provider_code": row["provider_code"],
+            "branches": [{"id": k, "name": v} for k, v in branches.items()],
+            "stores": [{"store_id": sid, "name": names.get(sid) or sid,
+                        "branch_id": mapped.get(sid),
+                        "branch": branches.get(mapped.get(sid) or ""),
+                        "sales_waiting": held.get(sid, 0)} for sid in known]}
+
+
+@router.post("/connections/{conn_id}/stores")
+async def map_store(conn_id: str, body: StoreMapIn,
+                    ctx: Ctx = Depends(require("manage_integrations"))):
+    """Say which branch a store's sales belong to, and let the held ones in.
+
+    Three refusals, each deliberate. A store the connection has never reported
+    is refused, so a typo cannot create a mapping that silently matches nothing.
+    A branch outside this organization is refused by the same query that reads
+    it. And remapping a store that already has sales here is refused outright:
+    moving it would split one shop's history across two branches and quietly
+    restate every total that has already been shown. Disconnect and reconnect
+    to start a store afresh.
+
+    Mapping closes the open unmapped_store conflicts for that store and queues a
+    sync, so the sales that were refused arrive without anyone pressing anything.
+    """
+    row = await db.fetchrow(
+        """select id, config, status from pos_connections
+           where id=$1 and org_id=$2 and status <> 'disconnected'""", conn_id, ctx.org_id)
+    if not row:
+        raise HTTPException(404, "Connection not found")
+    config = row["config"] or {}
+    if isinstance(config, str):
+        config = json.loads(config)
+    known = set(config.get("store_names") or {}) | set(config.get("allowed_store_ids") or [])
+    if known and body.store_id not in known:
+        raise HTTPException(404, "This connection has never reported that store")
+    branch = await db.fetchrow("select id, name from branches where id=$1 and org_id=$2",
+                               body.branch_id, ctx.org_id)
+    if not branch:
+        raise HTTPException(404, "Branch not found")
+    current = (config.get("branch_map") or {}).get(body.store_id)
+    if current and str(current) != str(body.branch_id):
+        raise HTTPException(409, "That store is already mapped. Remapping would split its history "
+                                 "across two branches; disconnect and reconnect to start it afresh.")
+    async with db.transaction() as c:
+        await c.execute(
+            """update pos_connections
+                  set config = jsonb_set(coalesce(config, '{}'::jsonb),
+                                         array['branch_map', $3::text], to_jsonb($4::text), true),
+                      last_error = null, updated_at = now()
+                where id=$1 and org_id=$2""", conn_id, ctx.org_id, body.store_id, str(body.branch_id))
+        closed = await c.fetchval(
+            """with done as (
+                 update pos_conflicts set status='resolved', resolved_at=now()
+                  where org_id=$1 and connection_id=$2 and reason='unmapped_store'
+                    and status='open' and reference_id=$3
+                 returning 1)
+               select count(*) from done""", ctx.org_id, conn_id, body.store_id)
+    await db.audit(ctx.org_id, ctx.user.id, "pos.store_mapped", "pos_connection", conn_id,
+                   {"store_id": body.store_id, "branch_id": str(body.branch_id),
+                    "conflicts_closed": closed})
+    job_id = await jobs.enqueue(ctx.org_id, conn_id, trigger="store_mapped", user_id=ctx.user.id)
+    return {"ok": True, "store_id": body.store_id, "branch_id": str(body.branch_id),
+            "branch": branch["name"], "conflicts_closed": closed, "job_id": job_id}
 
 
 @router.get("/inventory-authority")

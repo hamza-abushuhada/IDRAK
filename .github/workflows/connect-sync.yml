@@ -15,6 +15,11 @@
 # Running alongside Vercel's own entries is safe: both routes only act on work
 # that is *due*, so a second call in the same window finds nothing to do.
 #
+# A 200 is not taken as success on its own: connect-sync
+# reports what it did in the body, and this workflow fails on a run whose sync
+# refused records. A green tick over "status":"failed" is the one outcome that
+# would hide a broken sync for as long as nobody went looking.
+#
 # Two honest caveats. GitHub's scheduled triggers are best-effort and run late
 # under load, so treat */15 as "about every fifteen minutes", not a guarantee.
 # And GitHub disables scheduled workflows in a repository with no activity for
@@ -91,3 +96,23 @@ jobs:
             echo "::error::${{ steps.route.outputs.route }} returned $code"
             exit 1
           fi
+          # HTTP 200 only means the route was reached. connect-sync reports the
+          # work it did in the body, and a run that processed nothing successfully
+          # is not a success: a green tick on "status":"failed" is the one outcome
+          # that would let a broken sync go unnoticed for as long as nobody looked.
+          status=$(jq -r '.status // "none"' body.json 2>/dev/null || echo none)
+          case "$status" in
+            failed|partial)
+              echo "::error::The route ran but the sync did not: status=$status."
+              echo "::error::Records were refused. Open IDRAK Connect and look at the"
+              echo "::error::conflicts for this connection — an unmapped store is the"
+              echo "::error::usual cause, and it is resolved by naming the branch its"
+              echo "::error::sales belong to. The next run will keep failing until then."
+              exit 1 ;;
+            lost_lease)
+              echo "::warning::Another worker held the lease; nothing was done this run." ;;
+            idle|success|queued|retry|none)
+              : ;;
+            *)
+              echo "::warning::Unrecognised status: $status" ;;
+          esac
