@@ -48,7 +48,8 @@ jobs:
                          "test_reconcile", "test_reconcile_pg", "test_excel_history_pg",
                          "test_catalog", "test_catalog_pg",
                          "test_payments", "test_payments_pg",
-                         "test_woocommerce", "test_woocommerce_pg"):
+                         "test_woocommerce", "test_woocommerce_pg",
+                         "test_dedup", "test_dedup_pg"):
               tests = loader.loadTestsFromName("app.services.pos." + module)
               if not tests.countTestCases() or loader.errors:
                   raise SystemExit(f"Missing integration tests in {module}: {loader.errors}")

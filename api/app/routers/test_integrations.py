@@ -1,4 +1,5 @@
 """HTTP regressions; mocked DB only, no lifespan/background sync or credentials."""
+import inspect
 import unittest
 import os
 from unittest.mock import AsyncMock, patch
@@ -10,6 +11,7 @@ from app import db
 from app.auth import Ctx, User, org_ctx
 from app.main import app
 from app.config import settings
+from app.routers import integrations as integrations_mod
 from app.routers.integrations import _config_for
 from app.services.pos.pipeline import build_adapter
 
@@ -235,3 +237,133 @@ class ConnectUiApiTests(unittest.TestCase):
         self.assertEqual(write.call_args.args[1:], ("c1", "org", "محل وسط البلد"))
         self.assertIn("org_id=$2", write.call_args.args[0])
         self.assertNotIn("base_url", r.text)
+
+
+class ConflictReviewApiTests(unittest.TestCase):
+    """The review surface (T4.1) and the stock authority (T4.2).
+
+    What matters here is who may decide and whose data they can reach: reading is
+    a dashboard right, deciding is a manager's, and every query is bounded to the
+    caller's own organization.
+    """
+
+    def setUp(self):
+        self.pool_patch = patch.object(db, "init_pool", new_callable=AsyncMock)
+        self.pool_patch.start()
+        app.middleware_stack = None
+        self.client = TestClient(app, raise_server_exceptions=False)
+
+    def tearDown(self):
+        self.client.close()
+        app.dependency_overrides.clear()
+        self.pool_patch.stop()
+        app.middleware_stack = None
+
+    def as_role(self, role):
+        app.dependency_overrides[org_ctx] = lambda: Ctx(User("user", "user@example.org", None, False), "org", role)
+
+    def test_conflicts_are_read_for_the_callers_own_organization_only(self):
+        self.as_role("cashier")
+        with patch.object(db, "fetch", new=AsyncMock(return_value=[])) as read:
+            r = self.client.get("/integrations/conflicts")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(read.await_args.args[1], "org")
+        self.assertIn("k.org_id=$1", read.await_args.args[0])
+
+    def test_an_unknown_status_is_refused_before_any_query(self):
+        self.as_role("cashier")
+        with patch.object(db, "fetch", new=AsyncMock()) as read:
+            r = self.client.get("/integrations/conflicts?status=everything")
+        self.assertEqual(r.status_code, 400)
+        read.assert_not_awaited()
+
+    def test_the_list_length_is_bounded_however_large_the_request(self):
+        self.as_role("cashier")
+        with patch.object(db, "fetch", new=AsyncMock(return_value=[])) as read:
+            self.client.get("/integrations/conflicts?limit=100000")
+        self.assertEqual(read.await_args.args[3], 500)
+
+    def test_deciding_a_conflict_needs_a_manager(self):
+        self.as_role("cashier")
+        with patch.object(db, "fetchrow", new=AsyncMock()) as write:
+            r = self.client.post("/integrations/conflicts/k1", json={"action": "resolve"})
+        self.assertEqual(r.status_code, 403)
+        write.assert_not_awaited()
+
+    def test_an_unknown_action_changes_nothing(self):
+        self.as_role("manager")
+        with patch.object(db, "fetchrow", new=AsyncMock()) as write:
+            r = self.client.post("/integrations/conflicts/k1", json={"action": "merge"})
+        self.assertEqual(r.status_code, 400)
+        write.assert_not_awaited()
+
+    def test_a_decision_is_scoped_and_audited(self):
+        self.as_role("manager")
+        row = {"id": "k1", "kind": "sale", "reason": "possible_cross_source_duplicate",
+               "connection_id": "c1"}
+        with patch.object(db, "fetchrow", new=AsyncMock(return_value=row)) as write, \
+                patch.object(db, "audit", new=AsyncMock()) as audit:
+            r = self.client.post("/integrations/conflicts/k1", json={"action": "dismiss"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["status"], "dismissed")
+        self.assertEqual(write.await_args.args[1:], ("k1", "org", "dismissed"))
+        self.assertIn("org_id=$2", write.await_args.args[0])
+        self.assertEqual(audit.await_args.args[2], "pos.conflict_dismissed")
+
+    def test_a_conflict_of_another_business_is_not_found(self):
+        self.as_role("manager")
+        with patch.object(db, "fetchrow", new=AsyncMock(return_value=None)):
+            r = self.client.post("/integrations/conflicts/k1", json={"action": "resolve"})
+        self.assertEqual(r.status_code, 404)
+
+    def test_setting_the_stock_authority_needs_a_manager_and_a_branch_of_this_org(self):
+        self.as_role("cashier")
+        with patch.object(db, "fetchval", new=AsyncMock()) as read:
+            r = self.client.post("/integrations/inventory-authority",
+                                 json={"branch_id": "b1", "connection_id": "c1"})
+        self.assertEqual(r.status_code, 403)
+        read.assert_not_awaited()
+
+        self.as_role("manager")
+        with patch.object(db, "fetchval", new=AsyncMock(return_value=None)), \
+                patch.object(db, "execute", new=AsyncMock()) as write:
+            r = self.client.post("/integrations/inventory-authority",
+                                 json={"branch_id": "other", "connection_id": "c1"})
+        self.assertEqual(r.status_code, 404)
+        write.assert_not_awaited()
+
+    def test_an_authority_is_written_once_per_branch_and_audited(self):
+        self.as_role("manager")
+        with patch.object(db, "fetchval", new=AsyncMock(return_value="b1")), \
+                patch.object(db, "execute", new=AsyncMock()) as write, \
+                patch.object(db, "audit", new=AsyncMock()) as audit:
+            r = self.client.post("/integrations/inventory-authority",
+                                 json={"branch_id": "b1", "connection_id": "c1"})
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("on conflict (org_id, branch_id)", write.await_args.args[0])
+        self.assertEqual(write.await_args.args[1:4], ("org", "b1", "c1"))
+        self.assertEqual(audit.await_args.args[2], "pos.inventory_authority_set")
+
+    def test_clearing_the_authority_returns_the_branch_to_its_previous_behaviour(self):
+        self.as_role("manager")
+        with patch.object(db, "fetchval", new=AsyncMock(return_value="b1")), \
+                patch.object(db, "execute", new=AsyncMock()) as write, \
+                patch.object(db, "audit", new=AsyncMock()) as audit:
+            r = self.client.post("/integrations/inventory-authority",
+                                 json={"branch_id": "b1", "connection_id": None})
+        self.assertEqual(r.status_code, 200)
+        self.assertIsNone(r.json()["authority"])
+        self.assertIn("delete from pos_inventory_authority", write.await_args.args[0])
+        self.assertEqual(audit.await_args.args[2], "pos.inventory_authority_cleared")
+
+    def test_a_disconnected_connection_cannot_be_made_the_authority(self):
+        self.as_role("manager")
+        self.assertIn("status<>'disconnected'", inspect.getsource(integrations_mod.set_authority))
+
+    def test_observed_stock_is_only_for_a_connection_of_this_org(self):
+        self.as_role("cashier")
+        with patch.object(db, "fetchval", new=AsyncMock(return_value=None)), \
+                patch.object(db, "fetch", new=AsyncMock()) as read:
+            r = self.client.get("/integrations/connections/c1/observed-stock")
+        self.assertEqual(r.status_code, 404)
+        read.assert_not_awaited()
