@@ -323,3 +323,47 @@ A read-only check of the project showed `idrak-api`'s live production deployment
 **`main` at `a22c382`**, which carries a single daily cron entry and none of the Connect schedules.
 
 **Before release, verify in this order:**
+---
+
+## 7. The release, as it actually happened — 2026-12-22
+
+Deployed **7952fbf** (which carries 1358dd0 and everything before it). `main` was
+fast-forwarded from `feature/idrak-connect-expansion`; nothing existed on `main`
+that was not already in the branch, so no other team's work was touched.
+
+**Database.** Production stood at 017; **018–025 applied** with the project's own
+runner, one transaction per file. Rehearsed first on a byte-exact restored copy of
+production, where 025 removed the same two rows it removed in production. After:
+`inventory_levels` 1592 → 1590, both removed rows negative and both preserved in
+`connect_repair.inventory_levels_025_backup`; `sales` 142,133, `sale_items`
+372,832, `products` 545 — unchanged, as they must be.
+
+**The rollback point.** Supabase holds **no backup** for this project and PITR is
+off, so the only recovery point is the one taken here:
+`.diagnostics/pre-connect-migration-backup-20261222T170956Z` — 50 tables,
+599,548 rows, AESGCM-encrypted under a DPAPI-wrapped key — **restored into a local
+PostgreSQL 17 and verified table by table**, every row count matching. Only the 12
+foreign keys that point at `auth.users` cannot apply in a bare container; their
+DDL is in the bundle.
+
+Two straightforward methods failed first and are recorded so nobody repeats them:
+`pg_dump` and the repo's `recovery_stream.py` both die on `sale_items`, because the
+Supabase pooler closes a long COPY from this machine ("SSL connection has been
+closed unexpectedly"), and the direct host does not resolve. Small keyset chunks
+on fresh connections, with retries, work.
+
+**Scheduling.** `crons` → `schedules`, as §5 records. A production deployment
+accepted the file, which a `* * * * *` cron on Hobby would have refused.
+
+**One defect, found on production and fixed there.** With Schedules driving the
+queue, the Connect page still said *"Syncing is manual in this environment"*:
+`auto_sync_active()` only ever asked whether the **in-process** scheduler was
+running, which is never true on serverless. It now also accepts a scheduler
+outside the process, which must hold a `CRON_SECRET` long enough for
+`cron_authorized`; `POS_AUTOSYNC=0` still silences both. Two tests cover it, and
+the new one fails against the old code. The banner is gone from idrak.online.
+
+**Checks:** 1110 backend tests OK · 12 web UI promises OK · GitHub CI green on
+`7952fbf` · no runtime errors on either Vercel project · api `/health`,
+`/assistant/screens` 200 · unsigned Loyverse webhook 401 · cron route without the
+secret 401 · 16 app routes 200 in both locales, `dir="rtl"`/`"ltr"` correct.
