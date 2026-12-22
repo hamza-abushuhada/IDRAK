@@ -367,3 +367,74 @@ class ConflictReviewApiTests(unittest.TestCase):
             r = self.client.get("/integrations/connections/c1/observed-stock")
         self.assertEqual(r.status_code, 404)
         read.assert_not_awaited()
+
+
+class HonestStateApiTests(unittest.TestCase):
+    """T5.2 at the boundary: what a browser is actually handed per connection."""
+
+    def setUp(self):
+        self.pool_patch = patch.object(db, "init_pool", new_callable=AsyncMock)
+        self.pool_patch.start()
+        app.middleware_stack = None
+        self.client = TestClient(app, raise_server_exceptions=False)
+
+    def tearDown(self):
+        self.client.close()
+        app.dependency_overrides.clear()
+        self.pool_patch.stop()
+        app.middleware_stack = None
+
+    def as_role(self, role):
+        app.dependency_overrides[org_ctx] = lambda: Ctx(User("user", "user@example.org", None, False), "org", role)
+
+    def _row(self, **over):
+        row = {"id": "c1", "provider_code": "woocommerce", "display_name": "Shop",
+               "status": "connected", "last_error": None, "last_success_at": None,
+               "sync_count": 3, "open_errors": 0, "account_ref": "https://shop.example.test",
+               "created_at": None, "cursor": "secret-cursor",
+               "config": {"auto_sync": True, "access_token": "never-show-me"},
+               "permissions": {"capabilities": {"sales": True}, "needs_reconsent": True},
+               "running": False}
+        return {**row, **over}
+
+    def test_each_connection_carries_its_state_and_coverage(self):
+        self.as_role("owner")
+        with patch.object(db, "fetch", new=AsyncMock(return_value=[self._row()])):
+            r = self.client.get("/integrations/connections")
+        detail = r.json()[0]["status_detail"]
+        self.assertIn(detail["state"], ("connected", "syncing", "update_delayed",
+                                        "needs_reconnection", "disconnected"))
+        self.assertIn("cost", detail["unavailable"])
+        self.assertEqual(detail["updates_by"], "polling")
+
+    def test_the_browser_is_never_handed_a_token_a_cursor_or_a_percentage(self):
+        self.as_role("owner")
+        with patch.object(db, "fetch", new=AsyncMock(return_value=[self._row()])):
+            body = self.client.get("/integrations/connections").text
+        for secret in ("never-show-me", "secret-cursor"):
+            self.assertNotIn(secret, body)
+        self.assertNotIn("percent", body.lower())
+
+    def test_a_leased_job_makes_the_state_say_syncing(self):
+        self.as_role("owner")
+        row = self._row(running=True, last_success_at=None,
+                        permissions={"capabilities": {"sales": True}, "needs_reconsent": False})
+        with patch.object(db, "fetch", new=AsyncMock(return_value=[row])):
+            r = self.client.get("/integrations/connections")
+        self.assertEqual(r.json()[0]["status_detail"]["state"], "syncing")
+
+    def test_the_live_job_probe_is_fenced_on_the_lease_not_merely_on_the_row(self):
+        self.as_role("owner")
+        with patch.object(db, "fetch", new=AsyncMock(return_value=[])) as read:
+            self.client.get("/integrations/connections")
+        sql = read.await_args.args[0]
+        self.assertIn("state='leased'", sql)
+        self.assertIn("lease_until > clock_timestamp()", sql)
+
+    def test_a_cashier_sees_the_state_but_not_the_granted_scope_list(self):
+        self.as_role("cashier")
+        with patch.object(db, "fetch", new=AsyncMock(return_value=[self._row()])):
+            row = self.client.get("/integrations/connections").json()[0]
+        self.assertIn("status_detail", row)
+        self.assertNotIn("permissions", row)
+        self.assertNotIn("account_ref", row)

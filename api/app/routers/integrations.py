@@ -17,6 +17,7 @@ from ..auth import Ctx, require
 from ..services.pos import jobs, pipeline, registry
 from ..services.pos import pairing
 from ..services.pos import autosync
+from ..services.pos import coverage
 from ..services.pos import loyverse_oauth, woocommerce_auth
 from ..services.pos import store_key
 
@@ -195,6 +196,17 @@ def _public(conn, ctx: Ctx | None = None) -> dict:
         out.pop("account_ref", None)
     # Honest per-connection flag: true only when sales really sync without "Sync now".
     out["auto_sync_effective"] = bool((auto_sync_active() and cfg.get("auto_sync")) or autosync.effective(dict(conn)))
+    # T5.2: one of the four states and what this link really covers, derived from
+    # the granted consent, the live job rows and the recorded errors. Never a
+    # percentage, and never a zero standing in for something unavailable.
+    running = bool(out.pop("running", None))
+    out["status_detail"] = coverage.summary(
+        dict(conn), running=running, open_errors=int(out.get("open_errors") or 0),
+        permissions=out.get("permissions"))
+    # The merchant sees what the link covers; the raw scope strings stay a
+    # manager's detail, behind the same gate as the source account reference.
+    if ctx is not None and not ctx.can("manage_integrations"):
+        out.pop("permissions", None)
     return out
 
 
@@ -248,7 +260,9 @@ async def list_connections(ctx: Ctx = Depends(require("view_dashboard"))):
     rows = await db.fetch(
         f"""select {_CONN_COLS},
                   p.name as provider_name, p.name_ar as provider_name_ar, p.category as provider_category,
-                  (select count(*) from pos_sync_errors e where e.connection_id=c.id and e.status='open') open_errors
+                  (select count(*) from pos_sync_errors e where e.connection_id=c.id and e.status='open') open_errors,
+                  (select true from pos_jobs j where j.connection_id=c.id and j.state='leased'
+                     and j.lease_until > clock_timestamp() limit 1) running
            from pos_connections c join pos_providers p on p.code=c.provider_code
            where c.org_id=$1 and c.removed_at is null order by c.created_at desc""", ctx.org_id)
     return [_public(r, ctx) for r in rows]
@@ -729,6 +743,9 @@ async def _detail(conn_id: str, org_id: str) -> dict | None:
         "select count(*) from pos_sync_errors where connection_id=$1 and status='open'", conn_id)
     conn["sales_count"] = await db.fetchval(
         "select count(*) from sales where pos_connection_id=$1 and org_id=$2", conn_id, org_id)
+    conn["running"] = bool(await db.fetchval(
+        """select true from pos_jobs where connection_id=$1 and state='leased'
+             and lease_until > clock_timestamp() limit 1""", conn_id))
     if conn["provider_code"] == "loyverse":
         # What this consent actually permits, so the client is told to reconnect
         # instead of meeting a 403 it cannot interpret (T2.1).
