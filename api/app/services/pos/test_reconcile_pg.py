@@ -537,3 +537,29 @@ class SettledErrorsAreRetired(ReconcileCase):
         self.assertEqual(report["missing"], 1)
         self.assertEqual(report["recovered"], 1)
         self.assertEqual(report["cleared"], 0)
+
+
+class TheWindowItReportsIsTheWindowItRead(ReconcileCase):
+    """A leased pass must still read the whole trailing window.
+
+    fetch_changes walks the source one window at a time, and a worker's lease
+    stops it after the first. Reconciliation's window is twice that, so a leased
+    pass read the older day only: production's run reported window_start two days
+    back, expected 0, status healthy — for a connection with four receipts in the
+    day it did not read. "Healthy" has to mean looked at.
+    """
+
+    async def test_a_receipt_in_the_second_day_of_the_window_is_seen(self):
+        recent = synthetic(receipt_number='1-0099',
+                           receipt_date='2020-06-24T09:00:00.000Z',
+                           updated_at='2020-06-24T09:00:05.000Z')
+        self.receipts = [recent]
+        # Already imported, so the pass has nothing to recover and the lease is
+        # never fenced: what is under test is whether the receipt was read.
+        await pipeline.run_sync(str(self.org), None, await self.connection(), trigger='webhook')
+
+        leased = {**await self.connection(), '_queue_lease': {'id': uuid.uuid4(), 'token': uuid.uuid4()}}
+        report = (await reconcile.run(leased))['report']
+        self.assertEqual(report['expected'], 1, 'the second day of the window was read')
+        self.assertEqual(report['present'], 1)
+        self.assertEqual(report['missing'], 0)

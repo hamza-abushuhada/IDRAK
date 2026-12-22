@@ -59,6 +59,16 @@ async def _source_events(connection: dict, org_id: str, start: dt.datetime) -> l
     from . import pipeline
 
     adapter = await pipeline._adapter_for(connection, org_id)
+    # A worker's lease narrows the adapter to one window per run, so the queue
+    # cannot be starved by one busy shop. Reconciliation must not inherit that:
+    # its window is two days and a source window is one, so a leased pass read
+    # the older day, found nothing, and filed the shop as healthy without having
+    # looked at the day the merchant is actually selling in. Production filed
+    # exactly that report — expected 0 for a shop with four receipts that
+    # afternoon. The pass stays bounded by its own window, by MAX_RECOVERED and
+    # by the rate budget, which the lease keeps charging either way.
+    if hasattr(adapter, "single_window"):
+        adapter.single_window = False
     ctx = AdapterContext(org_id=org_id, config=connection.get("config") or {},
                          cursor={"updated_at_min": start.strftime("%Y-%m-%dT%H:%M:%S.") + f"{start.microsecond // 1000:03d}Z"})
     events, _ = await anyio.to_thread.run_sync(lambda: adapter.fetch_changes(ctx))
