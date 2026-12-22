@@ -444,10 +444,22 @@ class BackwardCompatibilityTests(StoreCase):
         for table in ('sales', 'sale_items', 'inventory_levels', 'products', 'pos_source_records'):
             self.assertEqual(await self.pool.fetchval(f'select count(*) from {table}'), 0, table)
 
-    async def test_the_provider_is_catalogued_but_not_offered(self):
+    async def test_the_catalogue_row_agrees_with_the_connector(self):
+        """This test used to assert the opposite, and that is how it got out.
+
+        While WooCommerce was being built, the row said coming_soon and
+        is_implemented false, and this test pinned it there. The connector was
+        finished, configured and linking real stores, and the row — and this
+        test — still said it was not offered, which is what a merchant
+        inspecting the production providers API was told. Migration 026 brings
+        the row into line; the API derives the answer regardless, so what this
+        now checks is that the stored copy no longer contradicts the code.
+        """
         row = await self.pool.fetchrow("select * from pos_providers where code='woocommerce'")
-        self.assertEqual(row['status'], 'coming_soon')
-        self.assertFalse(row['is_implemented'])
+        self.assertTrue(row['is_implemented'])
+        self.assertEqual(row['status'], 'available')
+        self.assertFalse(row['internal'], 'WooCommerce is a merchant system, not IDRAK test tooling')
+        self.assertTrue(row['capabilities']['inventory'])
 
 
 if __name__ == '__main__':
