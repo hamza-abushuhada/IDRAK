@@ -681,7 +681,10 @@ async def cron_connect_sync(request: Request):
     result = await jobs.run_one()
     # A heartbeat, so that "did the scheduler actually run?" is answerable from
     # the logs of any host. Counts and a status only, never connection details.
-    print(f"connect-sync ran: scheduled={scheduled} status={result['status']}", flush=True)
+    # The caller is named because two schedulers may be configured at once, and
+    # "something ran" is not the same answer as "this one ran".
+    caller = (request.headers.get("user-agent") or "unknown")[:40]
+    print(f"connect-sync ran: scheduled={scheduled} status={result['status']} caller={caller}", flush=True)
     return JSONResponse({"scheduled": scheduled, "status": result["status"]},
                         headers={"Cache-Control": "no-store"})
 

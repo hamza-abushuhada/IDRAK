@@ -1,0 +1,86 @@
+# Drives IDRAK Connect's scheduled work from GitHub Actions.
+#
+# Why not Vercel: the project declares both a legacy `crons` pair and a
+# `schedules` entry in api/vercel.json, and across more than an hour of
+# observation — two independent methods, pos_jobs and the route's own heartbeat —
+# no scheduled run was ever seen. Whether those entries registered cannot be
+# checked from here: no Vercel MCP tool covers Schedules, and the CLI identity
+# available has no access to the team that owns production.
+#
+# This workflow is a scheduler whose every run IS checkable, by anyone, in the
+# repository's own Actions tab. It calls the same authenticated routes Vercel
+# would have called, with the same Bearer CRON_SECRET, so it needs no
+# application change and nothing about the API is loosened for it.
+#
+# Running alongside Vercel's own entries is safe: both routes only act on work
+# that is *due*, so a second call in the same window finds nothing to do.
+#
+# Two honest caveats. GitHub's scheduled triggers are best-effort and run late
+# under load, so treat */15 as "about every fifteen minutes", not a guarantee.
+# And GitHub disables scheduled workflows in a repository with no activity for
+# 60 days; a push, or pressing "Run workflow", revives them.
+
+name: Connect scheduler
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"   # sync: pull what is due, work one job
+    - cron: "20 2 * * *"     # maintenance: reconciliation and webhook health
+    - cron: "15 3 * * *"     # catch-up: API-key stores nobody has visited
+  workflow_dispatch:
+    inputs:
+      endpoint:
+        description: "Which route to call"
+        required: true
+        default: connect-sync
+        type: choice
+        options: [connect-sync, connect-maintenance, store-catch-up]
+
+concurrency:
+  group: connect-scheduler
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  call:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Pick the route for this trigger
+        id: route
+        run: |
+          case "${{ github.event.schedule }}" in
+            "20 2 * * *") route=connect-maintenance ;;
+            "15 3 * * *") route=store-catch-up ;;
+            "*/15 * * * *") route=connect-sync ;;
+            *) route="${{ inputs.endpoint || 'connect-sync' }}" ;;
+          esac
+          echo "route=$route" >> "$GITHUB_OUTPUT"
+          echo "Calling $route"
+
+      - name: Call it
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          API: ${{ vars.IDRAK_API_URL || 'https://api.idrak.online' }}
+        run: |
+          if [ -z "$CRON_SECRET" ]; then
+            echo "::error::CRON_SECRET is not set for this repository."
+            exit 1
+          fi
+          # -sS keeps curl quiet but still reports errors; the secret is passed
+          # through a header file so it never reaches the process list or the log.
+          printf 'Authorization: Bearer %s\n' "$CRON_SECRET" > auth.txt
+          code=$(curl -sS -o body.json -w '%{http_code}' \
+                   --max-time 290 --retry 2 --retry-delay 5 --retry-connrefused \
+                   -H @auth.txt "$API/integrations/cron/${{ steps.route.outputs.route }}")
+          rm -f auth.txt
+          echo "HTTP $code"
+          echo "--- response ---"
+          cat body.json || true
+          echo
+          if [ "$code" != "200" ]; then
+            echo "::error::${{ steps.route.outputs.route }} returned $code"
+            exit 1
+          fi

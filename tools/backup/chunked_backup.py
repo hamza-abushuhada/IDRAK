@@ -149,7 +149,7 @@ async def main():
     (OUT / 'bundle-key.dpapi').write_bytes(protect(key))
     manifest = {'taken_utc': STAMP, 'bytes': len(archive), 'sha256': hashlib.sha256(archive).hexdigest(),
                 'tables': len(meta['tables']), 'rows': sum(t['copied'] for t in meta['tables']),
-                'encrypted': True, 'purpose': 'rollback point for Connect migrations 018-025'}
+                'encrypted': True, 'purpose': 'rollback point: ' + TAG}
     (OUT / 'manifest.json').write_text(json.dumps(manifest, indent=2))
     print('BACKUP_DIR', OUT, flush=True)
     print('BACKUP_OK', json.dumps(manifest), flush=True)
