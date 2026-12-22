@@ -57,6 +57,15 @@ jobs:
               tests = loader.loadTestsFromName("app.services.pos." + module)
               if not tests.countTestCases() or loader.errors:
                   raise SystemExit(f"Missing integration tests in {module}: {loader.errors}")
+          # The defects a real WooCommerce store found (2026-12-22). Named one by
+          # one, so a regression cannot be lost by deleting a class and leaving a
+          # module that still loads.
+          for case in ("LinkedStoreImportsRegressions", "StockTheSourceOwnsRegressions",
+                       "RevokedKeyRegressions", "AmountOnlyRefundRegressions",
+                       "AutomaticSchedulingRegressions"):
+              tests = loader.loadTestsFromName("app.services.pos.test_woocommerce_pg." + case)
+              if not tests.countTestCases() or loader.errors:
+                  raise SystemExit(f"Missing real-store regression tests: {case} {loader.errors}")
           for module in ("app.routers.test_engine_parity",):
               tests = loader.loadTestsFromName(module)
               if not tests.countTestCases() or loader.errors:

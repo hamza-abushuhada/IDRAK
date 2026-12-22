@@ -57,6 +57,9 @@ function useReasonText() {
       case "cross_source_duplicate_linked":
         return tx("Matched to a sale another system had already recorded, so it was linked instead of counted twice.",
           "انطابقت مع بيعة سجّلها نظام ثاني من قبل، فانربطت بدل ما تنعدّ مرّتين.");
+      case "refund_without_lines":
+        return tx("This refund was recorded as an amount, without saying which items it covers, so it was not taken off any product. Re-enter it in your store against the items refunded.",
+          "هذا الاسترجاع متسجّل كمبلغ بس، بدون تحديد أي أصناف، فما انحسم من أي صنف. أعِد إدخاله في متجرك على الأصناف المسترجعة.");
       case "excel_owned_sale":
         return tx("This sale came from your own file import, so Connect did not change it.",
           "هذه البيعة جاية من ملفك المستورد، فما غيّرها Connect.");
