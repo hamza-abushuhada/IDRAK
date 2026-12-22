@@ -372,12 +372,18 @@ async def run_one(org_id=None, connection_id=None) -> dict:
         return {"status": "lost_lease"}
 
 
-async def run_maintenance_one() -> dict:
+async def run_maintenance_one(kinds=BACKGROUND_KINDS, org_id=None, connection_id=None) -> dict:
     """Claim and run one background pass — reconcile, webhook health, catalogue or
-    inventory — fenced exactly like a sync window."""
+    inventory — fenced exactly like a sync window.
+
+    `kinds` narrows which of them this caller is working. The daily pass takes all
+    four; the sync route takes the two streams, because a shop's catalogue and
+    stock are part of what it means for a shop to be synchronised and should not
+    wait a day behind reconciliation.
+    """
     from . import reconcile as maintenance
 
-    job = await claim(kinds=BACKGROUND_KINDS)
+    job = await claim(org_id, connection_id, kinds=kinds)
     if not job:
         return {"status": "idle"}
     connection = job["connection"]
@@ -410,12 +416,62 @@ async def run_maintenance_one() -> dict:
     return {**outcome, "kind": job["kind"], "report": result.get("report")}
 
 
-async def run_maintenance(limit: int = 10, budget_seconds: float = 120) -> dict:
-    """Work the maintenance queue within one invocation's budget."""
+async def run_due(limit: int = 10, budget_seconds: float = 120) -> dict:
+    """Work the sync queue within one invocation's budget.
+
+    One job per invocation was the shape of this route while the queue held one
+    connection, and it does not scale. The claim takes the oldest job first, so
+    on a fifteen-minute cadence the whole platform drained four connections an
+    hour, and a shop that had just connected waited behind every older job in the
+    queue — showing "never synchronised", which is exactly what it was. A shop
+    with no webhook, which is every WooCommerce shop, since a read-only key
+    cannot register one, has nothing else to fall back on.
+
+    Maintenance has always drained its queue this way. Sync now does too, with
+    the same fencing: each job is claimed, leased and finished on its own, so a
+    longer loop takes no more risk than a single pass repeated.
+    """
+    started = time.monotonic()
+    done = failed = retried = succeeded = 0
+    while done < limit and time.monotonic() - started < budget_seconds:
+        outcome = await run_one()
+        state = outcome["status"]
+        if state == "idle":
+            break
+        done += 1
+        if state in ("failed", "partial"):
+            failed += 1
+        elif state == "retry":
+            retried += 1
+        elif state in ("success", "queued"):
+            succeeded += 1
+        if state == "lost_lease":
+            # Another worker holds the queue. Stop rather than race it.
+            break
+    # A window that refused records is never reported as a success, and a window
+    # in which every shop only earned a retry is not one either.
+    if failed:
+        status = "failed"
+    elif succeeded:
+        status = "success"
+    elif retried:
+        status = "retry"
+    else:
+        status = "idle"
+    return {"processed": done, "failed": failed, "retried": retried, "status": status}
+
+
+async def run_maintenance(limit: int = 10, budget_seconds: float = 120,
+                          kinds=BACKGROUND_KINDS, org_id=None, connection_id=None) -> dict:
+    """Work the maintenance queue within one invocation's budget.
+
+    Scoped to one connection, this is how a shop that has just been connected
+    gets its catalogue and stock without waiting for a global caller.
+    """
     started = time.monotonic()
     done, reports = 0, []
     while done < limit and time.monotonic() - started < budget_seconds:
-        outcome = await run_maintenance_one()
+        outcome = await run_maintenance_one(kinds, org_id, connection_id)
         if outcome["status"] == "idle":
             break
         done += 1

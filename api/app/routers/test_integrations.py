@@ -482,3 +482,66 @@ class HonestStateApiTests(unittest.TestCase):
         self.assertIn("status_detail", row)
         self.assertNotIn("permissions", row)
         self.assertNotIn("account_ref", row)
+
+
+class ConnectingAShopStartsItsImport(unittest.TestCase):
+    """A shop that has just connected must not sit in the queue waiting for a
+    global caller.
+
+    Production: a WooCommerce store authorised at 22:28, its Test Connection
+    green, three jobs queued — incremental, catalogue, inventory — none ever
+    claimed, and the screen reading "never synchronised", which was the truth.
+    The Loyverse flow has always started its own first pass from this endpoint;
+    the WooCommerce flow queued the work and started nothing. A WooCommerce shop
+    has no second path: a read-only key cannot register a webhook in the
+    merchant's store, so polling is the only way its orders ever arrive.
+    """
+
+    def setUp(self):
+        self.ctx = Ctx(User("user", "user@example.org", None, False), "org", "manager")
+        app.dependency_overrides[org_ctx] = lambda: self.ctx
+        self.pool_patch = patch.object(db, "init_pool", new_callable=AsyncMock)
+        self.pool_patch.start()
+        app.middleware_stack = None
+        self.client = TestClient(app, raise_server_exceptions=False)
+
+    def tearDown(self):
+        self.client.close()
+        app.dependency_overrides.clear()
+        self.pool_patch.stop()
+        app.middleware_stack = None
+
+    def _connect(self, finish_result):
+        from app.services.pos import woocommerce_auth
+        with patch.object(woocommerce_auth, "finish", new=AsyncMock(return_value=finish_result)), \
+             patch.object(integrations_mod.jobs, "run_one", new=AsyncMock(return_value={"status": "success"})) as one, \
+             patch.object(integrations_mod.jobs, "run_maintenance", new=AsyncMock(return_value={"processed": 2})) as streams:
+            response = self.client.post("/integrations/woocommerce/connect", json={"intent": "signed-intent"})
+        return response, one, streams
+
+    def test_the_first_sales_pass_is_started_for_this_connection(self):
+        response, one, _ = self._connect({"connection_id": "conn-1", "currency": "JOD"})
+        self.assertEqual(response.status_code, 200)
+        one.assert_awaited_once_with("org", "conn-1")
+
+    def test_the_catalogue_and_stock_are_started_too_and_go_first(self):
+        """Otherwise they wait for the daily maintenance pass — a day of a new
+        shop showing none of its own products."""
+        response, one, streams = self._connect({"connection_id": "conn-1", "currency": "JOD"})
+        self.assertEqual(response.status_code, 200)
+        streams.assert_awaited_once()
+        self.assertEqual(streams.await_args.args[2], integrations_mod.jobs.STREAM_KINDS)
+        self.assertEqual(streams.await_args.args[3:], ("org", "conn-1"))
+        self.assertTrue(streams.await_args_list[0].args, "streams are scoped, never global")
+
+    def test_the_work_is_scoped_to_the_shop_that_just_connected(self):
+        """A connect must never drain another tenant's queue."""
+        _, one, streams = self._connect({"connection_id": "conn-1", "currency": "JOD"})
+        self.assertEqual(one.await_args.args[0], "org")
+        self.assertEqual(streams.await_args.args[3], "org")
+
+    def test_a_connect_that_returned_no_connection_starts_nothing(self):
+        response, one, streams = self._connect({"error": "something"})
+        self.assertEqual(response.status_code, 200)
+        one.assert_not_awaited()
+        streams.assert_not_awaited()

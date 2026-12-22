@@ -116,12 +116,31 @@ async def woocommerce_callback(request: Request):
 
 
 @router.post('/woocommerce/connect')
-async def woocommerce_connect(body: WooFinishIn, ctx: Ctx = Depends(require("manage_integrations"))):
-    """The owner is back from their store: check the key's currency and connect."""
-    return JSONResponse(await woocommerce_auth.finish(body.intent, ctx,
-                                                      import_months=body.import_months,
-                                                      import_since=body.import_since),
-                        headers={'Cache-Control': 'no-store'})
+async def woocommerce_connect(body: WooFinishIn, background: BackgroundTasks,
+                              ctx: Ctx = Depends(require("manage_integrations"))):
+    """The owner is back from their store: check the key's currency and connect.
+
+    Then start what connecting queued, exactly as the Loyverse flow does. Without
+    this the three jobs sat in the queue until some global caller arrived, and a
+    WooCommerce shop has nothing else: IDRAK holds a read-only key, which cannot
+    register a webhook in the merchant's store, so polling is the only way its
+    orders ever arrive. Production showed the result — a shop connected and
+    verified at 22:28, three jobs queued, none claimed, and a screen that read
+    "never synchronised" because it truly never had been.
+
+    The catalogue and stock go first: a sale is attributed to a product, and the
+    balance of record comes from the store. Both run after the response is sent,
+    through the ordinary claim and lease, so a global caller arriving at the same
+    moment finds the work already held rather than doing it twice.
+    """
+    result = await woocommerce_auth.finish(body.intent, ctx,
+                                           import_months=body.import_months,
+                                           import_since=body.import_since)
+    conn_id = result.get('connection_id')
+    if conn_id:
+        background.add_task(jobs.run_maintenance, 2, 60, jobs.STREAM_KINDS, ctx.org_id, conn_id)
+        background.add_task(jobs.run_one, ctx.org_id, conn_id)
+    return JSONResponse(result, headers={'Cache-Control': 'no-store'})
 
 
 @router.post('/loyverse/webhook')
@@ -877,14 +896,22 @@ async def cron_connect_sync(request: Request):
     if not store_key.cron_authorized(request.headers.get("authorization")):
         raise HTTPException(401, "Unauthorized")
     scheduled = await jobs.schedule_due()
-    result = await jobs.run_one()
+    # Drain, do not sip. The sales queue first: a shop's orders are what it came
+    # for. Then the catalogue and stock streams with what budget is left, because
+    # a shop that has just connected has those queued too and they would
+    # otherwise wait for the daily maintenance pass — up to a day of a new shop
+    # reading "never synchronised" with its own products still missing.
+    result = await jobs.run_due()
+    streams = await jobs.run_maintenance(limit=4, budget_seconds=60, kinds=jobs.STREAM_KINDS)
     # A heartbeat, so that "did the scheduler actually run?" is answerable from
     # the logs of any host. Counts and a status only, never connection details.
     # The caller is named because two schedulers may be configured at once, and
     # "something ran" is not the same answer as "this one ran".
     caller = (request.headers.get("user-agent") or "unknown")[:40]
-    print(f"connect-sync ran: scheduled={scheduled} status={result['status']} caller={caller}", flush=True)
-    return JSONResponse({"scheduled": scheduled, "status": result["status"]},
+    print(f"connect-sync ran: scheduled={scheduled} synced={result['processed']} "
+          f"streams={streams['processed']} status={result['status']} caller={caller}", flush=True)
+    return JSONResponse({"scheduled": scheduled, "synced": result["processed"],
+                         "streams": streams["processed"], "status": result["status"]},
                         headers={"Cache-Control": "no-store"})
 
 
