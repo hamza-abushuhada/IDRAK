@@ -929,3 +929,117 @@ only thing that could ever give an online sale its true cost as at the sale date
   path. Stage 5, or a small endpoint once the cost policy settles.
 - **Snapshot ordering depends on the source's clock** (§14.2).
 - **Frontend lint debt** — stale generated output plus 22 pre-existing source findings.
+
+---
+
+## 17. Batch 7 status — the cost policy, T4.1 and T4.2 (2026-12-22)
+
+Owner's decision carried into code: **unknown historical costs are recorded as unknown**, not
+invented and not a reason to withhold a sale. Nothing in the financial engine changed.
+
+### 17.1 The cost policy, as built
+
+`sale_items.cost_known boolean not null default true` (migration 024) is the whole of it. Three
+things make it safe:
+
+1. **The backfill.** `update sale_items set cost_known = false where unit_cost = 0` runs in the same
+   migration, so the default cannot promote the existing missing-cost population to "known". A row
+   that had no cost before still has none now, by exactly the definition the reports already used.
+2. **Nothing computes money from it.** `v_sale_lines.gross_profit`, every COGS sum, the margin
+   views and the Excel-owned paths are untouched, character for character. `cost_known` is read
+   only where coverage is *counted*: `reports.missing_cost` (which already meant "no cost
+   recorded", via `unit_cost = 0`) now counts `unit_cost = 0 or not cost_known`, and
+   `insights.headline` gained `lines_without_cost`, `cost_lines`, `revenue_without_cost`,
+   `cost_coverage_pct` and `profit_incomplete` as *additional* keys. No existing column moved.
+3. **The pipeline never invents a cost.** A line with `cost_known=False` passes `cost=None` to the
+   identity resolver, so the product's own cost is left alone — neither zero nor today's figure is
+   written as a historical cost. `pipeline.SALES_BLOCKED` is now empty: the chokepoint stays as a
+   single place to hold a provider again, but no provider is held, and WooCommerce orders import.
+
+**Where the owner is told.** `reports/builders.py` already says, bilingually, "N of M sale lines
+carry no cost … Profit on those lines is overstated by whatever the goods actually cost" — that
+disclosure now covers WooCommerce lines without a word changing. The dashboard carries
+`profit_incomplete` and `cost_coverage_pct`. `assistant.SCHEMA_DOC` gained `cost_known` and a rule
+that a profit, margin or "most profitable" answer touching such lines must state the incompleteness
+and must **not** be presented as a finding or a recommendation.
+
+**Stated limitation.** Per-row *estimated* cost is still not recorded anywhere: the file importer
+counts estimates in its import statistics only. So `cost_known=true` means "a cost was recorded",
+not "a cost was recorded for this sale on its own date". Building that distinction means a product
+cost history, which the brief rules out. Nothing here makes it harder to add later.
+
+### 17.2 T4.1 — cross-source duplicates and conflict review
+
+`dedup.py` is pure and database-free. A fingerprint comes from strong evidence only: either an
+order number the owner has told us both systems carry (`config.order_ref_field`, limited to
+`invoice_number` or `customer_external_id` — fields every sale has), or **all** of the same moment
+within 30 minutes, the same total to the fils, the same customer contact (email, else phone,
+digits only; never a name) and the same multiset of SKUs or barcodes with quantities. A line with
+neither SKU nor barcode disqualifies the whole sale. A walk-in with no contact is never matched.
+
+- **Off by default.** `config.shares_orders` must be exactly `true`. Silence means two separate
+  businesses to the owner, and nothing is compared.
+- **First source wins.** `_linked_duplicate` runs *before* the sale is written, so the second
+  arrival never becomes a sale that has to be taken back: its source record points at the existing
+  sale (idempotent on replay) and a `cross_source_duplicate_linked` row, already resolved, records
+  what was joined to what.
+- **Near matches are never merged.** Same money, same moment, another source, but anything else
+  differing → an open `possible_cross_source_duplicate` conflict with its candidates in `details`,
+  and **both sales stand**. Deciding it closes the question; it merges nothing. Merging is the
+  owner's call in the app, where it is audited.
+- **The queue is finally visible.** `GET /integrations/conflicts`, `/conflicts/summary`,
+  `POST /integrations/conflicts/{id}` (manager only, audited) and the screen at
+  `app/integrations/review`, linked from the integrations page by an open-count banner. Unmatched
+  products and unmapped legacy stores — recorded faithfully since Batch 1 and seen by nobody — now
+  reach the client.
+
+### 17.3 T4.2 — inventory authority
+
+`pos_inventory_authority(org_id, branch_id)` — the pair is the primary key, so "at most one
+authority per branch" is the database's rule, not code's. Deviation from the plan and why: a
+Loyverse connection maps many stores to many branches, so the suggested per-connection scalar
+cannot express this. **No row means no authority declared**, which is how every existing connection
+behaves today and keeps behaving. Once an owner names one:
+
+- an absolute balance from another source goes to `pos_inventory_observed` (comparison only;
+  nothing joins it to stock, value or profit) and `inventory_levels` is untouched;
+- a **sale** from a non-authoritative source is recorded in full — revenue is never withheld — but
+  does not move the stock, and its reversal path is symmetric, so an update cannot give back stock
+  it never took;
+- `POST /integrations/inventory-authority` sets or clears it, manager only, audited
+  (`pos.inventory_authority_set` / `_cleared`); a disconnected connection cannot be named.
+
+### 17.4 Migration 024
+
+Additive only: the `cost_known` column plus its backfill and partial index; `pos_sale_identity`
+(unique `(org_id, fingerprint)`, composite tenant FK to `pos_connections(org_id, id)`);
+`pos_conflicts.details jsonb`; `pos_inventory_authority`; `pos_inventory_observed`. RLS enabled and
+`anon`/`authenticated` revoked on all three new tables. No drop, no rename, no destructive update.
+Applied **only** to the disposable container — not staging, not production.
+
+### 17.5 Verified test results (2026-12-22, PostgreSQL 16.16, synthetic data only)
+
+- Full backend suite: **1033 tests, 0 failures, 0 skips** (`python -m unittest discover -s app`).
+- New: `test_dedup.py` **23**, `test_dedup_pg.py` **28**, 12 endpoint tests in
+  `test_integrations.py`.
+- CI guard as the workflow runs it: **511 tests, OK**, with `test_dedup` and `test_dedup_pg` added
+  to the required-module list.
+- Frontend: `tsc --noEmit` clean, `next build` clean, `eslint` clean on both changed files.
+
+**Four Batch 6 tests were rewritten, not deleted.** `BlockedSalesTests` asserted the gate the owner
+has now lifted; it is `UnknownCostSalesTests`, holding the policy that replaced it — the order
+imports, every line carries `cost_known=false`, no product gains a cost, and the reports count the
+lines as missing one. `insights.headline` reads its new keys with `in` so a caller supplying its own
+row is unaffected.
+
+### 17.6 Release blockers (all still open)
+
+T0.1/T0.2 need a real merchant and a real store: no real catalogue, stock level, order, refund or
+webhook delivery has been seen, and **no real cross-source duplicate** — the fingerprint's
+tolerance and evidence are tuned against fixtures. Vercel cron registration is still unverified
+(`idrak-api` production is `main` at `a22c382`). Migrations 018–024 are applied nowhere but the
+container. Parked-connection cumulative recovery limits still need their release-level review. The
+legacy core-scope assumption, the frontend lint debt and snapshot ordering's dependence on the
+source's clock all stand. New, smaller: the cross-reference cannot read an order number carried in
+a receipt's free-text note, because the canonical sale has none; and there is still no screen for
+a WooCommerce webhook secret, so polling remains the only path.

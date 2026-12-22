@@ -316,11 +316,20 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
   genuinely different same-total orders stay separate; a near-match appears in review.
 - **Tests:** identical order both sides; same total different SKUs; off-by-one timing; dedup
   disabled by default.
+- **Status (Batch 7): done.** `dedup.py` (fingerprints from strong evidence only),
+  `pipeline._linked_duplicate` / `_claim_identity` / `_flag_near_match`, migration 024, the
+  `/integrations/conflicts` endpoints and the review screen at `app/integrations/review`.
+  `test_dedup.py` (23) and `test_dedup_pg.py` (28).
 
 ### T4.2 — Inventory authority
 - **Goal:** rules 5 and 6.
-- **Files:** migration (partial unique index on authority per org+branch), `pipeline.py`,
-  connection settings UI.
+- **Files:** `api/db/migrations/024_connect_dedup.sql` (`pos_inventory_authority`,
+  `pos_inventory_observed`), `pipeline.py`, the review screen.
+- **Deviation, deliberate (Batch 7):** the plan suggested a per-connection scalar plus a partial
+  unique index, but one Loyverse connection maps many stores to many branches, so a scalar cannot
+  express per-branch authority. `pos_inventory_authority(org_id, branch_id)` with that pair as its
+  primary key gives exactly the uniqueness the plan asks for and handles multi-store connections.
+  No row means no authority declared, so every existing connection keeps writing stock as before.
 - **Blocked by:** T2.2, T3.4.
 - **Acceptance:** with two connections reporting stock, only the authoritative one writes
   `inventory_levels`; the other is visible for comparison only.
