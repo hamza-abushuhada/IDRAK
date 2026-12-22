@@ -292,49 +292,34 @@ in place.** The schema is additive and inert to an older application.
 Scheduling is what makes every automatic behaviour in Connect happen. None of it has been observed
 running in production, and the evidence says it currently does not.
 
-What is known: `api/vercel.json` declares the cron entries, including the minute-level
-`/integrations/cron/connect-sync`. Vercel's `crons` is the legacy scheduling feature (Schedules is
-its documented successor); cron entries only run on **production** deployments; and on the Hobby
-plan a cron runs at most once every 15 minutes, so the minute-level entry implies Pro or
-Enterprise. A read-only check of the project showed `idrak-api`'s live production deployment coming
-from **`main` at `a22c382`** — a commit that predates every cron entry — which explains the
-recorded empty `crons` array. Neither the plan tier nor actual registration is confirmable from the
-read-only API.
+What is known, settled on 2026-12-22 against the live account: the Vercel team `idrak1` is on the
+**hobby** plan (`billing.plan: "hobby"`). Two separate limits were conflated before and are stated
+correctly here:
+
+- **Count** is not a limit. Cron Jobs allow 100 per project on every plan, so three entries were
+  always fine.
+- **Frequency** is the limit. Legacy **Cron Jobs** on Hobby run at most **once per day**, so the
+  `* * * * *` entry could never have deployed. Its successor, **Schedules**, runs at most **once
+  every 15 minutes** on Hobby, inside a fixed 15-minute jitter window.
+
+`api/vercel.json` therefore now declares **Schedules with path targets** rather than `crons`:
+`connect-sync` every 15 minutes, `connect-maintenance` and `store-catch-up` daily. Path targets
+receive `Authorization: Bearer $CRON_SECRET`, exactly what `store_key.cron_authorized` already
+checks, so **no application code changes** — only this file. The `crons` array is removed in the
+same change, as the migration guide requires, so no route runs twice.
+
+What this costs, plainly: automatic synchronisation is **every 15 minutes, ±15**, not every minute.
+Webhooks are unaffected and still arrive immediately; "Sync now" is unaffected. Minute-level
+scheduling needs one of two things, and neither is done here:
+
+- **Vercel Pro**, where jitter drops to 1 minute and any interval is allowed. This is the exact
+  paid upgrade requirement; it is the owner's decision and nothing has been purchased.
+- **An external scheduler** calling `https://api.idrak.online/integrations/cron/connect-sync` once
+  a minute with the same bearer secret. The endpoint needs no change for this. It means a third
+  party holding `CRON_SECRET`, and a free tier with true one-minute granularity was not confirmed
+  against primary documentation, so it is recorded as an option, not a recommendation.
+
+A read-only check of the project showed `idrak-api`'s live production deployment coming from
+**`main` at `a22c382`**, which carries a single daily cron entry and none of the Connect schedules.
 
 **Before release, verify in this order:**
-
-1. Confirm the team's plan tier in the Vercel dashboard. If it is Hobby, the minute-level entry
-   cannot run as written and the schedule has to be changed — a decision, not a fix.
-2. Deploy this branch's API to **production** (cron entries are ignored on preview deployments).
-3. Run `vercel crons ls` for the project, or read `crons` in the production build's
-   `.vercel/output/config.json`. **An empty array means nothing is scheduled and every automatic
-   behaviour in Connect is inert.**
-4. Watch one invocation actually arrive: check the function's logs for the cron path, and confirm a
-   `pos_jobs` row moves from `queued` to `leased` within the expected window.
-5. Confirm the daily maintenance pass fires too, by checking that `pos_reconcile_runs` gains a row
-   per connected Loyverse connection each day.
-
-6. Confirm `CRON_SECRET` is set in the API's production environment and is **at least 32
-   characters**. Every cron route refuses anything else — `cron_authorized` requires a 32-character
-   secret and a constant-time match on `Authorization: Bearer <secret>` — so a missing or short
-   secret makes all three cron routes answer 401. That failure looks exactly like "crons were never
-   registered" from the outside, so check the secret before concluding anything about scheduling.
-   Verify it by reading the function's logs for a 401 on the cron path, not by printing the value.
-
-Until step 3 passes, treat **every** automatic sync, reconciliation, webhook-health pass and parked
-connection recovery as not running. Manual "Sync now" is unaffected and does work.
-
----
-
-## 6. Owner actions, collected
-
-1. Provide a Loyverse merchant account and developer app (§1.1), and run L1–L15.
-2. Provide a WooCommerce test store (§2.1), and run W1–W16.
-3. Answer the three WooCommerce questions in §2.4.
-4. Decide the parked-connection cumulative limit (see the main report).
-5. Confirm the Vercel plan tier and complete §5.
-6. Approve the migration window and the backfill plan (§4.3, §4.4).
-7. Decide whether a WooCommerce webhook secret should ever be enterable; until then, polling is the
-   only path and the UI says so.
-8. Decide whether the 22 source lint warnings are worth a maintenance pass (they are not
-   release-blocking).
