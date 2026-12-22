@@ -216,9 +216,19 @@ def _public(conn, ctx: Ctx | None = None) -> dict:
 
 
 def auto_sync_active() -> bool:
-    """True only when the background scheduler really runs in this deployment.
-    It never runs on serverless hosts, and POS_AUTOSYNC=0 disables it."""
-    return not db.SERVERLESS and os.getenv("POS_AUTOSYNC", "1") != "0"
+    """True only when something really drives the queue in this deployment, so
+    the UI never promises a merchant automatic sync that nobody performs.
+
+    Two things can drive it. In-process, the background scheduler, which never
+    runs on a serverless host. On serverless, a scheduler calling
+    /integrations/cron/connect-sync from outside — Vercel Schedules does, and
+    that route refuses anyone without CRON_SECRET, so a secret long enough to
+    pass cron_authorized is what makes the claim true there.
+
+    POS_AUTOSYNC=0 stays the kill switch for both."""
+    if os.getenv("POS_AUTOSYNC", "1") == "0":
+        return False
+    return (not db.SERVERLESS) or len(os.getenv("CRON_SECRET", "")) >= 32
 
 
 @router.get("/status")

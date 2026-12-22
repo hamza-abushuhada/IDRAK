@@ -197,15 +197,41 @@ class ConnectUiApiTests(unittest.TestCase):
     def as_role(self, role):
         app.dependency_overrides[org_ctx] = lambda: Ctx(User("user", "user@example.org", None, False), "org", role)
 
+    def _auto_sync_active(self):
+        return self.client.get("/integrations/status").json()["auto_sync_active"]
+
     def test_status_reports_real_scheduler_state(self):
         self.as_role("cashier")
         from app.routers import integrations
-        with patch.object(integrations.db, "SERVERLESS", True), patch.dict(os.environ, {"POS_AUTOSYNC": "1"}):
-            self.assertFalse(self.client.get("/integrations/status").json()["auto_sync_active"])
-        with patch.object(integrations.db, "SERVERLESS", False), patch.dict(os.environ, {"POS_AUTOSYNC": "0"}):
-            self.assertFalse(self.client.get("/integrations/status").json()["auto_sync_active"])
-        with patch.object(integrations.db, "SERVERLESS", False), patch.dict(os.environ, {"POS_AUTOSYNC": "1"}):
-            self.assertTrue(self.client.get("/integrations/status").json()["auto_sync_active"])
+        secret = "c" * 32
+        # Serverless with nothing to drive the queue: the claim must stay false.
+        with patch.object(integrations.db, "SERVERLESS", True), \
+                patch.dict(os.environ, {"POS_AUTOSYNC": "1", "CRON_SECRET": ""}):
+            self.assertFalse(self._auto_sync_active())
+        with patch.object(integrations.db, "SERVERLESS", False), \
+                patch.dict(os.environ, {"POS_AUTOSYNC": "0", "CRON_SECRET": ""}):
+            self.assertFalse(self._auto_sync_active())
+        with patch.object(integrations.db, "SERVERLESS", False), \
+                patch.dict(os.environ, {"POS_AUTOSYNC": "1", "CRON_SECRET": ""}):
+            self.assertTrue(self._auto_sync_active())
+
+    def test_a_scheduler_outside_the_process_counts_as_automatic(self):
+        """On Vercel the queue is driven by Schedules calling the cron route, so
+        the UI must not keep telling merchants that syncing is manual."""
+        self.as_role("cashier")
+        from app.routers import integrations
+        secret = "c" * 32
+        with patch.object(integrations.db, "SERVERLESS", True), \
+                patch.dict(os.environ, {"POS_AUTOSYNC": "1", "CRON_SECRET": secret}):
+            self.assertTrue(self._auto_sync_active())
+        # A secret too short for cron_authorized drives nothing, so promise nothing.
+        with patch.object(integrations.db, "SERVERLESS", True), \
+                patch.dict(os.environ, {"POS_AUTOSYNC": "1", "CRON_SECRET": "short"}):
+            self.assertFalse(self._auto_sync_active())
+        # The kill switch still wins over an external scheduler.
+        with patch.object(integrations.db, "SERVERLESS", True), \
+                patch.dict(os.environ, {"POS_AUTOSYNC": "0", "CRON_SECRET": secret}):
+            self.assertFalse(self._auto_sync_active())
 
     def test_list_hides_internals_and_account_ref_for_non_managers(self):
         for role, sees_ref in (("cashier", False), ("manager", True)):
