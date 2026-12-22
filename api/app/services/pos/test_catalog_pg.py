@@ -597,3 +597,110 @@ class WebhookTriggerTests(CatalogCase):
                 self.org, expected), 1)
             # A second notification coalesces into the pass already queued.
             self.assertEqual(await loyverse_oauth.handle_webhook(raw, signature), {"status": "ignored"})
+
+
+class Migration025RemovesOnlyWhatItInvented(ConnectPostgresCase):
+    """025 deletes stock IDRAK invented from sales — and nothing else.
+
+    `snapshot_at` only exists from 022, and the Excel/import path still writes
+    inventory_levels without it, so "snapshot_at is null" alone would also match
+    a figure a human counted for a product Loyverse happens to own. Each row
+    below is one way that could happen; only the invented one may disappear, and
+    even that one has to be recoverable.
+    """
+
+    MIGRATION = os.path.join(os.path.dirname(__file__), "..", "..", "..",
+                             "db", "migrations", "025_loyverse_inventory_authority.sql")
+
+    async def _branch(self, name):
+        return await db.fetchval(
+            "insert into branches(org_id, name) values($1,$2) returning id", self.org, name)
+
+    async def _product(self, name, connection_id):
+        return await db.fetchval(
+            """insert into products(org_id, name, sku, pos_connection_id)
+               values($1,$2,$3,$4) returning id""", self.org, name, name, connection_id)
+
+    async def _level(self, branch, product, quantity, snapshot_at=None):
+        await db.execute(
+            """insert into inventory_levels(org_id, branch_id, product_id, quantity, snapshot_at)
+               values($1,$2,$3,$4,$5)""", self.org, branch, product, Decimal(quantity), snapshot_at)
+
+    async def _apply_025(self):
+        with open(os.path.abspath(self.MIGRATION), encoding="utf-8") as handle:
+            sql = handle.read()
+        async with db.pool().acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(sql)
+
+    async def test_an_excel_stock_count_survives_the_cleanup(self):
+        branch = await self._branch("Main")
+        counted = await self._product("counted-by-hand", self.connection_id)
+        # The import path writes no snapshot_at (routers/data.py), so this row is
+        # indistinguishable from a pre-022 row by that column alone.
+        await self._level(branch, counted, "12.000")
+
+        await self._apply_025()
+
+        self.assertEqual(
+            await db.fetchval("select quantity from inventory_levels where product_id=$1", counted),
+            Decimal("12.000"),
+            "025 deleted an Excel-owned stock count")
+
+    async def test_a_balance_invented_from_sales_is_removed_and_kept(self):
+        branch = await self._branch("Main")
+        untracked = await self._product("untracked-latte", self.connection_id)
+        await self._level(branch, untracked, "-9.000")
+
+        await self._apply_025()
+
+        self.assertIsNone(
+            await db.fetchval("select quantity from inventory_levels where product_id=$1", untracked))
+        self.assertEqual(
+            await db.fetchval("""select quantity from connect_repair.inventory_levels_025_backup
+                                  where product_id=$1""", untracked),
+            Decimal("-9.000"),
+            "the removed row was not preserved, so the cleanup cannot be undone")
+
+    async def test_a_level_the_source_reported_survives(self):
+        branch = await self._branch("Main")
+        tracked = await self._product("tracked-beans", self.connection_id)
+        await self._level(branch, tracked, "-2.000", dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc))
+
+        await self._apply_025()
+
+        self.assertEqual(
+            await db.fetchval("select quantity from inventory_levels where product_id=$1", tracked),
+            Decimal("-2.000"),
+            "025 deleted a balance the source itself stated")
+
+    async def test_a_branch_another_connection_owns_is_left_alone(self):
+        branch = await self._branch("Main")
+        other = await db.fetchval(
+            """insert into pos_connections(org_id, provider_code, account_ref, display_name, status)
+               values($1,'woocommerce',$2,'Shop','connected') returning id""", self.org, str(uuid.uuid4()))
+        await db.execute(
+            """insert into pos_inventory_authority(org_id, branch_id, connection_id)
+               values($1,$2,$3)""", self.org, branch, other)
+        product = await self._product("owned-elsewhere", self.connection_id)
+        await self._level(branch, product, "-4.000")
+
+        await self._apply_025()
+
+        self.assertEqual(
+            await db.fetchval("select quantity from inventory_levels where product_id=$1", product),
+            Decimal("-4.000"),
+            "025 wrote into a branch whose stock authority is another connection")
+
+    async def test_a_product_no_loyverse_connection_owns_is_never_touched(self):
+        branch = await self._branch("Main")
+        product = await db.fetchval(
+            "insert into products(org_id, name, sku) values($1,'spreadsheet-only','SS-1') returning id",
+            self.org)
+        await self._level(branch, product, "-3.000")
+
+        await self._apply_025()
+
+        self.assertEqual(
+            await db.fetchval("select quantity from inventory_levels where product_id=$1", product),
+            Decimal("-3.000"))
