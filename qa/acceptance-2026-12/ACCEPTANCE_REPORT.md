@@ -316,3 +316,138 @@ Set `IDRAK_DEMO_PASSWORD` before running `compare.py` or `ask_ai.py`.
    secret fixes it without code changes.
 3. Decide on the returns detector. On this evidence it is the most valuable thing missing.
 4. Decide on Supabase Pro, for backups and for headroom.
+
+---
+
+# Closure — 2026-12-22, later the same day
+
+Four of the five outstanding items are closed. The fifth needs one action only the
+account owner can take, and it is named exactly below.
+
+**Deployed:** `03c1b8d` — API `dpl_EwA3o8dX7QQpzU7FYgwTLkg8g26X`, READY in 27s,
+aliased `api.idrak.online`. Web unchanged (`1358dd0`): it already drew a missing
+comparison as an em dash, so the fix needed no frontend change.
+
+## 1. Automatic synchronisation — diagnosed, rebuilt, and one step from done
+
+**What was wrong.** Nothing ever called the route. Not a failed call, not a
+rejected one — no request at all. That rules out the authentication theory,
+because a wrong secret logs a 401, and there were none. The schedule simply never
+fired. Whether it ever registered cannot be settled from here: no Vercel tool
+available covers Schedules, and the CLI identity has no access to the `idrak1`
+team that owns production. `CRON_SECRET` does exist on the project, as type
+`sensitive`, which also means its value cannot be read back by anyone, including
+the Vercel API.
+
+**What changed.** The scheduler now runs from GitHub Actions, which already runs
+this repository's CI — existing infrastructure, no new service, no cost. It calls
+the same routes with the same `Bearer` header Vercel would have sent, so no
+application code changed and nothing was loosened. Vercel's own entries stay; both
+routes act only on work that is due, so a double call finds nothing to do.
+
+**Evidence, and the honest limit of it.** The workflow fires: run
+`51152438957` reached `api.idrak.online` and came back **HTTP 401** with the
+secret masked as `***` in the log. That proves the scheduler runs, reaches
+production, and that the route enforces its authentication. It does **not** yet
+prove a successful sync, because the two copies of `CRON_SECRET` do not match —
+Vercel's is unreadable, so a new one was generated and set in GitHub, where it was
+written from a file and never printed.
+
+**The one owner action.** Set the *same* value in both places:
+
+1. Vercel → `idrak1` → **idrak-api** → Settings → Environment Variables →
+   `CRON_SECRET` (Production): a fresh random string of at least 32 characters.
+2. GitHub → `hamza-abushuhada/IDRAK` → Settings → Secrets and variables → Actions
+   → `CRON_SECRET`: the identical value.
+3. Redeploy the API, then press **Run workflow** on *Connect scheduler*.
+
+It is green when the run returns HTTP 200 and the response shows `scheduled` and
+`status`. Until then the scheduled run fails every 15 minutes, which is noisy on
+purpose: it is a real failure and it stops the moment the values match.
+
+While it waits: webhooks still deliver Loyverse sales in real time, and "Sync now"
+works. The Connect page still says syncing is manual, which remains true.
+
+## 2. Money Leaks — both improvements live
+
+**Returns are now a finding.** The detector refuses the easy framing: a return is
+not a loss of the whole sale, because the item comes back and can be sold again.
+The headline figure is therefore reversed **profit**, with the refund and the
+recovered stock both named beside it.
+
+On the clothes shop, live on production: *"15% of sales come back — about JD 2,141
+of profit a month"*, severity high, and the body reads *"Over 90 days JD 10,294 was
+refunded, but JD 3,872 of that came back as stock you can sell again — so the real
+hit is JD 6,422 of profit, not the refund."* It names the worst product (Running
+Shoes 41) and, where one branch is clearly worse, the branch. Bilingual, linking to
+`/app/sales?status=returned`, a filter the page really has.
+
+It fires on that business **alone**. Coffee, supermarket, restaurant and
+electronics — all near 0.3% returns — stay silent. No false positives.
+
+Every expression comes from `salesnet`: `NET_SALE`, `SALE_COGS`, `NET_LINE`,
+`LINE_PROFIT`, `COUNTED`, `LAB_FLIP`. No new money formula.
+
+**The shouting percentages are gone.** `delta()` refused only an exactly-zero base.
+It now also refuses a base under a hundredth of the current figure, and a negative
+one. Branch growth had the identical flaw and the identical fix.
+
+Deliberately surgical, confirmed on the live page: Net sales, Gross profit and
+Receipts now show an em dash where they read +21,730%, +20,684% and +21,687%, while
+average basket (+0.5%) and margin (−4.8%) still report — those are per-transaction,
+and an empty prior window does not inflate them. **No money moved**; only a label is
+withheld.
+
+A residue worth knowing: a comparison against a window where the business barely
+existed can still show a large but finite percentage (customers reads +1,142% on the
+electronics chain). The hundredfold line is a judgement, and it is documented where
+it is made.
+
+## 3. Loyverse — what was possible, and what was not
+
+The authenticated session is still live and was used to read the current state.
+**Integrations → Apps holds two grants: "IDRAK Connect" (Nov 27, 2026) and "IDRAK
+Connect QA" (Dec 22, 2026).**
+
+L10/L11 (revoke, then reconnect) were **not** run, and deliberately. Revoking is one
+click; restoring the grant depends on a consent screen that may ask for the owner's
+password, and there is no way to establish that it is reversible without first
+breaking a live integration. Breaking something that might not be repairable, on a
+production connection, was the wrong trade.
+
+L5/L6 still need a sale rung up in **QA Second Branch**, which has no POS device
+registered. Loyverse Back Office cannot create a sale at all — sales originate in the
+POS app — so no browser automation can reach this. L13 needs a real day's gap, L14 a
+second Loyverse account. All recorded as not run, never as passed.
+
+## 4. Recurring backups — no free option is honest
+
+- Supabase, checked again directly: `pitr_enabled: false`, **zero backups**.
+- GitHub Actions could run the dump, but storing it there puts real merchant data in
+  a repository. Refused.
+- Vercel cannot hold a ~48 MB dump: no persistent storage and a 300-second ceiling.
+- A scheduled task on the release laptop runs only while that laptop is on. That is a
+  stopgap, not a backup strategy, and presenting it as one would be the "unreliable
+  workaround" this brief rules out. Not implemented.
+
+**The exact paid requirement: Supabase Pro, $25/month**, which includes daily
+automated backups with 7-day retention — enough on its own. Point-in-time recovery is
+a separate add-on at about $100/month per 7 days of retention and is **not** required
+for recurring backups. Verify on the live pricing page before committing.
+
+Meanwhile both verified bundles are preserved, and `tools/backup/chunked_backup.py`
+takes a one-word tag, so a manual backup before any risky change is a single command.
+
+## 5. AI Assistant — pending credit
+
+Unchanged and untouched: no provider, model, prompt or architecture was altered. The
+failure is a billing refusal from the Anthropic API, confirmed from production's own
+logs. **Recorded as pending credit replenishment.**
+
+## Readiness
+
+**Still NO-GO for a paying customer pilot**, on two counts, both outside the code:
+the assistant has no credit, and automatic synchronisation is one credential step from
+working rather than working. **GO for a supervised design-partner pilot** — the same
+verdict as this morning, with the returns gap now closed and the scheduler one action
+from proven rather than entirely unexplained.
