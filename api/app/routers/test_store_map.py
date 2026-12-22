@@ -126,10 +126,13 @@ class MappingLetsTheHeldSalesIn(unittest.IsolatedAsyncioTestCase):
             out = await mod.map_store("conn-1", StoreMapIn(store_id=STORE, branch_id=BRANCH), ctx())
 
         sql = " ".join(s for s, _ in conn.executed)
-        # The map is written into the existing config, never over it: jsonb_set
-        # keeps every other key, including the cursor and the import window.
-        self.assertIn("jsonb_set", sql)
+        # The map is written into the existing config, never over it, and the
+        # branch_map object is *created* when it is absent — jsonb_set could not,
+        # which is what test_store_map_pg.py now proves against a real server.
+        # Asserting the function name here is what let that defect through, so
+        # this asserts the merge and leaves the behaviour to the Postgres tests.
         self.assertIn("branch_map", sql)
+        self.assertIn("coalesce(config -> 'branch_map'", sql)
         self.assertNotIn("set config = $", sql)
         # The conflicts this store raised are closed, and only this store's.
         self.assertIn("unmapped_store", sql)

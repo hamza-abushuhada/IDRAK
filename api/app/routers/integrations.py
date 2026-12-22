@@ -90,7 +90,7 @@ class WooFinishIn(BaseModel):
 @router.post('/woocommerce/begin')
 async def woocommerce_begin(body: WooBeginIn, ctx: Ctx = Depends(require("manage_integrations"))):
     """Validate a store address and hand back its own read-only approval URL."""
-    return JSONResponse(await woocommerce_auth.begin(body.store_url, ctx),
+    return JSONResponse(await woocommerce_auth.begin(body.store_url, ctx, locale=body.locale),
                         headers={'Cache-Control': 'no-store'})
 
 
@@ -235,12 +235,12 @@ async def integration_status(ctx: Ctx = Depends(require("view_dashboard"))):
     # lab_linking: the UI offers the Lab only where linking is really configured
     # (e.g. Staging). Demo POS never depends on it.
     return {"auto_sync_active": auto_sync_active(), "lab_linking": pairing.linking_available(),
-            # Hidden from users until a real Loyverse integration is proven (server flag + credentials).
-            "loyverse_available": loyverse_oauth.available(),
+            # Both read through connectable(), the same function the catalogue
+            # uses, so /status and /providers can never contradict each other.
+            "loyverse_available": connectable("loyverse", ctx.org_id),
             # Online store by API key: Staging first (IDRAK_STORE_API_KEYS=on), then production.
             "store_key_available": store_key.available_for(ctx.org_id),
-            # Hidden until a real store has been linked (T0.2): server flag + callback URLs.
-            "woocommerce_available": woocommerce_auth.available()}
+            "woocommerce_available": connectable("woocommerce", ctx.org_id)}
 
 
 class RenameIn(BaseModel):
@@ -260,17 +260,90 @@ async def rename_connection(conn_id: str, body: RenameIn, ctx: Ctx = Depends(req
     return _public(await _detail(conn_id, ctx.org_id), ctx)
 
 
+def connectable(provider_code: str, org_id: str | None = None) -> bool:
+    """Can a merchant actually start this link *on this deployment*, right now?
+
+    One function, used by both the catalogue and /status, so the two can never
+    disagree again: a provider that /status calls available and the catalogue
+    calls "coming soon" is the defect this replaces. Availability is a property
+    of the connector and the server's configuration, never of an organization —
+    the only per-org gate is the store-key allow-list, which is explicitly
+    per-tenant by design.
+    """
+    if not registry.is_implemented(provider_code):
+        return False
+    if provider_code == "loyverse":
+        return loyverse_oauth.available()
+    if provider_code == "woocommerce":
+        return woocommerce_auth.available()
+    if provider_code in ("lab_pos", "lab_web"):
+        return pairing.linking_available()
+    return True
+
+
 @router.get("/providers")
-async def providers(ctx: Ctx = Depends(require("view_dashboard"))):
-    """كتالوج الموصّلات: منفَّذ (demo) مقابل مدعوم معماريّاً (coming_soon)."""
-    return await db.fetch(
+async def providers(include_internal: bool = False,
+                    ctx: Ctx = Depends(require("view_dashboard"))):
+    """The catalogue, derived — never a hand-maintained set of flags.
+
+    Three things used to be stored and went stale. `is_implemented` was seeded
+    false for Loyverse and WooCommerce and never corrected, because the
+    migrations that introduced them wrote ON CONFLICT DO NOTHING over rows the
+    first migration had already seeded as architecture-only. `capabilities` kept
+    its own copy of what each connector can do, so Loyverse still advertised no
+    stock after it was given stock authority. And `status` had no way of knowing
+    whether *this* deployment is configured to start the link at all.
+
+    So the row is now display text — name, description, ordering — and every
+    claim about behaviour is read from the code that implements it: the adapter
+    for the capabilities, the registry for implementation, the server
+    configuration for whether a merchant can start. A provider the build cannot
+    serve is reported as coming_soon however the table is seeded, and one it can
+    is reported as available without anyone editing a flag. That makes the
+    answer right for every organization, including ones created tomorrow.
+
+    Internal test connectors are left out unless they are asked for, so they
+    cannot reach a merchant's wizard. Nothing is hidden from the database, and
+    no existing connection or its history is touched.
+    """
+    rows = await db.fetch(
         """select code, name, name_ar, category, status, is_implemented, capabilities,
                   description, description_ar, sort
            from pos_providers order by sort, code""")
+    out = []
+    for row in rows:
+        r = dict(row)
+        code = r["code"]
+        internal = registry.is_internal(code)
+        if internal and not include_internal:
+            continue
+        implemented = registry.is_implemented(code)
+        caps = registry.capabilities(code)
+        if caps is not None:
+            r["capabilities"] = caps
+        r["is_implemented"] = implemented
+        r["internal"] = internal
+        if not implemented:
+            r["status"] = "coming_soon"
+        elif r["status"] != "demo":
+            r["status"] = "available" if connectable(code, ctx.org_id) else "coming_soon"
+        out.append(r)
+    return out
 
 
 @router.get("/connections")
-async def list_connections(ctx: Ctx = Depends(require("view_dashboard"))):
+async def list_connections(include_internal: bool = False,
+                           ctx: Ctx = Depends(require("view_dashboard"))):
+    """The systems this business has linked, as a merchant should see them.
+
+    IDRAK's own test connectors — Demo POS and the Connect Lab — are left out
+    unless they are asked for. They are development tooling that happened to be
+    linkable, and a commercial product must not offer a merchant a "practice
+    cashier" beside their real till. Nothing is deleted: the rows, the sales
+    they imported, the inventory, the costs, the conflicts and the audit trail
+    all stay exactly where they are, keep counting in every figure IDRAK
+    reports, and are still reachable by id for an operator who asks for them.
+    """
     rows = await db.fetch(
         f"""select {_CONN_COLS},
                   p.name as provider_name, p.name_ar as provider_name_ar, p.category as provider_category,
@@ -279,6 +352,8 @@ async def list_connections(ctx: Ctx = Depends(require("view_dashboard"))):
                      and j.lease_until > clock_timestamp() limit 1) running
            from pos_connections c join pos_providers p on p.code=c.provider_code
            where c.org_id=$1 and c.removed_at is null order by c.created_at desc""", ctx.org_id)
+    if not include_internal:
+        rows = [r for r in rows if not registry.is_internal(r["provider_code"])]
     # A real shop found this: without the granted consent the list fell back to
     # "nothing but sales", so the integrations screen told the merchant that
     # products, stock, cost and staff were unavailable while the detail view of
@@ -355,6 +430,15 @@ async def create_connection(body: ConnectIn, ctx: Ctx = Depends(require("manage_
            where org_id=$1 and provider_code=$2 and account_ref=$3
            order by created_at desc limit 1""",
         ctx.org_id, body.provider_code, account_ref)
+    # IDRAK's own test connectors are not part of the commercial product: on a
+    # hosted server no *new* one may be created, so a merchant cannot be handed a
+    # synthetic till beside their real one. The Lab already refused this above;
+    # Demo POS did not. Reactivating one that already exists stays allowed —
+    # preserving existing records includes preserving the way back to them, and
+    # the merchant-facing list leaves them out either way.
+    if (not existing and registry.is_internal(body.provider_code)
+            and (db.SERVERLESS or os.environ.get("VERCEL"))):
+        raise HTTPException(400, "That is an IDRAK test system, not a sales system you can connect")
     if existing:
         cid = existing["id"]
         await db.execute(
@@ -584,10 +668,22 @@ async def map_store(conn_id: str, body: StoreMapIn,
         raise HTTPException(409, "That store is already mapped. Remapping would split its history "
                                  "across two branches; disconnect and reconnect to start it afresh.")
     async with db.transaction() as c:
+        # jsonb_set cannot create a missing intermediate object, whatever
+        # create_missing says: with no branch_map in config, setting
+        # {branch_map, <store>} returned the config unchanged and the owner's
+        # answer was silently dropped. The endpoint still answered ok, closed the
+        # conflicts, wrote a successful audit entry and queued a sync, and the
+        # very next sync refused the same sales with unmapped_store again —
+        # which is exactly what happened to receipts 1-0007 and 1-0008 in
+        # production. Merging the object in creates it when it is absent, so the
+        # first mapping on a connection persists like any later one, and the
+        # "already mapped" refusal below can finally see a previous value.
         await c.execute(
             """update pos_connections
-                  set config = jsonb_set(coalesce(config, '{}'::jsonb),
-                                         array['branch_map', $3::text], to_jsonb($4::text), true),
+                  set config = coalesce(config, '{}'::jsonb)
+                               || jsonb_build_object('branch_map',
+                                    coalesce(config -> 'branch_map', '{}'::jsonb)
+                                    || jsonb_build_object($3::text, $4::text)),
                       last_error = null, updated_at = now()
                 where id=$1 and org_id=$2""", conn_id, ctx.org_id, body.store_id, str(body.branch_id))
         closed = await c.fetchval(
