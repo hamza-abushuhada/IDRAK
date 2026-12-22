@@ -2,7 +2,7 @@
 import { Suspense, useMemo } from "react";
 import Link from "next/link";
 import clsx from "clsx";
-import { RotateCcw } from "lucide-react";
+import { AlertTriangle, RotateCcw } from "lucide-react";
 import type { EChartsCoreOption } from "echarts/core";
 import { useLocale, useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
@@ -112,6 +112,17 @@ function DashboardScreen() {
           <p className="mb-3 text-[12px] text-ink-3" role="note">
             {tx("Sales and profit are net of returns: returns are deducted from the totals.", "المبيعات والأرباح صافية بعد خصم المرتجعات.")}
           </p>
+          {/* Profit shown beside a cost nobody recorded would read as pure margin.
+              The figures below are exact for sales and revenue either way. */}
+          {!!k?.profit_incomplete && (
+            <p className="mb-3 flex items-start gap-2 rounded-lg bg-saffron-soft/60 p-2.5 text-[12.5px] text-ink-2" role="note">
+              <AlertTriangle size={15} className="mt-0.5 shrink-0 text-saffron" />
+              <span>
+                {tx(`Profit below is incomplete: a cost was recorded for ${num(k.cost_coverage_pct ?? 0, 1)}% of sale lines in this period. Lines with no recorded cost — online sales from a store that doesn't keep cost of goods, for instance — show their full revenue as profit. Your sales and revenue are exact.`,
+                  `الربح أدناه ناقص: في تكلفة مسجّلة لـ ${num(k.cost_coverage_pct ?? 0, 1)}% من سطور البيع بهذه الفترة. السطور بلا تكلفة مسجّلة — مثلاً مبيعات متجر إلكتروني ما بيحفظ كلفة البضاعة — بيظهر كامل إيرادها كربح. مبيعاتك وإيرادك دقيقة.`)}
+              </span>
+            </p>
+          )}
           <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-5">
             {!k ? Array.from({ length: 5 }).map((_, i) => <StatSkeleton key={i} />) : (<>
               <Stat id="kpi-revenue" tone="terra" label={tx("Net sales", "صافي المبيعات")} value={<Money v={k.revenue} compact />} delta={d.deltas.revenue}

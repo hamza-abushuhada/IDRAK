@@ -1,7 +1,13 @@
 export type Branch = { id: string; name: string; name_ar: string | null };
 export type OrgDetail = { id: string; name: string; name_ar: string | null; tax_number: string | null; monthly_rent: number; branches: Branch[]; data_range?: { first_day: string | null; last_day: string | null } };
 
-export type Kpis = { revenue: number; gross_sales?: number; gross_profit?: number; returns_profit?: number; tx: number; discounts: number; voids: number; returns?: number; returns_value?: number; customers: number; profit: number; units: number; basket: number; margin: number; units_per_tx: number };
+export type Kpis = { revenue: number; gross_sales?: number; gross_profit?: number; returns_profit?: number; tx: number; discounts: number; voids: number; returns?: number; returns_value?: number; customers: number; profit: number; units: number; basket: number; margin: number; units_per_tx: number;
+  /** Cost coverage for this window: how much of the profit above rests on a cost
+   *  somebody actually recorded. A platform that keeps no cost of goods (an
+   *  online store, say) brings sales whose profit equals their revenue because
+   *  the cost is unknown — never because the sale was pure margin. */
+  profit_incomplete?: number; cost_coverage_pct?: number | null;
+  lines_without_cost?: number; cost_lines?: number; revenue_without_cost?: number };
 export type Deltas = Partial<Record<"revenue" | "profit" | "tx" | "basket" | "margin" | "customers" | "discounts", number | null>>;
 export type Dashboard = {
   range: { start: string; end: string; days: number };

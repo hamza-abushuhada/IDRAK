@@ -260,6 +260,40 @@ class EngineParity(Fixture):
                                     [self._order(sku=await self._sku_of(0))], audit='pos.test')
         self.assertEqual(before, await self._every_figure(org=other, ctx=self._ctx(other)))
 
+    # ── the disclosure, wherever profit is shown ─────────────────────────────
+
+    async def _notes(self, report_id, **kw):
+        doc = await self.view(report_id, **kw)
+        return ' '.join(n.get('en', '') for n in doc['notes'])
+
+    async def test_every_report_that_shows_profit_says_when_the_cost_is_incomplete(self):
+        """The approved policy's own words: profitability affected by a missing
+        cost must be identified as incomplete. A merchant does not read only the
+        profitability report, so it cannot be said only there."""
+        conn = await self._connection()
+        await pipeline.apply_events(str(self.shop['org']), conn,
+                                    [self._order(sku=await self._sku_of(0))], audit='pos.test')
+        for report_id in ('business_overview', 'profitability', 'branch_performance'):
+            with self.subTest(report_id):
+                notes = await self._notes(report_id)
+                self.assertRegex(notes, r'(?i)incomplete|no (recorded )?cost',
+                                 f'{report_id} shows profit without saying the cost is incomplete')
+
+    async def test_a_shop_with_every_cost_recorded_is_warned_about_nothing(self):
+        """The warning must not cry wolf: where every line carries a cost, no
+        report claims the profit is incomplete."""
+        for report_id in ('business_overview', 'profitability', 'branch_performance'):
+            with self.subTest(report_id):
+                self.assertNotRegex(await self._notes(report_id), r'(?i)profit here is incomplete')
+
+    async def test_the_dashboard_hands_the_screen_the_same_answer(self):
+        conn = await self._connection()
+        await pipeline.apply_events(str(self.shop['org']), conn,
+                                    [self._order(sku=await self._sku_of(0))], audit='pos.test')
+        head = await I.headline(str(self.shop['org']), ANCHOR - dt.timedelta(days=29), ANCHOR)
+        self.assertTrue(head['profit_incomplete'])
+        self.assertIsNotNone(head['cost_coverage_pct'])
+        self.assertLess(head['cost_coverage_pct'], 100)
 
 class CoverageDerivation(Fixture):
     """T5.2 at the engine's edge: what the UI is told, against real connections."""

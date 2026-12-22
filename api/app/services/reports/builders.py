@@ -35,6 +35,29 @@ RETURNS_NOTE = t(
     "so it is subtracted once and never twice.",
     "الأرقام الصافية بعد المرتجعات. المرتجع مسجّل كمستند مستقل، فيُخصم مرة واحدة فقط.")
 
+def _cost_coverage_note(cur: dict) -> dict | None:
+    """Say it wherever profit is shown, not only in the profitability report.
+
+    A link to a platform that keeps no cost of goods — WooCommerce core keeps
+    none — brings sales whose profit equals their revenue because nobody
+    recorded the cost, not because the sale was pure margin. The headline
+    already counts those lines, so this costs no extra query: it turns the count
+    into the sentence a merchant needs beside the number.
+    """
+    without = cur.get("lines_without_cost") or 0
+    lines = cur.get("cost_lines") or 0
+    if not without or not lines:
+        return None
+    pct = 100 * without / lines
+    revenue = float(cur.get("revenue_without_cost") or 0)
+    return t(f"Profit here is incomplete: {without:,} of {lines:,} sale lines ({pct:.1f}%) carry no "
+             f"recorded cost, covering JD {revenue:,.0f} of revenue. Profit and margin on those "
+             f"lines are overstated by whatever the goods actually cost. Sales and revenue are exact.",
+             f"الربح هنا ناقص: {without:,} من {lines:,} سطر بيع ({pct:.1f}%) بلا تكلفة مسجّلة، "
+             f"تغطي {revenue:,.0f} د.أ من الإيرادات. الربح والهامش على هذه السطور أعلى من الحقيقة "
+             f"بمقدار التكلفة غير المسجّلة. المبيعات والإيرادات دقيقة.")
+
+
 HISTORICAL_COST_NOTE = t(
     "Cost of goods uses the cost recorded on each sale line at the time of sale, "
     "not today's catalogue cost.",
@@ -188,6 +211,9 @@ async def business_overview(org_id: str, f: Filters, **_) -> Document:
     best = brs[0] if brs else None
     d.summary = _overview_summary(cur, prev, f, best, monthly)
     d.notes = [GROSS_PROFIT_NOTE, RETURNS_NOTE, HISTORICAL_COST_NOTE]
+    nocost = _cost_coverage_note(cur)
+    if nocost:
+        d.notes.append(nocost)
     d.add_unavailable(t("Net accounting profit", "صافي الربح المحاسبي"),
                       t("Operating expenses are not recorded in IDRAK.",
                         "المصاريف التشغيلية غير مسجّلة في إدراك."))
@@ -765,7 +791,10 @@ async def branch_performance(org_id: str, f: Filters, **_) -> Document:
                          f"which is a real count of zero receipts, not missing data.",
                          f"{len(idle)} فرعاً لم تسجّل أي مبيعات في هذه الفترة وتظهر بصفر، وهو عدد فواتير "
                          f"صفري حقيقي وليس بيانات ناقصة."))
-    d.notes += [RETURNS_NOTE, GROSS_PROFIT_NOTE]
+    d.notes += [RETURNS_NOTE, GROSS_PROFIT_NOTE, HISTORICAL_COST_NOTE]
+    nocost = _cost_coverage_note(cur)
+    if nocost:
+        d.notes.append(nocost)
     return d.prune()
 
 
