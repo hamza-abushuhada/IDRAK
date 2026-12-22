@@ -134,10 +134,33 @@ def verify_intent(token, org_id, user_id, origin: str) -> str:
     return parsed['nonce']
 
 
-def authorize_url(origin: str, cfg: dict, token: str) -> str:
+def localized_return(return_url: str, locale: str | None) -> str:
+    """Send the owner back to the language they were working in.
+
+    The configured return URL names one locale, because IDRAK's app routes are
+    locale-prefixed. A merchant connecting in English should not be returned to
+    an Arabic page, so the first path segment is swapped when it is a locale we
+    serve and the caller asked for the other one. Only that segment is touched:
+    the host, the rest of the path and the scheme are the configured ones, so
+    this can never redirect anywhere the configuration did not already allow.
+    The return URL is not part of the signed intent, so nothing about the
+    approval's integrity depends on it.
+    """
+    if locale not in ('ar', 'en'):
+        return return_url
+    parts = urlsplit(return_url)
+    segments = parts.path.split('/')
+    if len(segments) > 1 and segments[1] in ('ar', 'en'):
+        segments[1] = locale
+        return parts._replace(path='/'.join(segments)).geturl()
+    return return_url
+
+
+def authorize_url(origin: str, cfg: dict, token: str, locale: str | None = None) -> str:
     """The documented endpoint and its five mandatory parameters, fully encoded."""
     query = urlencode({'app_name': cfg['app_name'], 'scope': SCOPE, 'user_id': token,
-                       'return_url': cfg['return_url'], 'callback_url': cfg['callback_url']})
+                       'return_url': localized_return(cfg['return_url'], locale),
+                       'callback_url': cfg['callback_url']})
     return f'{origin}{AUTH_PATH}?{query}'
 
 
@@ -157,7 +180,7 @@ def valid_key(value) -> bool:
             and not any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value))
 
 
-async def begin(store_url, ctx, transport=None) -> dict:
+async def begin(store_url, ctx, transport=None, locale: str | None = None) -> dict:
     """Validate the store address, record a single-use intent, and return the
     store's own approval URL. Nothing is stored for the store until it answers."""
     cfg = config()
@@ -195,7 +218,7 @@ async def begin(store_url, ctx, transport=None) -> dict:
         '''insert into pos_wc_intents(nonce, org_id, user_id, origin, expires_at)
            values($1,$2,$3,$4, now() + interval '10 minutes')''',
         UUID(nonce), ctx.org_id, ctx.user.id, parts['origin'])
-    return {'authorize_url': authorize_url(parts['origin'], cfg, token), 'intent': token,
+    return {'authorize_url': authorize_url(parts['origin'], cfg, token, locale), 'intent': token,
             'store': account_ref, 'expires_at': expires,
             'wc_version': str((index or {}).get('version') or '') if isinstance(index, dict) else ''}
 

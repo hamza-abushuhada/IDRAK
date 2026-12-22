@@ -13,7 +13,7 @@ from decimal import Decimal
 
 import httpx
 
-from app.services.pos import model, net_guard, woocommerce as woo
+from app.services.pos import model, net_guard, woocommerce as woo, woocommerce_auth
 
 STORE = 'shop.example.com'
 
@@ -922,3 +922,38 @@ class WebhookTests(unittest.TestCase):
         self.assertTrue(adp.verify_webhook({'x-wc-webhook-signature': self._sign(body, secret)},
                                            body, secret))
         self.assertFalse(adp.verify_webhook({}, body, secret))
+
+
+class TheOwnerComesBackToTheirOwnLanguage(unittest.TestCase):
+    """A merchant connecting in English was returned to an Arabic page.
+
+    The configured return URL can only name one locale, because IDRAK's app
+    routes are locale-prefixed, and that locale was Arabic. WooCommerce takes
+    the return URL as a request parameter rather than a registered one, so the
+    language the merchant is actually working in can be honoured here.
+    """
+
+    URL = 'https://idrak.online/ar/app/integrations/woocommerce/callback'
+
+    def test_english_returns_to_the_english_page(self):
+        self.assertEqual(woocommerce_auth.localized_return(self.URL, 'en'),
+                         'https://idrak.online/en/app/integrations/woocommerce/callback')
+
+    def test_arabic_is_unchanged(self):
+        self.assertEqual(woocommerce_auth.localized_return(self.URL, 'ar'), self.URL)
+
+    def test_an_unknown_locale_changes_nothing(self):
+        for locale in (None, '', 'fr', '../evil', 'EN'):
+            self.assertEqual(woocommerce_auth.localized_return(self.URL, locale), self.URL)
+
+    def test_only_the_locale_segment_can_change(self):
+        """The host and the rest of the path stay exactly as configured."""
+        from urllib.parse import urlsplit
+        out = urlsplit(woocommerce_auth.localized_return(self.URL, 'en'))
+        base = urlsplit(self.URL)
+        self.assertEqual((out.scheme, out.netloc), (base.scheme, base.netloc))
+        self.assertEqual(out.path.split('/')[2:], base.path.split('/')[2:])
+
+    def test_a_url_without_a_locale_segment_is_left_alone(self):
+        plain = 'https://idrak.online/integrations/woocommerce/callback'
+        self.assertEqual(woocommerce_auth.localized_return(plain, 'en'), plain)
