@@ -1152,3 +1152,122 @@ a real webhook delivery or a real duplicate. Stated per item:
 | UI layout, RTL/LTR, mobile in a browser | **NOT VERIFIED** — needs a signed-in session against a running API; invariants and the production build are what stand in |
 
 Nothing in Stage 5 changes the earlier blockers, and they all remain open: §17.6 still applies.
+
+## 19. Release-readiness review (2026-12-22) — development frozen at `f04c111`
+
+No feature work. One confirmed defect was fixed (§19.3); everything else here is a finding, a
+measurement or a checklist. The checklists themselves live in `RELEASE_READINESS.md`.
+
+### 19.1 The intermittent failure: not reproduced, cause unknown
+
+One combined-guard run during Batch 8 reported `FAILED (failures=1)` out of 557 tests. Only the
+summary was captured — the failing test's name was never printed to a file — so there is no log to
+read. The investigation was therefore reruns, and the count now stands at **eight consecutive
+clean runs of the same suite against the same container** — three during Batch 8, one of them
+logged in full, and five logged here — each `557 tests … OK, 0 skipped`. Alongside them: two clean
+full-suite runs (1,079 and 1,082 tests) and two clean CI runs of the same 557.
+
+A static search for the obvious cause found almost nothing to blame: within the guard suite only two
+places read the real clock, `test_pos.py:162` (constructs an event; no boundary) and the parity
+suite's coverage check (36-hour freshness, nowhere near its edge), and each PostgreSQL test case
+builds its own `idrak_test_<hex>` database, so two runs cannot collide.
+
+**Conclusion: unknown, and deliberately not dressed up as understood.** It is a single unreproduced
+observation. What would settle it is keeping the full output of every CI run — the workflow already
+runs at `verbosity=2`, so a future occurrence will name the test in the run log. Treat a second
+occurrence as a real signal and read that log; a single unexplained failure in more than 6,500
+observed test executions is not evidence of a defect, and it is not evidence of its absence either.
+
+### 19.2 Parked-connection recovery: bounded per day, unbounded across days
+
+Measured, not inferred. A probe parked a connection with `worker_error`, aged it past the cool-off,
+and ran the readmission five times as five consecutive days would: it succeeded **every time**
+(`True` on days 1–5), leaving one additional `pos_jobs` row per day.
+
+So, precisely:
+
+- `jobs.READMIT_AFTER` is 6 hours, and `readmit_parked` inserts **one** job per call.
+- Readmission is only reached from a reconciliation pass, and `schedule_maintenance_due` queues a
+  pass at most every **24 hours** per connection. So the real rate is one readmission per day.
+- Each readmitted job may then spend up to `max_attempts` (8) attempts with equal-jitter backoff
+  capped at 30 minutes.
+- **There is no cumulative cap.** A permanently broken connection is retried about 8 times a day,
+  every day, for as long as it exists.
+- Revoked credentials (`reconnect_required`), disconnected connections and source outages
+  (`temporarily_unavailable`) are excluded, as the approved decision required.
+- No code anywhere prunes `pos_jobs`, `pos_reconcile_runs` or `pos_sync_errors`, so the row growth
+  from the above is permanent.
+
+Whether that is right is the owner's call and was always listed as one. Two observations for that
+decision: the daily cost is small and inside the shared rate budget, and a transient infrastructure
+fault that heals after a week is exactly what this behaviour rescues; against that, a connection
+broken for good is never escalated to the merchant beyond its "Update delayed" badge, and the row
+growth is unbounded. **No recovery policy was changed here.**
+
+### 19.3 Confirmed defect, fixed: profit was shown without its cost warning
+
+The approved cost policy requires that "profitability outputs affected by missing costs must be
+clearly identified as incomplete". That held in the profitability report and in the assistant's
+rules. It did **not** hold in three other places where profit is presented:
+
+- the **Business Overview** report (gross profit and gross margin KPIs),
+- the **Branch Performance** report (gross profit KPI),
+- the **web Dashboard**, whose API payload has carried `profit_incomplete` and `cost_coverage_pct`
+  since Batch 7 and whose screen rendered neither.
+
+A shop with an online store linked would therefore have read an inflated gross profit and margin on
+the app's most-read screen with nothing to say so. That is a release blocker against a stated
+acceptance requirement, and the correction is narrow: a disclosure, not a formula.
+
+`_cost_coverage_note()` turns the counts the headline already returns into the sentence beside the
+number, so **no new query** is added; both reports already call `I.headline`. The Dashboard shows
+the same thing above the KPI row when `profit_incomplete` is set, naming the coverage share. The
+warning is silent where every line carries a cost. Nothing else changed: no formula, no engine, no
+report arithmetic, and `sale_items.unit_cost` is untouched.
+
+Three regression tests in `test_engine_parity.py` now cover it: every profit-bearing report says so
+when a WooCommerce sale is present, none of them cries wolf when coverage is complete, and the
+dashboard payload carries the same answer.
+
+### 19.4 Frontend lint debt, counted
+
+`npx eslint .` reports 8,916 problems. Attributed by directory: **8,894 of them are in
+`.next-pairing-ui`**, a generated build output that is untracked and matched by `.gitignore`
+(`.next-*/`) — it reaches no commit and no deployment, and is linted only because the eslint config
+does not ignore it. The 999 "errors" in that total are all inside it.
+
+**Source is `src/`: 0 errors, 22 warnings**, unchanged from Batch 4's count, across 13 files:
+11 × `@typescript-eslint/no-explicit-any`, 9 × `react-hooks/set-state-in-effect`, 2 ×
+`@typescript-eslint/no-unused-vars`. None is in Connect code; none affects behaviour, types or the
+production build.
+
+**Release-blocking: none of it.** Non-blocking maintenance: adding `.next-*/` to the eslint ignore
+list so a real finding is not buried under 8,894, and a pass over the 22 warnings. Neither was done
+here, because neither was asked for and both are outside a frozen scope.
+
+### 19.5 Other findings from this review (no change made)
+
+1. **`CRON_SECRET` makes scheduling look dead.** `cron_authorized` requires a secret of at least 32
+   characters and a constant-time match; a missing or short secret answers 401 on every cron route.
+   From outside, that is indistinguishable from "crons were never registered". Both must be checked,
+   in the order given in `RELEASE_READINESS.md` §5. Failing closed is correct; the ambiguity is the
+   finding.
+2. **024 is the one migration with locking weight.** `migrate.py` wraps each file in a single
+   transaction, so 024's `update sale_items set cost_known = false where unit_cost = 0` holds its
+   locks until the whole file commits, and the `sale_items` index builds without `CONCURRENTLY`.
+   On a large table that needs a counted row estimate and possibly a batched backfill outside the
+   migration. Written up in §4.3 with the count to run first.
+3. **No down migrations exist.** The rollback in §4.6 is manual DDL, and dropping the Connect
+   tables after any Connect sale has been imported risks a re-import creating duplicates — so
+   rolling back the application and leaving the additive schema in place is the safer order.
+4. **A copy drift.** The WooCommerce callback page's error text still says "Start again from
+   'Connect a new system'", while the button now reads "Connect another account" once a system
+   exists. Cosmetic, bilingual in both places, not fixed under a freeze.
+5. **`pos_wc_intents` has no cleanup.** Expired intents accumulate; the table is tiny and indexed
+   on `expires_at`, so this is housekeeping, not a risk.
+
+### 19.6 What this review did not change
+
+No platform, feature, framework, architecture or financial formula. No retry policy. No migration.
+No production or staging system was touched, no production database read, and the 32 protected files
+were neither opened nor staged.
