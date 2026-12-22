@@ -99,3 +99,20 @@ test('the review screen speaks to a shopkeeper, not to an engineer', () => {
     assert.doesNotMatch(code(review), new RegExp(term, 'i'), `the review screen says "${term}"`);
   }
 });
+
+test('an unmapped store is asked the one question that resolves it', () => {
+  // "Handled" closed the question without answering it: the mapping was never
+  // written, the held sales stayed out, and the next sync failed the same way.
+  // Production ran in that state on both Loyverse connections.
+  assert.match(code(review), /unmapped_store[\s\S]{0,1200}Link to a branch/);
+  assert.match(code(review), /connections\/\$\{c\.connection_id\}\/stores/);
+  // The branches come from the org, so the owner picks one rather than typing an id.
+  assert.match(code(review), /branches\.map\(/);
+});
+
+test('linking a store does not claim the sales have already arrived', () => {
+  // A sync is queued; the sales are not in yet. Saying "imported" would be a
+  // number the merchant would go looking for and not find.
+  assert.match(code(review), /on their way|جاية/);
+  assert.doesNotMatch(code(review), /sales imported|تم استيراد/i);
+});

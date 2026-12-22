@@ -8,7 +8,8 @@ import { useApiQuery } from "@/lib/useApi";
 import { timeAgo } from "@/lib/format";
 import { toast } from "@/components/ui/toast";
 import { PageHeader, Section, ErrorBox } from "@/components/app/kit";
-import { Badge, Button, Card, Empty, Skeleton } from "@/components/ui";
+import { Badge, Button, Card, Empty, Select, Skeleton } from "@/components/ui";
+import { type OrgFull } from "@/components/workspace/org";
 import { useSession } from "@/components/app/session";
 
 /** What Connect could not decide for itself, and who owns each branch's stock.
@@ -17,7 +18,14 @@ import { useSession } from "@/components/app/session";
  * product with no safe match, a store with no branch, a sale that looks like
  * another system's. Nothing on this screen merges or edits anything — deciding
  * closes the question, and two honest sales the owner can see is the safe
- * outcome; merging them is their call, in the app, where it is audited. */
+ * outcome; merging them is their call, in the app, where it is audited.
+ *
+ * One reason is different, and used to be a dead end. A store with no branch
+ * holds its sales back — they are not imported at all — and "Handled" changed
+ * nothing about that, so the next sync raised the same conflict and the sync
+ * kept failing. This screen described the problem accurately and offered no way
+ * to fix it. Now an unmapped store asks the only question that resolves it:
+ * which branch do this store's sales belong to. */
 
 type Conflict = {
   id: string; connection_id: string; display_name: string | null; provider_code: string;
@@ -82,6 +90,8 @@ export default function ReviewPage() {
   const openQ = useApiQuery<Conflict[]>(OPEN_PATH, { refetchInterval: 30000 });
   const linkedQ = useApiQuery<Conflict[]>(LINKED_PATH);
   const authQ = useApiQuery<Authority[]>("/integrations/inventory-authority");
+  const orgQ = useApiQuery<OrgFull>("/org");
+  const branches = orgQ.data?.branches ?? [];
 
   async function decide(id: string, action: "resolve" | "dismiss") {
     setBusy(id);
@@ -93,6 +103,25 @@ export default function ReviewPage() {
       toast(action === "resolve" ? tx("Marked as handled", "تمّ تعليمها كمعالَجة") : tx("Dismissed", "تمّ التجاهل"));
     } catch (e) {
       toast(tx("Could not save", "ما قدرنا نحفظ"), e instanceof ApiError ? e.message : undefined, "error");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function linkStore(c: Conflict, branchId: string) {
+    setBusy(c.id);
+    try {
+      await api(`/integrations/connections/${c.connection_id}/stores`,
+        { method: "POST", json: { store_id: c.reference_id, branch_id: branchId } });
+      const org = getOrgId();
+      await qc.invalidateQueries({ queryKey: [org, OPEN_PATH] });
+      await qc.invalidateQueries({ queryKey: [org, "/integrations/connections"] });
+      // The held sales are not here yet: a sync was queued and will bring them.
+      toast(tx("Store linked — its sales are on their way",
+        "انربط المتجر — مبيعاته جاية"));
+    } catch (e) {
+      toast(tx("Could not link the store", "ما قدرنا نربط المتجر"),
+        e instanceof ApiError ? e.message : undefined, "error");
     } finally {
       setBusy(null);
     }
@@ -142,11 +171,32 @@ export default function ReviewPage() {
                         </div>
                       </div>
                       {canManage && (
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {c.reason === "unmapped_store" && c.reference_id ? (
+                            // "Handled" is not offered here: it would close the
+                            // question without answering it, and the sales would
+                            // stay out. Choosing a branch is the answer.
+                            <Select
+                              aria-label={tx("Link this store to a branch", "اربط هذا المتجر بفرع")}
+                              className="min-w-[12rem]"
+                              disabled={busy === c.id || branches.length === 0}
+                              defaultValue=""
+                              onChange={(e) => { if (e.target.value) void linkStore(c, e.target.value); }}>
+                              <option value="" disabled>
+                                {branches.length === 0
+                                  ? tx("Add a branch first", "ضيف فرع أول")
+                                  : tx("Link to a branch…", "اربطه بفرع…")}
+                              </option>
+                              {branches.map((b) => (
+                                <option key={b.id} value={b.id}>{b.name}</option>
+                              ))}
+                            </Select>
+                          ) : (
                           <Button size="sm" variant="secondary" disabled={busy === c.id}
                             onClick={() => void decide(c.id, "resolve")}>
                             <CheckCircle2 size={14} /> {tx("Handled", "عالجتها")}
                           </Button>
+                          )}
                           <Button size="sm" variant="ghost" disabled={busy === c.id}
                             onClick={() => void decide(c.id, "dismiss")}>
                             <XCircle size={14} /> {tx("Ignore", "تجاهل")}
