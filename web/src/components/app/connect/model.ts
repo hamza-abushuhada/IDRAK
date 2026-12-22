@@ -55,6 +55,16 @@ export type ConnectedSystem = {
 
 export const LAB_CODES = new Set(["lab_pos", "lab_web"]);
 
+/** IDRAK's own test connectors — Demo POS and the Connect Lab — are internal
+ *  tooling, not a merchant's choice. The server leaves them out of the
+ *  catalogue and the connection list unless they are asked for; QA asks with
+ *  ?internal=1. Every existing connection keeps working, syncing and counting
+ *  in every figure: this governs what is offered, never what is kept. */
+export const internalTools = () =>
+  typeof window !== "undefined" && new URLSearchParams(window.location.search).get("internal") === "1";
+/** The query string to append so a request includes them. */
+export const internalParam = () => (internalTools() ? "?include_internal=1" : "");
+
 export function systemKind(providerCode: string): SystemKind {
   return LAB_CODES.has(providerCode) ? "lab" : providerCode === "demo" ? "demo" : "other";
 }

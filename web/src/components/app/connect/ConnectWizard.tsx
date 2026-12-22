@@ -13,7 +13,7 @@ import { useSession } from "@/components/app/session";
 import { Badge, Button, Input } from "@/components/ui";
 import { Drawer } from "@/components/workspace/common";
 import LabPairing, { type Paired } from "@/components/app/LabPairing";
-import { friendlyError, HISTORY_CHOICES, PHASES, phaseOf, type Provider, type WizardStep } from "./model";
+import { friendlyError, HISTORY_CHOICES, internalTools, PHASES, phaseOf, type Provider, type WizardStep } from "./model";
 import { savePending } from "./pending";
 import { VendorLogo } from "./vendors";
 
@@ -24,11 +24,6 @@ type TestResult = { ok: boolean; checks: Check[] };
 
 // The manual pairing-code method stays as an admin fallback, reachable only with ?pairing=manual.
 const manualPairing = () => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("pairing") === "manual";
-/** T5.1: IDRAK Connect Lab and the API-key store are internal tooling, not a
- *  merchant's choice. They are no longer offered in the client path; QA reaches
- *  them with ?internal=1, and every existing Lab connection keeps working,
- *  syncing and showing exactly as before — nothing was removed from the server. */
-const internalTools = () => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("internal") === "1";
 
 export default function ConnectWizard({ open, onOpenChange, providers, labLinking, loyverseAvailable = false, storeKeyAvailable = false, wooAvailable = false, initialChoice, onConnected }: {
   open: boolean; onOpenChange: (o: boolean) => void; providers: Provider[] | undefined;
@@ -120,7 +115,7 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
       const org = getOrgId(), user = session?.user.id;
       if (!org || !user) throw new ApiError(401, "no session");
       const r = await api<{ authorize_url: string; intent: string; store: string; expires_at: number }>(
-        "/integrations/woocommerce/begin", { method: "POST", json: { store_url: shopUrl.trim() } });
+        "/integrations/woocommerce/begin", { method: "POST", json: { store_url: shopUrl.trim(), locale: tx.isAr ? "ar" : "en" } });
       // Only ever leave for the merchant's own store, on its own authorize path.
       const target = new URL(r.authorize_url);
       if (target.protocol !== "https:" || !target.pathname.includes("/wc-auth/")) throw new ApiError(503, "store origin");

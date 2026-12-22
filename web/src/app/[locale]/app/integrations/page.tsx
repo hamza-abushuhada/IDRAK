@@ -19,7 +19,7 @@ import ConnectWizard, { type Choice } from "@/components/app/connect/ConnectWiza
 import { VendorLogo } from "@/components/app/connect/vendors";
 import { takeFlash, type Flash } from "@/components/app/connect/pending";
 import {
-  friendlyError, groupSystems, systemAutoSync, unavailableKinds, updatesBy,
+  friendlyError, groupSystems, internalParam, systemAutoSync, unavailableKinds, updatesBy,
   type Channel, type ConnectedSystem, type Connection, type ConnState, type Counts, type CoverageKind, type Job,
   type Provider,
 } from "@/components/app/connect/model";
@@ -67,9 +67,12 @@ export default function IntegrationsPage() {
   const qc = useQueryClient();
   const { can } = useSession();
   const canManage = can("manager");
-  const providersQ = useApiQuery<Provider[]>("/integrations/providers");
+  // The server leaves IDRAK's own test connectors out of both lists; QA asks for
+  // them with ?internal=1. Existing connections are untouched either way.
+  const internal = internalParam();
+  const providersQ = useApiQuery<Provider[]>(`/integrations/providers${internal}`);
   const statusQ = useApiQuery<{ auto_sync_active: boolean; lab_linking?: boolean; loyverse_available?: boolean; store_key_available?: boolean; woocommerce_available?: boolean }>("/integrations/status");
-  const connsQ = useApiQuery<Connection[]>("/integrations/connections", { refetchInterval: 15000, refetchOnWindowFocus: true });
+  const connsQ = useApiQuery<Connection[]>(`/integrations/connections${internal}`, { refetchInterval: 15000, refetchOnWindowFocus: true });
   // Conflicts were recorded from the first batch and shown to nobody until T4.1.
   const conflictsQ = useApiQuery<{ open: number }>("/integrations/conflicts/summary", { refetchInterval: 60000 });
   const [wizard, setWizard] = useState<{ open: boolean; choice: Choice | null }>({ open: false, choice: null });

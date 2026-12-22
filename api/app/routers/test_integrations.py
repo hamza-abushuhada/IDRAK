@@ -229,13 +229,39 @@ class ConnectUiApiTests(unittest.TestCase):
         for role, sees_ref in (("cashier", False), ("manager", True)):
             self.as_role(role)
             with patch.object(db, "fetch", new=AsyncMock(return_value=[dict(self.row)])):
-                item = self.client.get("/integrations/connections").json()[0]
+                # A Lab connection: asked for explicitly, because the merchant
+                # list now leaves IDRAK's own test connectors out. What this
+                # test is about — the cursor and account_ref — is unchanged.
+                item = self.client.get("/integrations/connections?include_internal=1").json()[0]
             self.assertNotIn("cursor", item)
             self.assertEqual(item["config"], {"paired_lab": True, "channel": "in_store", "auto_sync": True})
             self.assertNotIn("lab.example.org", str(item))
             self.assertEqual("account_ref" in item, sees_ref, role)
             self.assertEqual(len(item["group_key"]), 16)
             self.assertNotIn("shop-abc", item["group_key"])
+
+    def test_the_merchant_list_leaves_out_idraks_own_test_systems(self):
+        """A commercial product does not offer a practice cashier beside a real till.
+
+        The central organization's list showed Demo POS and the Connect Lab as
+        though they were sales systems. They are left out now — and nothing is
+        deleted: the row is still there, still syncs, still counts in every
+        figure IDRAK reports, and an operator can still ask for it.
+        """
+        self.as_role("manager")
+        rows = [dict(self.row, provider_code=code, id=f"c-{code}")
+                for code in ("demo", "lab_pos", "lab_web", "loyverse", "woocommerce")]
+        from app.services.pos import loyverse_oauth
+        scopes = AsyncMock(return_value={"granted": [], "missing": [], "capabilities": {},
+                                         "needs_reconsent": False})
+        with patch.object(loyverse_oauth, "connection_scopes", new=scopes):
+            with patch.object(db, "fetch", new=AsyncMock(return_value=[dict(r) for r in rows])):
+                shown = {c["provider_code"] for c in self.client.get("/integrations/connections").json()}
+            self.assertEqual(shown, {"loyverse", "woocommerce"})
+            with patch.object(db, "fetch", new=AsyncMock(return_value=[dict(r) for r in rows])):
+                all_of_them = {c["provider_code"]
+                               for c in self.client.get("/integrations/connections?include_internal=1").json()}
+        self.assertEqual(len(all_of_them), 5)
 
     def test_rename_requires_manager_valid_name_and_own_org(self):
         self.as_role("cashier")

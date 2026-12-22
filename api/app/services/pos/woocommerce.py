@@ -627,13 +627,19 @@ class Client:
 
 
 class WooCommerceAdapter(adapter.POSAdapter):
-    """Store binding and mapping (T3.1, T3.2).
+    """The WooCommerce connector: binding, import, incremental sync, webhooks.
 
-    Reading orders on a schedule, webhooks and the writing path are T3.3: this
-    class deliberately stops at what has been decided. `fetch_changes` is not
-    implemented here, and no sync job is enqueued for a WooCommerce connection,
-    so nothing half-decided can reach `sales` — in particular the open question
-    of what `sale_items.unit_cost` should hold for a source that keeps no cost.
+    This docstring described a half-built class long after the class was
+    finished — `fetch_changes` and `verify_webhook` are both implemented below,
+    and WooCommerce connections do enqueue sync jobs. A stale description of
+    what a connector cannot do is not harmless: it is read as the answer by
+    anyone deciding whether the platform is ready, and it was.
+
+    What remains genuinely unavailable is cost. WooCommerce core keeps no cost
+    of goods, so an imported line records its cost as unknown and never as zero;
+    coverage._woocommerce() states that, and stock, to the merchant. Stock is
+    partial for the same kind of reason: WooCommerce reports a quantity only for
+    products whose stock it manages, and a status for the rest.
     """
 
     provider_code = 'woocommerce'
