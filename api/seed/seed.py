@@ -191,7 +191,8 @@ HOURS_PHARMA = {9: 4, 10: 6, 11: 6, 12: 5, 13: 5, 14: 4, 15: 4, 16: 5, 17: 6, 18
 WEEKDAY = {0: .92, 1: .93, 2: .97, 3: 1.15, 4: 1.2, 5: 1.05, 6: .95}
 
 
-def simulate(org_id, branches, prods, employees, customers, start, end, mult_fn, items_mean, pharmacy=False, planted=None):
+def simulate(org_id, branches, prods, employees, customers, start, end, mult_fn, items_mean, pharmacy=False, planted=None,
+             return_rate=0.003):
     planted = planted or {}
     sales, items = [], []
     sold = defaultdict(float)
@@ -275,7 +276,7 @@ def simulate(org_id, branches, prods, employees, customers, start, end, mult_fn,
                 x = RNG.random()
                 if x < vr:
                     status = "void"
-                elif x < vr + 0.003:
+                elif x < vr + return_rate:
                     status = "returned"
                 cust = None
                 if cust_ids and RNG.random() < (0.5 if pharmacy else 0.44):
@@ -467,7 +468,8 @@ async def seed_tenant(conn, cfg, users):
     print(f"  simulating {cfg['name']} …")
     sales, items, sold = simulate(org_id, branches, prods, employees, customers, cfg["start"], END, cfg["mult"], cfg["items_mean"],
                                   pharmacy=cfg["industry"] == "pharmacy",
-                                  planted={"churned": churned, "below_cost": below_cost, "bad_cashier": bad_cashier})
+                                  planted={"churned": churned, "below_cost": below_cost, "bad_cashier": bad_cashier},
+                                  return_rate=cfg.get("return_rate", 0.003))
     if cfg.get("compliance_branch"):
         plant_compliance(sales, next(b["id"] for b in branches if b["code"] == cfg["compliance_branch"]))
     await copy(conn, "sales", ["id", "org_id", "branch_id", "employee_id", "customer_id", "invoice_number", "sold_at", "subtotal", "discount", "tax", "total", "payment_method", "status"], sales)

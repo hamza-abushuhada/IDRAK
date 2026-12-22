@@ -1,0 +1,5 @@
+.session.json
+.session.js
+*.log
+__pycache__/
+compare_raw.json

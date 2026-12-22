@@ -1,0 +1,968 @@
+[
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "another tenant's org_id is refused",
+    "pass": true,
+    "detail": "expected 'refused', got 'refused'",
+    "note": "asked for 609c56b2…"
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "revenue (net of returns, before tax)",
+    "pass": true,
+    "detail": "expected 45,336.34, got 45,336.34",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "gross sales before returns",
+    "pass": true,
+    "detail": "expected 45,512.01, got 45,512.01",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "returns value",
+    "pass": true,
+    "detail": "expected 175.66, got 175.66",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "gross profit",
+    "pass": true,
+    "detail": "expected 31,506.85, got 31,506.85",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "margin %",
+    "pass": true,
+    "detail": "expected 69.50, got 69.50",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "discounts",
+    "pass": true,
+    "detail": "expected 82.39, got 82.39",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "completed transactions",
+    "pass": true,
+    "detail": "expected 18,562.00, got 18,562.00",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "returns (document count)",
+    "pass": true,
+    "detail": "expected 73.00, got 73.00",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "voids (document count)",
+    "pass": true,
+    "detail": "expected 85.00, got 85.00",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "every sold line has a cost",
+    "pass": true,
+    "detail": "expected 0.00, got 0.00",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "cost coverage %",
+    "pass": true,
+    "detail": "expected 100.00, got 100.00",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "daily series sums to revenue",
+    "pass": true,
+    "detail": "expected 45,336.34, got 45,336.34",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "branch revenue sums to revenue",
+    "pass": true,
+    "detail": "expected 45,336.34, got 45,336.34",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "category revenue sums to revenue",
+    "pass": true,
+    "detail": "expected 45,336.34, got 45,336.34",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "payment revenue sums to revenue",
+    "pass": true,
+    "detail": "expected 45,336.34, got 45,336.34",
+    "note": "payments are recorded on completed sales only"
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "branch revenue — Abdoun",
+    "pass": true,
+    "detail": "expected 45,336.34, got 45,336.34",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "money leaks responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "forecast responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "reorder planner responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "basket analysis responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "customers responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "goals responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "alerts responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "compliance responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "report catalogue responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "check": "reports summary responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "another tenant's org_id is refused",
+    "pass": true,
+    "detail": "expected 'refused', got 'refused'",
+    "note": "asked for 174d1eed…"
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "revenue (net of returns, before tax)",
+    "pass": true,
+    "detail": "expected 95,978.26, got 95,973.81",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "gross sales before returns",
+    "pass": true,
+    "detail": "expected 96,238.88, got 96,234.43",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "returns value",
+    "pass": true,
+    "detail": "expected 260.62, got 260.62",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "gross profit",
+    "pass": true,
+    "detail": "expected 24,998.52, got 24,997.27",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "margin %",
+    "pass": true,
+    "detail": "expected 26.00, got 26.05",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "discounts",
+    "pass": true,
+    "detail": "expected 178.97, got 178.97",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "completed transactions",
+    "pass": true,
+    "detail": "expected 20,744.00, got 20,743.00",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "returns (document count)",
+    "pass": true,
+    "detail": "expected 55.00, got 55.00",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "voids (document count)",
+    "pass": true,
+    "detail": "expected 106.00, got 106.00",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "every sold line has a cost",
+    "pass": true,
+    "detail": "expected 0.00, got 0.00",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "cost coverage %",
+    "pass": true,
+    "detail": "expected 100.00, got 100.00",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "daily series sums to revenue",
+    "pass": true,
+    "detail": "expected 95,973.81, got 95,973.81",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "branch revenue sums to revenue",
+    "pass": true,
+    "detail": "expected 95,973.81, got 95,973.81",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "category revenue sums to revenue",
+    "pass": true,
+    "detail": "expected 95,973.81, got 95,973.81",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "payment revenue sums to revenue",
+    "pass": true,
+    "detail": "expected 95,973.81, got 95,973.81",
+    "note": "payments are recorded on completed sales only"
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "branch revenue — Tla' Al-Ali",
+    "pass": true,
+    "detail": "expected 55,144.53, got 55,140.08",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "branch revenue — Jubeiha",
+    "pass": true,
+    "detail": "expected 40,833.72, got 40,833.72",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "money leaks responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "forecast responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "reorder planner responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "basket analysis responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "customers responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "goals responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "alerts responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "compliance responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "report catalogue responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Supermarket — Sooq Al-Rawdah",
+    "check": "reports summary responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "another tenant's org_id is refused",
+    "pass": true,
+    "detail": "expected 'refused', got 'refused'",
+    "note": "asked for 174d1eed…"
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "revenue (net of returns, before tax)",
+    "pass": true,
+    "detail": "expected 216,675.65, got 216,656.74",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "gross sales before returns",
+    "pass": true,
+    "detail": "expected 258,074.28, got 258,055.38",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "returns value",
+    "pass": true,
+    "detail": "expected 41,398.64, got 41,398.64",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "gross profit",
+    "pass": true,
+    "detail": "expected 141,204.53, got 141,191.83",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "margin %",
+    "pass": true,
+    "detail": "expected 65.20, got 65.17",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "discounts",
+    "pass": true,
+    "detail": "expected 1,081.12, got 1,080.12",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "completed transactions",
+    "pass": true,
+    "detail": "expected 5,738.00, got 5,737.00",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "returns (document count)",
+    "pass": true,
+    "detail": "expected 924.00, got 924.00",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "voids (document count)",
+    "pass": true,
+    "detail": "expected 50.00, got 50.00",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "every sold line has a cost",
+    "pass": true,
+    "detail": "expected 0.00, got 0.00",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "cost coverage %",
+    "pass": true,
+    "detail": "expected 100.00, got 100.00",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "daily series sums to revenue",
+    "pass": true,
+    "detail": "expected 216,656.74, got 216,656.74",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "branch revenue sums to revenue",
+    "pass": true,
+    "detail": "expected 216,656.74, got 216,550.44",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "category revenue sums to revenue",
+    "pass": true,
+    "detail": "expected 216,656.74, got 216,656.74",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "payment revenue sums to revenue",
+    "pass": true,
+    "detail": "expected 216,656.74, got 216,656.74",
+    "note": "payments are recorded on completed sales only"
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "branch revenue — Sweifieh",
+    "pass": true,
+    "detail": "expected 216,569.35, got 216,550.44",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "money leaks responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "forecast responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "reorder planner responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "basket analysis responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "customers responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "goals responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "alerts responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "compliance responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "report catalogue responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "check": "reports summary responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "another tenant's org_id is refused",
+    "pass": true,
+    "detail": "expected 'refused', got 'refused'",
+    "note": "asked for 174d1eed…"
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "revenue (net of returns, before tax)",
+    "pass": true,
+    "detail": "expected 165,608.42, got 165,608.42",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "gross sales before returns",
+    "pass": true,
+    "detail": "expected 166,184.65, got 166,184.65",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "returns value",
+    "pass": true,
+    "detail": "expected 576.23, got 576.23",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "gross profit",
+    "pass": true,
+    "detail": "expected 81,137.48, got 81,137.48",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "margin %",
+    "pass": true,
+    "detail": "expected 49.00, got 48.99",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "discounts",
+    "pass": true,
+    "detail": "expected 267.65, got 267.65",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "completed transactions",
+    "pass": true,
+    "detail": "expected 12,369.00, got 12,369.00",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "returns (document count)",
+    "pass": true,
+    "detail": "expected 38.00, got 38.00",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "voids (document count)",
+    "pass": true,
+    "detail": "expected 71.00, got 71.00",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "every sold line has a cost",
+    "pass": true,
+    "detail": "expected 0.00, got 0.00",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "cost coverage %",
+    "pass": true,
+    "detail": "expected 100.00, got 100.00",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "daily series sums to revenue",
+    "pass": true,
+    "detail": "expected 165,608.42, got 165,608.42",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "branch revenue sums to revenue",
+    "pass": true,
+    "detail": "expected 165,608.42, got 165,608.42",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "category revenue sums to revenue",
+    "pass": true,
+    "detail": "expected 165,608.42, got 165,608.42",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "payment revenue sums to revenue",
+    "pass": true,
+    "detail": "expected 165,608.42, got 165,608.42",
+    "note": "payments are recorded on completed sales only"
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "branch revenue — University St.",
+    "pass": true,
+    "detail": "expected 165,608.42, got 165,608.42",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "money leaks responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "forecast responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "reorder planner responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "basket analysis responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "customers responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "goals responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "alerts responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "compliance responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "report catalogue responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "check": "reports summary responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "another tenant's org_id is refused",
+    "pass": true,
+    "detail": "expected 'refused', got 'refused'",
+    "note": "asked for 174d1eed…"
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "revenue (net of returns, before tax)",
+    "pass": true,
+    "detail": "expected 796,501.85, got 796,501.85",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "gross sales before returns",
+    "pass": true,
+    "detail": "expected 799,026.85, got 799,026.85",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "returns value",
+    "pass": true,
+    "detail": "expected 2,525.00, got 2,525.00",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "gross profit",
+    "pass": true,
+    "detail": "expected 173,839.32, got 173,839.32",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "margin %",
+    "pass": true,
+    "detail": "expected 21.80, got 21.82",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "discounts",
+    "pass": true,
+    "detail": "expected 1,584.25, got 1,584.25",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "completed transactions",
+    "pass": true,
+    "detail": "expected 10,068.00, got 10,068.00",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "returns (document count)",
+    "pass": true,
+    "detail": "expected 37.00, got 37.00",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "voids (document count)",
+    "pass": true,
+    "detail": "expected 61.00, got 61.00",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "every sold line has a cost",
+    "pass": true,
+    "detail": "expected 0.00, got 0.00",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "cost coverage %",
+    "pass": true,
+    "detail": "expected 100.00, got 100.00",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "daily series sums to revenue",
+    "pass": true,
+    "detail": "expected 796,501.85, got 796,501.85",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "branch revenue sums to revenue",
+    "pass": true,
+    "detail": "expected 796,501.85, got 796,501.85",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "category revenue sums to revenue",
+    "pass": true,
+    "detail": "expected 796,501.85, got 796,501.85",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "payment revenue sums to revenue",
+    "pass": true,
+    "detail": "expected 796,501.85, got 796,501.85",
+    "note": "payments are recorded on completed sales only"
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "branch revenue — Shmeisani",
+    "pass": true,
+    "detail": "expected 398,811.73, got 398,811.73",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "branch revenue — Marj Al-Hamam",
+    "pass": true,
+    "detail": "expected 245,289.96, got 245,289.96",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "branch revenue — Wadi Al-Seer",
+    "pass": true,
+    "detail": "expected 152,400.16, got 152,400.16",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "money leaks responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "forecast responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "reorder planner responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "basket analysis responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "customers responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "goals responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "alerts responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "compliance responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "report catalogue responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "check": "reports summary responds",
+    "pass": true,
+    "detail": "expected 200.00, got 200.00",
+    "note": ""
+  }
+]

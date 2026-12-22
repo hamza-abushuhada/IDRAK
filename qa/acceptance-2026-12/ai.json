@@ -1,0 +1,101 @@
+[
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "locale": "ar",
+    "question": "ليش الربح نازل عندي رغم إنو المبيعات زادت؟",
+    "answer": "",
+    "figures_found": {
+      "margin_pct": false,
+      "gross_profit": false
+    },
+    "events": [
+      "done",
+      "error",
+      "session",
+      "status"
+    ]
+  },
+  {
+    "business": "QA Coffee — Qahwat Sanad",
+    "locale": "en",
+    "question": "Which products are losing me money, and what should I do about them?",
+    "answer": "",
+    "figures_found": {},
+    "events": [
+      "done",
+      "error",
+      "session",
+      "status"
+    ]
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "locale": "ar",
+    "question": "قديش قيمة المرتجعات عندي هاي السنة، وشو نسبتها من المبيعات؟",
+    "answer": "",
+    "figures_found": {
+      "refunds_before_tax": false
+    },
+    "events": [
+      "done",
+      "error",
+      "session",
+      "status"
+    ]
+  },
+  {
+    "business": "QA Clothing — Khazanat Al-Azyaa",
+    "locale": "en",
+    "question": "Is anyone on my team giving unusual discounts?",
+    "answer": "",
+    "figures_found": {},
+    "events": [
+      "done",
+      "error",
+      "session",
+      "status"
+    ]
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "locale": "ar",
+    "question": "أي فرع أحسن وأي فرع أضعف، وقديش الفرق؟",
+    "answer": "",
+    "figures_found": {},
+    "events": [
+      "done",
+      "error",
+      "session",
+      "status"
+    ]
+  },
+  {
+    "business": "QA Electronics — Ilektroniat Al-Madina",
+    "locale": "en",
+    "question": "What was my total revenue and profit over the last 12 months?",
+    "answer": "",
+    "figures_found": {
+      "net_revenue_before_tax": false,
+      "gross_profit": false
+    },
+    "events": [
+      "done",
+      "error",
+      "session",
+      "status"
+    ]
+  },
+  {
+    "business": "QA Restaurant — Bayt Al-Mandi",
+    "locale": "en",
+    "question": "How many customers visited my second branch last month?",
+    "answer": "",
+    "figures_found": {},
+    "events": [
+      "done",
+      "error",
+      "session",
+      "status"
+    ]
+  }
+]

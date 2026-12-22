@@ -1,0 +1,140 @@
+{
+  "qa-qahwat-sanad": {
+    "org_id": "174d1eed-3090-41ad-aaf8-79637e702bd3",
+    "name": "QA Coffee \u2014 Qahwat Sanad",
+    "counts": {
+      "organizations": 1,
+      "branches": 1,
+      "employees": 3,
+      "customers": 190,
+      "suppliers": 4,
+      "categories": 4,
+      "products": 26,
+      "product_aliases": 26,
+      "sales": 18720,
+      "sale_items": 26596,
+      "purchases": 212,
+      "purchase_items": 1375,
+      "inventory_levels": 26,
+      "inventory_batches": 5,
+      "goals": 6,
+      "alert_rules": 4,
+      "memberships": 1
+    },
+    "branches": [
+      "QS"
+    ],
+    "products": 26
+  },
+  "qa-sooq-al-rawdah": {
+    "org_id": "609c56b2-a019-4342-ba57-cba9e4011a9b",
+    "name": "QA Supermarket \u2014 Sooq Al-Rawdah",
+    "counts": {
+      "organizations": 1,
+      "branches": 2,
+      "employees": 8,
+      "customers": 380,
+      "suppliers": 26,
+      "categories": 16,
+      "products": 185,
+      "product_aliases": 185,
+      "sales": 20905,
+      "sale_items": 54129,
+      "purchases": 2714,
+      "purchase_items": 16554,
+      "inventory_levels": 370,
+      "inventory_batches": 196,
+      "goals": 12,
+      "alert_rules": 4,
+      "memberships": 2
+    },
+    "branches": [
+      "RA",
+      "RB"
+    ],
+    "products": 185
+  },
+  "qa-khazanat-al-azyaa": {
+    "org_id": "a90cf533-d63b-424c-b075-7d3a5650e51e",
+    "name": "QA Clothing \u2014 Khazanat Al-Azyaa",
+    "counts": {
+      "organizations": 1,
+      "branches": 1,
+      "employees": 3,
+      "customers": 240,
+      "suppliers": 4,
+      "categories": 5,
+      "products": 34,
+      "product_aliases": 34,
+      "sales": 6709,
+      "sale_items": 9992,
+      "purchases": 212,
+      "purchase_items": 1632,
+      "inventory_levels": 34,
+      "inventory_batches": 0,
+      "goals": 6,
+      "alert_rules": 4,
+      "memberships": 1
+    },
+    "branches": [
+      "KZ"
+    ],
+    "products": 34
+  },
+  "qa-bayt-al-mandi": {
+    "org_id": "c6433b3f-cea9-498a-b09e-42a0f5148164",
+    "name": "QA Restaurant \u2014 Bayt Al-Mandi",
+    "counts": {
+      "organizations": 1,
+      "branches": 1,
+      "employees": 4,
+      "customers": 260,
+      "suppliers": 4,
+      "categories": 5,
+      "products": 23,
+      "product_aliases": 23,
+      "sales": 12478,
+      "sale_items": 26292,
+      "purchases": 212,
+      "purchase_items": 1219,
+      "inventory_levels": 23,
+      "inventory_batches": 20,
+      "goals": 6,
+      "alert_rules": 4,
+      "memberships": 1
+    },
+    "branches": [
+      "BM"
+    ],
+    "products": 23
+  },
+  "qa-ilektroniat-al-madina": {
+    "org_id": "7c6a25cc-743a-40d6-bdf9-dc17fec0260f",
+    "name": "QA Electronics \u2014 Ilektroniat Al-Madina",
+    "counts": {
+      "organizations": 1,
+      "branches": 3,
+      "employees": 6,
+      "customers": 300,
+      "suppliers": 4,
+      "categories": 5,
+      "products": 24,
+      "product_aliases": 24,
+      "sales": 10166,
+      "sale_items": 11280,
+      "purchases": 636,
+      "purchase_items": 3276,
+      "inventory_levels": 72,
+      "inventory_batches": 0,
+      "goals": 18,
+      "alert_rules": 4,
+      "memberships": 3
+    },
+    "branches": [
+      "EA",
+      "EB",
+      "EC"
+    ],
+    "products": 24
+  }
+}

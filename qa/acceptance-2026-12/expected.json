@@ -1,0 +1,1123 @@
+{
+  "qa-qahwat-sanad": {
+    "name": "QA Coffee — Qahwat Sanad",
+    "org_id": "174d1eed-3090-41ad-aaf8-79637e702bd3",
+    "documents": {
+      "returned": 73,
+      "void": 85,
+      "completed": 18562
+    },
+    "money": {
+      "gross_sales_incl_tax": 45512.01,
+      "refunds_incl_tax": 175.66,
+      "net_sales_incl_tax": 45336.34,
+      "gross_sales_before_tax": 45512.01,
+      "refunds_before_tax": 175.66,
+      "net_revenue_before_tax": 45336.34,
+      "discounts_on_completed": 82.39,
+      "tax_on_completed": 6276.95,
+      "cogs": 13829.49,
+      "gross_profit": 31506.85,
+      "margin_pct": 69.5,
+      "refund_rate_pct_of_gross": 0.4,
+      "discount_rate_pct_of_gross": 0.2
+    },
+    "branches": [
+      {
+        "branch": "Abdoun",
+        "revenue": 45336.34,
+        "profit": 31506.85,
+        "transactions": 18562,
+        "margin_pct": 69.5
+      }
+    ],
+    "monthly": [
+      {
+        "month": "2025-12",
+        "revenue": 1165.14,
+        "profit": 868.37,
+        "margin_pct": 74.5
+      },
+      {
+        "month": "2026-01",
+        "revenue": 3431.96,
+        "profit": 2545.21,
+        "margin_pct": 74.2
+      },
+      {
+        "month": "2026-02",
+        "revenue": 3598.39,
+        "profit": 2669.57,
+        "margin_pct": 74.2
+      },
+      {
+        "month": "2026-03",
+        "revenue": 4876.78,
+        "profit": 3592.57,
+        "margin_pct": 73.7
+      },
+      {
+        "month": "2026-04",
+        "revenue": 3461.06,
+        "profit": 2546.55,
+        "margin_pct": 73.6
+      },
+      {
+        "month": "2026-05",
+        "revenue": 3550.78,
+        "profit": 2615.23,
+        "margin_pct": 73.7
+      },
+      {
+        "month": "2026-06",
+        "revenue": 3739.35,
+        "profit": 2771.78,
+        "margin_pct": 74.1
+      },
+      {
+        "month": "2026-07",
+        "revenue": 4069.95,
+        "profit": 3008.28,
+        "margin_pct": 73.9
+      },
+      {
+        "month": "2026-08",
+        "revenue": 3767.76,
+        "profit": 2726.1,
+        "margin_pct": 72.4
+      },
+      {
+        "month": "2026-09",
+        "revenue": 3875.85,
+        "profit": 2287.04,
+        "margin_pct": 59.0
+      },
+      {
+        "month": "2026-10",
+        "revenue": 3611.52,
+        "profit": 2174.95,
+        "margin_pct": 60.2
+      },
+      {
+        "month": "2026-11",
+        "revenue": 3661.07,
+        "profit": 2169.11,
+        "margin_pct": 59.2
+      },
+      {
+        "month": "2026-12",
+        "revenue": 2526.74,
+        "profit": 1532.09,
+        "margin_pct": 60.6
+      }
+    ],
+    "top_products_by_revenue": [
+      {
+        "product": "Frappe Caramel regular",
+        "revenue": 3540.29,
+        "profit": 1675.93,
+        "units": 1202.0,
+        "margin_pct": 47.3
+      },
+      {
+        "product": "Latte regular",
+        "revenue": 3115.57,
+        "profit": 2346.43,
+        "units": 1523.0,
+        "margin_pct": 75.3
+      },
+      {
+        "product": "Iced Latte regular",
+        "revenue": 2883.47,
+        "profit": 2182.17,
+        "units": 1284.0,
+        "margin_pct": 75.7
+      },
+      {
+        "product": "Cappuccino regular",
+        "revenue": 2881.69,
+        "profit": 2173.33,
+        "units": 1480.0,
+        "margin_pct": 75.4
+      },
+      {
+        "product": "Flat White regular",
+        "revenue": 2479.05,
+        "profit": 1238.4,
+        "units": 1183.0,
+        "margin_pct": 50.0
+      },
+      {
+        "product": "Butter Croissant piece",
+        "revenue": 2164.64,
+        "profit": 1415.66,
+        "units": 1971.0,
+        "margin_pct": 65.4
+      },
+      {
+        "product": "Americano regular",
+        "revenue": 2093.35,
+        "profit": 1712.62,
+        "units": 1554.0,
+        "margin_pct": 81.8
+      },
+      {
+        "product": "Cappuccino large",
+        "revenue": 2075.86,
+        "profit": 1526.33,
+        "units": 885.0,
+        "margin_pct": 73.5
+      },
+      {
+        "product": "Cheese Pie piece",
+        "revenue": 2030.11,
+        "profit": 1330.5,
+        "units": 1627.0,
+        "margin_pct": 65.5
+      },
+      {
+        "product": "Mint Lemonade regular",
+        "revenue": 1983.43,
+        "profit": 1524.88,
+        "units": 1019.0,
+        "margin_pct": 76.9
+      }
+    ],
+    "loss_making_products": [],
+    "product_revenue_total": 45336.36,
+    "inventory": {
+      "level_rows": 26,
+      "units_on_hand": 3116.0,
+      "rows_at_or_below_zero": 0,
+      "rows_below_reorder_level": 2,
+      "products_with_no_sale_in_90_days": 0
+    },
+    "below_cost": {
+      "lines": 970,
+      "loss": 155.03
+    },
+    "payment_methods": [
+      {
+        "method": "cash",
+        "count": 10135,
+        "total": 25106.58
+      },
+      {
+        "method": "card",
+        "count": 5707,
+        "total": 13876.15
+      },
+      {
+        "method": "cliq",
+        "count": 1865,
+        "total": 4443.09
+      },
+      {
+        "method": "wallet",
+        "count": 855,
+        "total": 2086.19
+      }
+    ]
+  },
+  "qa-sooq-al-rawdah": {
+    "name": "QA Supermarket — Sooq Al-Rawdah",
+    "org_id": "609c56b2-a019-4342-ba57-cba9e4011a9b",
+    "documents": {
+      "returned": 55,
+      "void": 106,
+      "completed": 20744
+    },
+    "money": {
+      "gross_sales_incl_tax": 96238.88,
+      "refunds_incl_tax": 260.62,
+      "net_sales_incl_tax": 95978.26,
+      "gross_sales_before_tax": 96238.88,
+      "refunds_before_tax": 260.62,
+      "net_revenue_before_tax": 95978.26,
+      "discounts_on_completed": 178.97,
+      "tax_on_completed": 9392.2,
+      "cogs": 70979.74,
+      "gross_profit": 24998.52,
+      "margin_pct": 26.0,
+      "refund_rate_pct_of_gross": 0.3,
+      "discount_rate_pct_of_gross": 0.2
+    },
+    "branches": [
+      {
+        "branch": "Tla' Al-Ali",
+        "revenue": 55144.53,
+        "profit": 14364.86,
+        "transactions": 11972,
+        "margin_pct": 26.0
+      },
+      {
+        "branch": "Jubeiha",
+        "revenue": 40833.72,
+        "profit": 10633.66,
+        "transactions": 8772,
+        "margin_pct": 26.0
+      }
+    ],
+    "monthly": [
+      {
+        "month": "2025-12",
+        "revenue": 2409.38,
+        "profit": 631.57,
+        "margin_pct": 26.2
+      },
+      {
+        "month": "2026-01",
+        "revenue": 7707.61,
+        "profit": 2003.14,
+        "margin_pct": 26.0
+      },
+      {
+        "month": "2026-02",
+        "revenue": 8256.33,
+        "profit": 2156.83,
+        "margin_pct": 26.1
+      },
+      {
+        "month": "2026-03",
+        "revenue": 10381.44,
+        "profit": 2705.58,
+        "margin_pct": 26.1
+      },
+      {
+        "month": "2026-04",
+        "revenue": 7295.97,
+        "profit": 1927.54,
+        "margin_pct": 26.4
+      },
+      {
+        "month": "2026-05",
+        "revenue": 7763.42,
+        "profit": 2030.16,
+        "margin_pct": 26.2
+      },
+      {
+        "month": "2026-06",
+        "revenue": 7251.46,
+        "profit": 1901.94,
+        "margin_pct": 26.2
+      },
+      {
+        "month": "2026-07",
+        "revenue": 7510.01,
+        "profit": 1969.07,
+        "margin_pct": 26.2
+      },
+      {
+        "month": "2026-08",
+        "revenue": 7448.75,
+        "profit": 1975.76,
+        "margin_pct": 26.5
+      },
+      {
+        "month": "2026-09",
+        "revenue": 7486.46,
+        "profit": 1947.72,
+        "margin_pct": 26.0
+      },
+      {
+        "month": "2026-10",
+        "revenue": 8705.0,
+        "profit": 2232.68,
+        "margin_pct": 25.6
+      },
+      {
+        "month": "2026-11",
+        "revenue": 7948.57,
+        "profit": 2039.21,
+        "margin_pct": 25.7
+      },
+      {
+        "month": "2026-12",
+        "revenue": 5813.87,
+        "profit": 1477.33,
+        "margin_pct": 25.4
+      }
+    ],
+    "top_products_by_revenue": [
+      {
+        "product": "Al Ameed Coffee with Cardamom 500g",
+        "revenue": 2287.41,
+        "profit": 629.81,
+        "units": 296.0,
+        "margin_pct": 27.5
+      },
+      {
+        "product": "Sunwhite Calrose Rice 10kg",
+        "revenue": 2247.86,
+        "profit": 445.86,
+        "units": 170.0,
+        "margin_pct": 19.8
+      },
+      {
+        "product": "Pampers Baby Dry Size 4 44 pcs",
+        "revenue": 2105.76,
+        "profit": 464.16,
+        "units": 228.0,
+        "margin_pct": 22.0
+      },
+      {
+        "product": "Abu Kass Basmati Rice 5kg",
+        "revenue": 2087.93,
+        "profit": 476.33,
+        "units": 204.0,
+        "margin_pct": 22.8
+      },
+      {
+        "product": "Fresh Eggs Tray 30 pcs",
+        "revenue": 2057.65,
+        "profit": 349.55,
+        "units": 589.0,
+        "margin_pct": 17.0
+      },
+      {
+        "product": "Ajloun Extra Virgin Olive Oil 3L",
+        "revenue": 1802.78,
+        "profit": 374.78,
+        "units": 84.0,
+        "margin_pct": 20.8
+      },
+      {
+        "product": "Al Ameed Coffee with Cardamom 200g",
+        "revenue": 1789.61,
+        "profit": 492.41,
+        "units": 552.0,
+        "margin_pct": 27.5
+      },
+      {
+        "product": "Sunwhite Calrose Rice 4kg",
+        "revenue": 1673.65,
+        "profit": 331.65,
+        "units": 305.0,
+        "margin_pct": 19.8
+      },
+      {
+        "product": "Nescafe 3in1 30 sticks",
+        "revenue": 1668.7,
+        "profit": 452.7,
+        "units": 380.0,
+        "margin_pct": 27.1
+      },
+      {
+        "product": "Ariel Automatic Gel 2L",
+        "revenue": 1635.08,
+        "profit": 441.28,
+        "units": 254.0,
+        "margin_pct": 27.0
+      }
+    ],
+    "loss_making_products": [],
+    "product_revenue_total": 95978.26,
+    "inventory": {
+      "level_rows": 370,
+      "units_on_hand": 24361.0,
+      "rows_at_or_below_zero": 4,
+      "rows_below_reorder_level": 34,
+      "products_with_no_sale_in_90_days": 1
+    },
+    "below_cost": {
+      "lines": 269,
+      "loss": 23.61
+    },
+    "payment_methods": [
+      {
+        "method": "cash",
+        "count": 11413,
+        "total": 53568.7
+      },
+      {
+        "method": "card",
+        "count": 6248,
+        "total": 28620.82
+      },
+      {
+        "method": "cliq",
+        "count": 2135,
+        "total": 9744.4
+      },
+      {
+        "method": "wallet",
+        "count": 948,
+        "total": 4304.96
+      }
+    ]
+  },
+  "qa-khazanat-al-azyaa": {
+    "name": "QA Clothing — Khazanat Al-Azyaa",
+    "org_id": "a90cf533-d63b-424c-b075-7d3a5650e51e",
+    "documents": {
+      "returned": 924,
+      "void": 50,
+      "completed": 5738
+    },
+    "money": {
+      "gross_sales_incl_tax": 258074.28,
+      "refunds_incl_tax": 41398.64,
+      "net_sales_incl_tax": 216675.65,
+      "gross_sales_before_tax": 258074.28,
+      "refunds_before_tax": 41398.64,
+      "net_revenue_before_tax": 216675.65,
+      "discounts_on_completed": 1081.12,
+      "tax_on_completed": 35581.61,
+      "cogs": 75471.12,
+      "gross_profit": 141204.53,
+      "margin_pct": 65.2,
+      "refund_rate_pct_of_gross": 16.0,
+      "discount_rate_pct_of_gross": 0.4
+    },
+    "branches": [
+      {
+        "branch": "Sweifieh",
+        "revenue": 216569.35,
+        "profit": 141130.43,
+        "transactions": 5735,
+        "margin_pct": 65.2
+      }
+    ],
+    "monthly": [
+      {
+        "month": "2025-12",
+        "revenue": 6663.94,
+        "profit": 4454.64,
+        "margin_pct": 66.8
+      },
+      {
+        "month": "2026-01",
+        "revenue": 20540.29,
+        "profit": 13713.39,
+        "margin_pct": 66.8
+      },
+      {
+        "month": "2026-02",
+        "revenue": 22954.17,
+        "profit": 15334.47,
+        "margin_pct": 66.8
+      },
+      {
+        "month": "2026-03",
+        "revenue": 20858.94,
+        "profit": 14047.04,
+        "margin_pct": 67.3
+      },
+      {
+        "month": "2026-04",
+        "revenue": 16702.8,
+        "profit": 11260.6,
+        "margin_pct": 67.4
+      },
+      {
+        "month": "2026-05",
+        "revenue": 15139.18,
+        "profit": 10204.18,
+        "margin_pct": 67.4
+      },
+      {
+        "month": "2026-06",
+        "revenue": 14819.89,
+        "profit": 9992.49,
+        "margin_pct": 67.4
+      },
+      {
+        "month": "2026-07",
+        "revenue": 16649.44,
+        "profit": 11220.44,
+        "margin_pct": 67.4
+      },
+      {
+        "month": "2026-08",
+        "revenue": 14281.51,
+        "profit": 9587.31,
+        "margin_pct": 67.1
+      },
+      {
+        "month": "2026-09",
+        "revenue": 15576.44,
+        "profit": 9420.84,
+        "margin_pct": 60.5
+      },
+      {
+        "month": "2026-10",
+        "revenue": 19983.0,
+        "profit": 12145.67,
+        "margin_pct": 60.8
+      },
+      {
+        "month": "2026-11",
+        "revenue": 17865.01,
+        "profit": 11132.64,
+        "margin_pct": 62.3
+      },
+      {
+        "month": "2026-12",
+        "revenue": 14641.06,
+        "profit": 8690.86,
+        "margin_pct": 59.4
+      }
+    ],
+    "top_products_by_revenue": [
+      {
+        "product": "Formal Suit 50",
+        "revenue": 16714.75,
+        "profit": 6635.93,
+        "units": 121.0,
+        "margin_pct": 39.7
+      },
+      {
+        "product": "Running Shoes 41",
+        "revenue": 14774.33,
+        "profit": 9930.33,
+        "units": 346.0,
+        "margin_pct": 67.2
+      },
+      {
+        "product": "Wool Coat M",
+        "revenue": 13906.61,
+        "profit": 9130.61,
+        "units": 199.0,
+        "margin_pct": 65.7
+      },
+      {
+        "product": "Leather Loafers 42",
+        "revenue": 12370.06,
+        "profit": 8228.06,
+        "units": 218.0,
+        "margin_pct": 66.5
+      },
+      {
+        "product": "Abaya Classic M",
+        "revenue": 11831.5,
+        "profit": 7925.5,
+        "units": 217.0,
+        "margin_pct": 67.0
+      },
+      {
+        "product": "Puffer Jacket L",
+        "revenue": 11016.78,
+        "profit": 7276.78,
+        "units": 170.0,
+        "margin_pct": 66.1
+      },
+      {
+        "product": "Chino Trousers 32",
+        "revenue": 10932.04,
+        "profit": 7345.24,
+        "units": 366.0,
+        "margin_pct": 67.2
+      },
+      {
+        "product": "Winter Boots 42",
+        "revenue": 10854.02,
+        "profit": 7221.02,
+        "units": 173.0,
+        "margin_pct": 66.5
+      },
+      {
+        "product": "Running Shoes 43",
+        "revenue": 9735.3,
+        "profit": 6543.3,
+        "units": 228.0,
+        "margin_pct": 67.2
+      },
+      {
+        "product": "Handbag one size",
+        "revenue": 8529.99,
+        "profit": 5779.99,
+        "units": 220.0,
+        "margin_pct": 67.8
+      }
+    ],
+    "loss_making_products": [],
+    "product_revenue_total": 216675.67,
+    "inventory": {
+      "level_rows": 34,
+      "units_on_hand": 1932.0,
+      "rows_at_or_below_zero": 0,
+      "rows_below_reorder_level": 2,
+      "products_with_no_sale_in_90_days": 0
+    },
+    "below_cost": {
+      "lines": 46,
+      "loss": 297.14
+    },
+    "payment_methods": [
+      {
+        "method": "cash",
+        "count": 3141,
+        "total": 141422.62
+      },
+      {
+        "method": "card",
+        "count": 1794,
+        "total": 80303.11
+      },
+      {
+        "method": "cliq",
+        "count": 563,
+        "total": 25254.98
+      },
+      {
+        "method": "wallet",
+        "count": 240,
+        "total": 11093.58
+      }
+    ]
+  },
+  "qa-bayt-al-mandi": {
+    "name": "QA Restaurant — Bayt Al-Mandi",
+    "org_id": "c6433b3f-cea9-498a-b09e-42a0f5148164",
+    "documents": {
+      "returned": 38,
+      "void": 71,
+      "completed": 12369
+    },
+    "money": {
+      "gross_sales_incl_tax": 166184.65,
+      "refunds_incl_tax": 576.23,
+      "net_sales_incl_tax": 165608.42,
+      "gross_sales_before_tax": 166184.65,
+      "refunds_before_tax": 576.23,
+      "net_revenue_before_tax": 165608.42,
+      "discounts_on_completed": 267.65,
+      "tax_on_completed": 22921.54,
+      "cogs": 84470.94,
+      "gross_profit": 81137.48,
+      "margin_pct": 49.0,
+      "refund_rate_pct_of_gross": 0.3,
+      "discount_rate_pct_of_gross": 0.2
+    },
+    "branches": [
+      {
+        "branch": "University St.",
+        "revenue": 165608.42,
+        "profit": 81137.48,
+        "transactions": 12369,
+        "margin_pct": 49.0
+      }
+    ],
+    "monthly": [
+      {
+        "month": "2025-12",
+        "revenue": 4159.83,
+        "profit": 2292.28,
+        "margin_pct": 55.1
+      },
+      {
+        "month": "2026-01",
+        "revenue": 13385.19,
+        "profit": 7299.17,
+        "margin_pct": 54.5
+      },
+      {
+        "month": "2026-02",
+        "revenue": 14890.84,
+        "profit": 8156.54,
+        "margin_pct": 54.8
+      },
+      {
+        "month": "2026-03",
+        "revenue": 17527.37,
+        "profit": 9667.84,
+        "margin_pct": 55.2
+      },
+      {
+        "month": "2026-04",
+        "revenue": 13231.04,
+        "profit": 7280.38,
+        "margin_pct": 55.0
+      },
+      {
+        "month": "2026-05",
+        "revenue": 13185.18,
+        "profit": 7209.75,
+        "margin_pct": 54.7
+      },
+      {
+        "month": "2026-06",
+        "revenue": 12871.9,
+        "profit": 7033.55,
+        "margin_pct": 54.6
+      },
+      {
+        "month": "2026-07",
+        "revenue": 12339.76,
+        "profit": 6838.81,
+        "margin_pct": 55.4
+      },
+      {
+        "month": "2026-08",
+        "revenue": 13487.38,
+        "profit": 6552.58,
+        "margin_pct": 48.6
+      },
+      {
+        "month": "2026-09",
+        "revenue": 12911.27,
+        "profit": 5091.24,
+        "margin_pct": 39.4
+      },
+      {
+        "month": "2026-10",
+        "revenue": 14410.91,
+        "profit": 5331.26,
+        "margin_pct": 37.0
+      },
+      {
+        "month": "2026-11",
+        "revenue": 13346.65,
+        "profit": 4732.55,
+        "margin_pct": 35.5
+      },
+      {
+        "month": "2026-12",
+        "revenue": 9861.12,
+        "profit": 3651.53,
+        "margin_pct": 37.0
+      }
+    ],
+    "top_products_by_revenue": [
+      {
+        "product": "Lamb Mandi half",
+        "revenue": 22484.25,
+        "profit": 6833.2,
+        "units": 1668.0,
+        "margin_pct": 30.4
+      },
+      {
+        "product": "Lamb Mandi full",
+        "revenue": 21827.34,
+        "profit": 10401.17,
+        "units": 878.0,
+        "margin_pct": 47.7
+      },
+      {
+        "product": "Mixed Grill portion",
+        "revenue": 20983.89,
+        "profit": 6286.38,
+        "units": 1244.0,
+        "margin_pct": 30.0
+      },
+      {
+        "product": "Lamb Ouzi portion",
+        "revenue": 17438.96,
+        "profit": 8619.64,
+        "units": 1172.0,
+        "margin_pct": 49.4
+      },
+      {
+        "product": "Chicken Kabsa portion",
+        "revenue": 9868.13,
+        "profit": 5782.33,
+        "units": 1318.0,
+        "margin_pct": 58.6
+      },
+      {
+        "product": "Chicken Mandi quarter",
+        "revenue": 8797.8,
+        "profit": 4887.77,
+        "units": 1602.0,
+        "margin_pct": 55.6
+      },
+      {
+        "product": "Chicken Mandi half",
+        "revenue": 8653.55,
+        "profit": 4668.1,
+        "units": 912.0,
+        "margin_pct": 53.9
+      },
+      {
+        "product": "Maqluba portion",
+        "revenue": 8137.9,
+        "profit": 4877.3,
+        "units": 959.0,
+        "margin_pct": 59.9
+      },
+      {
+        "product": "Grilled Half Chicken half",
+        "revenue": 7384.0,
+        "profit": 2926.33,
+        "units": 1138.0,
+        "margin_pct": 39.6
+      },
+      {
+        "product": "Lamb Kebab skewer",
+        "revenue": 6912.13,
+        "profit": 3577.89,
+        "units": 1259.0,
+        "margin_pct": 51.8
+      }
+    ],
+    "loss_making_products": [],
+    "product_revenue_total": 165608.43,
+    "inventory": {
+      "level_rows": 23,
+      "units_on_hand": 2743.0,
+      "rows_at_or_below_zero": 0,
+      "rows_below_reorder_level": 2,
+      "products_with_no_sale_in_90_days": 0
+    },
+    "below_cost": {
+      "lines": 1232,
+      "loss": 804.41
+    },
+    "payment_methods": [
+      {
+        "method": "cash",
+        "count": 6776,
+        "total": 90904.4
+      },
+      {
+        "method": "card",
+        "count": 3743,
+        "total": 50633.08
+      },
+      {
+        "method": "cliq",
+        "count": 1268,
+        "total": 16420.96
+      },
+      {
+        "method": "wallet",
+        "count": 582,
+        "total": 8226.22
+      }
+    ]
+  },
+  "qa-ilektroniat-al-madina": {
+    "name": "QA Electronics — Ilektroniat Al-Madina",
+    "org_id": "7c6a25cc-743a-40d6-bdf9-dc17fec0260f",
+    "documents": {
+      "returned": 37,
+      "void": 61,
+      "completed": 10068
+    },
+    "money": {
+      "gross_sales_incl_tax": 799026.85,
+      "refunds_incl_tax": 2525.0,
+      "net_sales_incl_tax": 796501.85,
+      "gross_sales_before_tax": 799026.85,
+      "refunds_before_tax": 2525.0,
+      "net_revenue_before_tax": 796501.85,
+      "discounts_on_completed": 1584.25,
+      "tax_on_completed": 110211.15,
+      "cogs": 622662.53,
+      "gross_profit": 173839.32,
+      "margin_pct": 21.8,
+      "refund_rate_pct_of_gross": 0.3,
+      "discount_rate_pct_of_gross": 0.2
+    },
+    "branches": [
+      {
+        "branch": "Shmeisani",
+        "revenue": 398811.73,
+        "profit": 87027.43,
+        "transactions": 5072,
+        "margin_pct": 21.8
+      },
+      {
+        "branch": "Marj Al-Hamam",
+        "revenue": 245289.96,
+        "profit": 54149.52,
+        "transactions": 3063,
+        "margin_pct": 22.1
+      },
+      {
+        "branch": "Wadi Al-Seer",
+        "revenue": 152400.16,
+        "profit": 32662.37,
+        "transactions": 1933,
+        "margin_pct": 21.4
+      }
+    ],
+    "monthly": [
+      {
+        "month": "2025-12",
+        "revenue": 23062.73,
+        "profit": 5345.23,
+        "margin_pct": 23.2
+      },
+      {
+        "month": "2026-01",
+        "revenue": 62152.81,
+        "profit": 14686.11,
+        "margin_pct": 23.6
+      },
+      {
+        "month": "2026-02",
+        "revenue": 61926.41,
+        "profit": 15685.41,
+        "margin_pct": 25.3
+      },
+      {
+        "month": "2026-03",
+        "revenue": 87564.38,
+        "profit": 20766.88,
+        "margin_pct": 23.7
+      },
+      {
+        "month": "2026-04",
+        "revenue": 62538.31,
+        "profit": 14350.01,
+        "margin_pct": 22.9
+      },
+      {
+        "month": "2026-05",
+        "revenue": 68579.96,
+        "profit": 15531.26,
+        "margin_pct": 22.6
+      },
+      {
+        "month": "2026-06",
+        "revenue": 61998.95,
+        "profit": 14577.25,
+        "margin_pct": 23.5
+      },
+      {
+        "month": "2026-07",
+        "revenue": 59991.88,
+        "profit": 14893.73,
+        "margin_pct": 24.8
+      },
+      {
+        "month": "2026-08",
+        "revenue": 61458.28,
+        "profit": 13813.18,
+        "margin_pct": 22.5
+      },
+      {
+        "month": "2026-09",
+        "revenue": 61781.65,
+        "profit": 11273.79,
+        "margin_pct": 18.2
+      },
+      {
+        "month": "2026-10",
+        "revenue": 70161.51,
+        "profit": 12281.45,
+        "margin_pct": 17.5
+      },
+      {
+        "month": "2026-11",
+        "revenue": 70692.81,
+        "profit": 12106.95,
+        "margin_pct": 17.1
+      },
+      {
+        "month": "2026-12",
+        "revenue": 44592.21,
+        "profit": 8528.09,
+        "margin_pct": 19.1
+      }
+    ],
+    "top_products_by_revenue": [
+      {
+        "product": "Galaxy S24 256GB",
+        "revenue": 115477.5,
+        "profit": 7652.57,
+        "units": 223.0,
+        "margin_pct": 6.6
+      },
+      {
+        "product": "Galaxy A36 256GB",
+        "revenue": 113835.9,
+        "profit": 16227.9,
+        "units": 498.0,
+        "margin_pct": 14.3
+      },
+      {
+        "product": "Laptop 15 i5 8GB/512GB",
+        "revenue": 105649.7,
+        "profit": 6543.74,
+        "units": 236.0,
+        "margin_pct": 6.2
+      },
+      {
+        "product": "Galaxy A16 128GB",
+        "revenue": 84282.65,
+        "profit": 12656.65,
+        "units": 607.0,
+        "margin_pct": 15.0
+      },
+      {
+        "product": "IdeaPad 3 8GB/256GB",
+        "revenue": 81834.6,
+        "profit": 10804.18,
+        "units": 242.0,
+        "margin_pct": 13.2
+      },
+      {
+        "product": "Redmi Note 14 128GB",
+        "revenue": 79237.6,
+        "profit": 12421.6,
+        "units": 522.0,
+        "margin_pct": 15.7
+      },
+      {
+        "product": "Air Fryer 4.1L unit",
+        "revenue": 33384.37,
+        "profit": 14040.37,
+        "units": 372.0,
+        "margin_pct": 42.1
+      },
+      {
+        "product": "Redmi 13C 64GB",
+        "revenue": 30816.25,
+        "profit": 5832.25,
+        "units": 347.0,
+        "margin_pct": 18.9
+      },
+      {
+        "product": "Bluetooth Speaker Go unit",
+        "revenue": 20618.08,
+        "profit": 10498.08,
+        "units": 460.0,
+        "margin_pct": 50.9
+      },
+      {
+        "product": "Electric Heater unit",
+        "revenue": 19298.29,
+        "profit": 10352.29,
+        "units": 497.0,
+        "margin_pct": 53.6
+      }
+    ],
+    "loss_making_products": [],
+    "product_revenue_total": 796501.89,
+    "inventory": {
+      "level_rows": 72,
+      "units_on_hand": 3588.0,
+      "rows_at_or_below_zero": 0,
+      "rows_below_reorder_level": 5,
+      "products_with_no_sale_in_90_days": 0
+    },
+    "below_cost": {
+      "lines": 160,
+      "loss": 3393.47
+    },
+    "payment_methods": [
+      {
+        "method": "cash",
+        "count": 5418,
+        "total": 443039.32
+      },
+      {
+        "method": "card",
+        "count": 3116,
+        "total": 235440.79
+      },
+      {
+        "method": "cliq",
+        "count": 1056,
+        "total": 86642.17
+      },
+      {
+        "method": "wallet",
+        "count": 478,
+        "total": 33904.58
+      }
+    ]
+  }
+}
