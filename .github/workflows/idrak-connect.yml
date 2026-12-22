@@ -4,7 +4,8 @@ on:
   push:
     branches: [feature/idrak-connect-expansion]
   pull_request:
-    paths: ["api/**", ".github/workflows/idrak-connect.yml"]
+    paths: ["api/**", "web/src/components/app/connect/**", "web/src/app/[locale]/app/integrations/**",
+            "web/scripts/**", ".github/workflows/idrak-connect.yml"]
   workflow_dispatch:
 
 permissions:
@@ -44,16 +45,33 @@ jobs:
           loader = unittest.TestLoader()
           suite = loader.discover("app/services/pos", pattern="test_*.py", top_level_dir=".")
           suite.addTests(loader.loadTestsFromName("app.routers.test_integrations"))
+          # T5.3: the engines, frozen against the Phase 2 dataset with Connect data
+          # arriving. If this file ever stops loading, the final gate is gone.
+          suite.addTests(loader.loadTestsFromName("app.routers.test_engine_parity"))
           for module in ("test_jobs_pg", "test_identity_pg", "test_backfill_pg", "test_sync_pg",
                          "test_reconcile", "test_reconcile_pg", "test_excel_history_pg",
                          "test_catalog", "test_catalog_pg",
                          "test_payments", "test_payments_pg",
                          "test_woocommerce", "test_woocommerce_pg",
-                         "test_dedup", "test_dedup_pg"):
+                         "test_dedup", "test_dedup_pg", "test_coverage"):
               tests = loader.loadTestsFromName("app.services.pos." + module)
+              if not tests.countTestCases() or loader.errors:
+                  raise SystemExit(f"Missing integration tests in {module}: {loader.errors}")
+          for module in ("app.routers.test_engine_parity",):
+              tests = loader.loadTestsFromName(module)
               if not tests.countTestCases() or loader.errors:
                   raise SystemExit(f"Missing integration tests in {module}: {loader.errors}")
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           if not result.wasSuccessful() or result.skipped:
               raise SystemExit("Connect tests failed or were skipped")
           PY
+
+      # T5.1 / T5.2: the promises the Connect screens make to a merchant. Node's
+      # own runner, no dependency to install, and a failure here means a screen
+      # started saying something the data cannot support.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Connect UI promises
+        working-directory: web
+        run: node --test scripts/connect-ui.test.mjs
