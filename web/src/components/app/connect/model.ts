@@ -16,7 +16,26 @@ export type Connection = {
   account_ref?: string; // managers only (advanced details)
   config?: { channel?: string; auto_sync?: boolean; paired_lab?: boolean; store_api_key?: boolean } | null;
   auto_sync_effective?: boolean; // server truth: syncs without "Sync now" right now
+  status_detail?: StatusDetail;   // T5.2: the honest state and coverage
+  permissions?: { granted: string[]; missing: string[]; needs_reconsent: boolean } | null; // managers only
 };
+/** What the server says about one connection, all of it derived from real data:
+ *  the granted consent, the live job rows, the recorded errors. There is no
+ *  progress figure here and there never will be — a source that reports only
+ *  "what changed since" cannot honestly be rendered as a percentage. */
+export type CoverageKind = "sales" | "catalog" | "inventory" | "cost" | "customers" | "employees" | "expenses";
+export type CoverageValue = "yes" | "partial" | "no";
+export type ConnState = "connected" | "syncing" | "update_delayed" | "needs_reconnection" | "disconnected";
+export type StatusDetail = {
+  state: ConnState;
+  coverage: Partial<Record<CoverageKind, CoverageValue>>;
+  unavailable: CoverageKind[];
+  partial: CoverageKind[];
+  updates_by: "webhook" | "polling" | "manual";
+  last_success_at: string | null;
+  needs_reconsent: boolean;
+};
+
 export type Provider = {
   code: string; name: string; name_ar: string | null; category: string;
   status: "demo" | "available" | "coming_soon"; is_implemented: boolean;
@@ -24,12 +43,14 @@ export type Provider = {
 };
 
 export type SystemKind = "lab" | "demo" | "other";
+/** The four client-facing states, plus disconnected, as the plan names them. */
+export const CONN_STATES = ["needs_reconnection", "update_delayed", "syncing", "connected", "disconnected"] as const;
 export type SystemStatus = "connected" | "attention" | "disconnected";
 export type Channel = "in_store" | "online" | "other";
 export type ConnectedSystem = {
   key: string; kind: SystemKind; customName: string | null; ordinal: number;
   channels: { channel: Channel; conn: Connection }[];
-  status: SystemStatus; lastSuccess: string | null; openErrors: number;
+  status: SystemStatus; state: ConnState; lastSuccess: string | null; openErrors: number;
 };
 
 export const LAB_CODES = new Set(["lab_pos", "lab_web"]);
@@ -61,6 +82,47 @@ export function systemStatus(conns: Connection[]): SystemStatus {
   return "connected";
 }
 
+/** One state for a whole system, from its channels' own server-derived states.
+ *  The most actionable wins: a merchant can only do one thing next, and asking
+ *  them to reconnect matters more than telling them something is a little late. */
+export function systemState(conns: Connection[]): ConnState {
+  const active = conns.filter((c) => c.status !== "disconnected");
+  if (!active.length) return "disconnected";
+  const states = active.map((c) => c.status_detail?.state ?? fallbackState(c));
+  for (const want of CONN_STATES) if (states.includes(want)) return want;
+  return "connected";
+}
+
+/** Only for a server that has not sent status_detail yet (an older deployment,
+ *  or a cached response): derived from the same real fields, never optimistic. */
+function fallbackState(c: Connection): ConnState {
+  if (c.status === "disconnected") return "disconnected";
+  if (c.last_error === "reconnect_required") return "needs_reconnection";
+  if (c.last_error || c.open_errors > 0 || !c.last_success_at) return "update_delayed";
+  return "connected";
+}
+
+/** How updates really arrive for this system. "webhook" is never assumed: the
+ *  server says so only where a hook can actually deliver, so a polling-only
+ *  WooCommerce store is never shown as near-real-time. */
+export function updatesBy(conns: Connection[]): "webhook" | "polling" | "manual" {
+  const active = conns.filter((c) => c.status !== "disconnected");
+  if (active.some((c) => c.status_detail?.updates_by === "webhook")) return "webhook";
+  if (active.some((c) => c.status_detail?.updates_by === "polling")) return "polling";
+  return "manual";
+}
+
+/** What this system does not bring at all — shown as unavailable, never as zero. */
+export function unavailableKinds(conns: Connection[]): CoverageKind[] {
+  const out = new Set<CoverageKind>();
+  const active = conns.filter((c) => c.status !== "disconnected");
+  for (const kind of ["sales", "catalog", "inventory", "cost", "customers", "employees", "expenses"] as CoverageKind[]) {
+    const values = active.map((c) => c.status_detail?.coverage?.[kind]).filter(Boolean);
+    if (values.length && values.every((v) => v === "no")) out.add(kind);
+  }
+  return [...out];
+}
+
 const CHANNEL_ORDER: Record<Channel, number> = { in_store: 0, online: 1, other: 2 };
 
 export function groupSystems(conns: Connection[]): ConnectedSystem[] {
@@ -75,7 +137,7 @@ export function groupSystems(conns: Connection[]): ConnectedSystem[] {
     const successes = list.map((c) => c.last_success_at).filter((v): v is string => !!v).sort();
     return {
       key, kind: systemKind(list[0].provider_code), customName: list.map(customName).find(Boolean) ?? null, ordinal: 0,
-      channels, status: systemStatus(list), lastSuccess: successes.at(-1) ?? null,
+      channels, status: systemStatus(list), state: systemState(list), lastSuccess: successes.at(-1) ?? null,
       openErrors: list.reduce((s, c) => s + (c.open_errors || 0), 0),
     };
   });

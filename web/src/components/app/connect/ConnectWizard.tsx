@@ -15,17 +15,22 @@ import { Drawer } from "@/components/workspace/common";
 import LabPairing, { type Paired } from "@/components/app/LabPairing";
 import { friendlyError, HISTORY_CHOICES, PHASES, phaseOf, type Provider, type WizardStep } from "./model";
 import { savePending } from "./pending";
-import { POS_VENDORS, VendorLogo } from "./vendors";
+import { VendorLogo } from "./vendors";
 
 type SystemType = "pos" | "store";
-export type Choice = "lab" | "loyverse" | "storekey";
+export type Choice = "lab" | "loyverse" | "storekey" | "woocommerce";
 type Check = { name: string; ok: boolean };
 type TestResult = { ok: boolean; checks: Check[] };
 
 // The manual pairing-code method stays as an admin fallback, reachable only with ?pairing=manual.
 const manualPairing = () => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("pairing") === "manual";
+/** T5.1: IDRAK Connect Lab and the API-key store are internal tooling, not a
+ *  merchant's choice. They are no longer offered in the client path; QA reaches
+ *  them with ?internal=1, and every existing Lab connection keeps working,
+ *  syncing and showing exactly as before — nothing was removed from the server. */
+const internalTools = () => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("internal") === "1";
 
-export default function ConnectWizard({ open, onOpenChange, providers, labLinking, loyverseAvailable = false, storeKeyAvailable = false, initialChoice, onConnected }: {
+export default function ConnectWizard({ open, onOpenChange, providers, labLinking, loyverseAvailable = false, storeKeyAvailable = false, wooAvailable = false, initialChoice, onConnected }: {
   open: boolean; onOpenChange: (o: boolean) => void; providers: Provider[] | undefined;
   /** The server can really link a Lab shop here (true on Staging). Demo POS never depends on it. */
   labLinking: boolean;
@@ -33,6 +38,8 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
   loyverseAvailable?: boolean;
   /** Online store by API key (IDRAK Connect Lab store), only where the server enables it. */
   storeKeyAvailable?: boolean;
+  /** WooCommerce can really be linked here (server flag + callback URLs configured). */
+  wooAvailable?: boolean;
   initialChoice?: Choice | null; onConnected: () => void;
 }) {
   const tx = useTx();
@@ -49,17 +56,27 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
   const [test, setTest] = useState<{ id: string; channel: string; result: TestResult | null; error?: string }[]>([]);
   const [store, setStore] = useState({ url: "", key: "" });
   const [checked, setChecked] = useState<{ name: string; elsewhere: boolean } | null>(null);
+  // The merchant's own shop address, for WooCommerce. Not a credential: the key
+  // never touches this browser — WooCommerce posts it to the server itself.
+  const [shopUrl, setShopUrl] = useState("");
 
   // Only systems that can really be linked here are offered. Nothing "coming soon" is selectable.
   const has = (code: string) => !!providers?.some((p) => p.code === code && p.is_implemented);
-  const labAvailable = labLinking && has("lab_pos") && has("lab_web") && !!LAB_LOGIN_URL;
+  const internal = internalTools();
+  const labAvailable = internal && labLinking && has("lab_pos") && has("lab_web") && !!LAB_LOGIN_URL;
   // Demo POS is not offered to merchants for new links (its backend and existing connections stay).
-  const options = { lab: labAvailable, loyverse: type === "pos" && loyverseAvailable, storekey: type === "store" && storeKeyAvailable && has("lab_web") };
+  // Exactly two platforms reach a merchant: Loyverse under POS, WooCommerce under Online Store.
+  const options = {
+    lab: labAvailable,
+    loyverse: type === "pos" && loyverseAvailable,
+    woocommerce: type === "store" && wooAvailable,
+    storekey: internal && type === "store" && storeKeyAvailable && has("lab_web"),
+  };
 
   function reset(o: boolean) {
     if (!o) {
       setStep(initialChoice ? "connect" : "type"); setChoice(initialChoice ?? null); setConnIds([]); setName("");
-      setError(""); setTest([]); setBusy(false); setStore({ url: "", key: "" }); setChecked(null);
+      setError(""); setTest([]); setBusy(false); setStore({ url: "", key: "" }); setChecked(null); setShopUrl("");
     }
     onOpenChange(o);
   }
@@ -95,6 +112,29 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
       savePending({ intent: r.intent, state: r.state, org, user, expires_at: r.expires_at, import_months: months }, "loyverse");
       window.location.assign(r.authorize_url);
     } catch (e) { fail(e); setBusy(false); }
+  }
+
+  async function continueToWooCommerce() {
+    setBusy(true); setError("");
+    try {
+      const org = getOrgId(), user = session?.user.id;
+      if (!org || !user) throw new ApiError(401, "no session");
+      const r = await api<{ authorize_url: string; intent: string; store: string; expires_at: number }>(
+        "/integrations/woocommerce/begin", { method: "POST", json: { store_url: shopUrl.trim() } });
+      // Only ever leave for the merchant's own store, on its own authorize path.
+      const target = new URL(r.authorize_url);
+      if (target.protocol !== "https:" || !target.pathname.includes("/wc-auth/")) throw new ApiError(503, "store origin");
+      savePending({ intent: r.intent, state: r.intent, org, user, expires_at: r.expires_at, store: r.store }, "woocommerce");
+      window.location.assign(r.authorize_url);
+    } catch (e) { wooFail(e); setBusy(false); }
+  }
+
+  function wooFail(e: unknown) {
+    const status = e instanceof ApiError ? e.status : undefined;
+    setError(status === 400 ? tx("We couldn't find a WooCommerce store at that address. Check it and try again — it should look like https://yourshop.com", "ما لقينا متجر WooCommerce على هذا العنوان. تحقّق منه وحاول مجددًا — المفروض يكون مثل https://yourshop.com")
+      : status === 409 ? tx("This store is already linked to another business.", "هذا المتجر مرتبط بمؤسسة أخرى.")
+      : status === 502 ? tx("Your store didn't answer. Check the address and try again in a moment.", "متجرك ما ردّ. تحقّق من العنوان وحاول بعد قليل.")
+      : friendlyError(status, tx.isAr));
   }
 
   async function testStore() {
@@ -138,7 +178,8 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
   }
 
   async function runTest() {
-    const rows = connIds.map((id, i) => ({ id, channel: choice === "storekey" || i > 0 ? "web" : "pos", result: null as TestResult | null }));
+    const webFirst = choice === "storekey" || choice === "woocommerce";
+    const rows = connIds.map((id, i) => ({ id, channel: webFirst || i > 0 ? "web" : "pos", result: null as TestResult | null }));
     setTest(rows);
     const out = [];
     for (const row of rows) {
@@ -192,6 +233,12 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
                 body={tx("Connect your Loyverse account. You sign in at Loyverse and approve read-only access to your receipts.", "اربط حسابك في Loyverse. تسجّل الدخول في Loyverse وتوافق على قراءة فواتيرك فقط.")}
                 method={tx("Sign in to Loyverse and approve", "تسجيل الدخول إلى Loyverse والموافقة")} />
             )}
+            {options.woocommerce && (
+              <ProviderOption onClick={() => { setChoice("woocommerce"); go("connect"); }} logo={<VendorLogo code="woocommerce" name="WooCommerce" />}
+                title="WooCommerce" badge={<Badge tone="olive">{tx("Available now", "متاح الآن")}</Badge>}
+                body={tx("Connect your WooCommerce shop. You approve read-only access in your own shop's admin, and your online orders start arriving.", "اربط متجرك على WooCommerce. توافق على صلاحية القراءة فقط من لوحة تحكّم متجرك، وتبدأ طلباتك بالوصول.")}
+                method={tx("Approve read-only access in your shop", "الموافقة على القراءة فقط من متجرك")} />
+            )}
             {options.storekey && (
               <ProviderOption onClick={() => { setChoice("storekey"); go("connect"); }}
                 logo={<span className="grid size-10 shrink-0 place-items-center rounded-xl bg-terra-soft text-terra-2"><KeyRound size={18} /></span>}
@@ -207,15 +254,14 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
                 body={tx("A practice cashier and online store for trying the connection. Not a real sales system.", "كاشير ومتجر إلكتروني للتجربة فقط، لاختبار الربط. ليس نظام مبيعات حقيقيًا.")}
                 method={tx("Sign in to the test system and approve", "تسجيل الدخول إلى نظام الاختبار والموافقة")} />
             )}
-            {!options.lab && !options.loyverse && !options.storekey && (
+            {!options.lab && !options.loyverse && !options.woocommerce && !options.storekey && (
               <p className="rounded-xl border border-dashed border-line bg-paper-2/40 p-4 text-[13px] text-ink-2">
                 {type === "store"
-                  ? tx("Online stores can't be connected directly yet.", "لا يمكن ربط المتاجر الإلكترونية مباشرة بعد.")
+                  ? tx("Online stores can't be connected from this deployment yet.", "لا يمكن ربط المتاجر الإلكترونية من هذه النسخة بعد.")
                   : tx("No cashier system can be connected here yet.", "لا يوجد نظام كاشير يمكن ربطه هنا بعد.")}
               </p>
             )}
           </div>
-          {type === "pos" && <ComingSoon />}
           <NotListed />
           <div className="mt-5"><Button variant="ghost" size="sm" onClick={() => go("type")}><Back size={14} />{tx("Back", "رجوع")}</Button></div>
         </section>
@@ -278,6 +324,35 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
         </section>
       )}
 
+      {step === "connect" && choice === "woocommerce" && (
+        <section aria-labelledby="w-woo">
+          <h3 id="w-woo" className="font-serif text-[17px] text-ink">{tx("Connect WooCommerce", "ربط WooCommerce")}</h3>
+          <ol className="mt-4 list-decimal space-y-2 ps-5 text-[13.5px] text-ink-2">
+            <li>{tx("Enter your shop's web address below.", "اكتب عنوان متجرك أدناه.")}</li>
+            <li>{tx("You'll be taken to your own shop to approve read-only access.", "راح تنتقل إلى متجرك للموافقة على صلاحية القراءة فقط.")}</li>
+            <li>{tx("You'll return here and your orders start arriving.", "ستعود إلى هنا وتبدأ طلباتك بالوصول.")}</li>
+          </ol>
+          <form className="mt-4 space-y-3" onSubmit={(e) => { e.preventDefault(); void continueToWooCommerce(); }} autoComplete="off">
+            <div>
+              <label htmlFor="w-shop-url" className="block text-[13px] font-medium text-ink-2">{tx("Your shop's address", "عنوان متجرك")}</label>
+              <Input id="w-shop-url" className="mt-1" dir="ltr" inputMode="url" value={shopUrl} maxLength={300} required
+                placeholder="https://yourshop.com" onChange={(e) => setShopUrl(e.target.value)} />
+              <p className="mt-1 text-[12px] text-ink-3">{tx("The address customers use. IDRAK only reads orders, products and stock.", "العنوان الذي يستخدمه زبائنك. إدراك يقرأ الطلبات والأصناف والمخزون فقط.")}</p>
+            </div>
+            <p className="rounded-lg bg-sand/60 p-3 text-[12.5px] text-ink-3">
+              {tx("IDRAK never sees your shop password, and the access key your shop creates goes straight to IDRAK's server, never through this page.", "لا يرى إدراك كلمة مرور متجرك، ومفتاح الصلاحية الذي ينشئه متجرك يصل خادم إدراك مباشرة ولا يمرّ عبر هذه الصفحة.")}
+            </p>
+            <p className="rounded-lg bg-saffron-soft/60 p-3 text-[12.5px] text-ink-2">
+              {tx("One thing to know: WooCommerce doesn't keep what your goods cost you, so IDRAK will show these sales without a cost — your revenue is exact, and profit on them is marked incomplete rather than guessed.", "شي لازم تعرفه: WooCommerce ما بيحفظ كلفة بضاعتك، فإدراك بيعرض هذه المبيعات بدون كلفة — إيرادك دقيق، والربح عليها بينذكر كناقص بدل ما ينتخمّن.")}
+            </p>
+            <div className="flex flex-wrap gap-2 pt-1">
+              {!initialChoice && <Button type="button" variant="ghost" size="sm" onClick={() => go("provider")} disabled={busy}><Back size={14} />{tx("Back", "رجوع")}</Button>}
+              <Button type="submit" loading={busy} disabled={busy || !shopUrl.trim()}>{tx("Continue to your shop", "متابعة إلى متجرك")}{!busy && <ExternalLink size={14} />}</Button>
+            </div>
+          </form>
+        </section>
+      )}
+
       {step === "connect" && choice === "storekey" && (
         <section aria-labelledby="w-storekey">
           <h3 id="w-storekey" className="font-serif text-[17px] text-ink">{tx("Connect via API key", "ربط عبر API Key")}</h3>
@@ -334,7 +409,7 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
           <p className="mt-1 text-[13px] text-ink-3">{tx("A name you'll recognize in your systems list. You can change it later.", "اسم تعرفه بسهولة في قائمة أنظمتك. يمكنك تغييره لاحقًا.")}</p>
           <label htmlFor="w-name-input" className="mt-4 block text-[13px] font-medium text-ink-2">{tx("Name", "الاسم")}</label>
           <Input id="w-name-input" className="mt-1" value={name} onChange={(e) => setName(e.target.value)} maxLength={60}
-            placeholder={choice === "storekey" ? tx("e.g. Online store", "مثال: المتجر الإلكتروني") : tx("e.g. Downtown branch", "مثال: فرع وسط البلد")} />
+            placeholder={choice === "storekey" || choice === "woocommerce" ? tx("e.g. Online store", "مثال: المتجر الإلكتروني") : tx("e.g. Downtown branch", "مثال: فرع وسط البلد")} />
           <div className="mt-5 flex flex-wrap gap-2">
             <Button onClick={saveName} loading={busy} disabled={busy}>{name.trim() ? tx("Save and check connection", "حفظ وفحص الاتصال") : tx("Skip and check connection", "تخطٍّ وفحص الاتصال")}</Button>
           </div>
@@ -409,26 +484,5 @@ function ProviderOption({ title, badge, body, method, onClick, logo }: {
         <span className="mt-2 block text-[11.5px] text-ink-3">{tx("How it connects:", "طريقة الربط:")} {method}</span>
       </span>
     </button>
-  );
-}
-
-/** Systems we are building: shown for information only. No button, link or form, so nothing
- *  suggests they can be connected before a real, tested connector exists. */
-function ComingSoon() {
-  const tx = useTx();
-  const soon = POS_VENDORS.filter((v) => v.status === "soon");
-  return (
-    <div className="mt-5">
-      <h4 className="text-[12.5px] font-medium text-ink-2">{tx("Coming soon", "قريبًا")}</h4>
-      <ul className="mt-2 grid grid-cols-1 gap-2" aria-label={tx("Systems coming soon", "أنظمة قريبًا")}>
-        {soon.map((v) => (
-          <li key={v.code} className="flex items-center gap-3 rounded-xl border border-dashed border-line bg-paper-2/40 p-3">
-            <VendorLogo code={v.code} name={v.name} size="sm" />
-            <span className="min-w-0 flex-1 text-[13px] text-ink-2"><bdi>{v.name}</bdi></span>
-            <Badge tone="neutral">{tx("Coming soon", "قريبًا")}</Badge>
-          </li>
-        ))}
-      </ul>
-    </div>
   );
 }

@@ -61,7 +61,10 @@ function useReasonText() {
         return tx("This sale came from your own file import, so Connect did not change it.",
           "هذه البيعة جاية من ملفك المستورد، فما غيّرها Connect.");
       default:
-        return reason.replace(/_/g, " ");
+        // Never echo an internal reason code at a merchant: if a new one appears
+        // before its wording does, say plainly that it needs a look.
+        return tx("Something in this record needs a look before IDRAK can file it.",
+          "في شي بهذا السجلّ بحاجة لنظرة قبل ما يقدر إدراك يرتّبه.");
     }
   };
 }

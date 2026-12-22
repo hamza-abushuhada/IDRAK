@@ -19,14 +19,31 @@ import ConnectWizard, { type Choice } from "@/components/app/connect/ConnectWiza
 import { VendorLogo } from "@/components/app/connect/vendors";
 import { takeFlash, type Flash } from "@/components/app/connect/pending";
 import {
-  friendlyError, groupSystems, systemAutoSync, type Channel, type ConnectedSystem, type Connection, type Counts, type Job,
-  type Provider, type SystemStatus,
+  friendlyError, groupSystems, systemAutoSync, unavailableKinds, updatesBy,
+  type Channel, type ConnectedSystem, type Connection, type ConnState, type Counts, type CoverageKind, type Job,
+  type Provider,
 } from "@/components/app/connect/model";
 
-const STATUS_UI: Record<SystemStatus, { tone: "olive" | "saffron" | "neutral"; en: string; ar: string; icon: React.ComponentType<{ size?: number }> }> = {
+/** The four client-facing states (T5.2), each driven by real data: a live job
+ *  row, a recorded error, an insufficient consent, or a `last_success_at` that
+ *  has gone stale. No percentage and no invented "up to date". */
+const STATE_UI: Record<ConnState, { tone: "olive" | "saffron" | "neutral" | "danger" | "sky"; en: string; ar: string; icon: React.ComponentType<{ size?: number }> }> = {
   connected: { tone: "olive", en: "Connected", ar: "متصل", icon: CheckCircle2 },
-  attention: { tone: "saffron", en: "Needs attention", ar: "يحتاج انتباه", icon: AlertTriangle },
+  syncing: { tone: "sky", en: "Syncing", ar: "جاري المزامنة", icon: RefreshCw },
+  update_delayed: { tone: "saffron", en: "Update delayed", ar: "تأخر التحديث", icon: Clock },
+  needs_reconnection: { tone: "danger", en: "Needs reconnection", ar: "يتطلب إعادة الاتصال", icon: AlertTriangle },
   disconnected: { tone: "neutral", en: "Not connected", ar: "غير متصل", icon: CircleOff },
+};
+/** What a link brings, in the merchant's words. "Unavailable" is said plainly,
+ *  because a platform that keeps no cost of goods must never look like a zero. */
+const COVERAGE_UI: Record<CoverageKind, { en: string; ar: string }> = {
+  sales: { en: "Sales", ar: "المبيعات" },
+  catalog: { en: "Products", ar: "الأصناف" },
+  inventory: { en: "Stock", ar: "المخزون" },
+  cost: { en: "Cost of goods", ar: "كلفة البضاعة" },
+  customers: { en: "Customers", ar: "الزبائن" },
+  employees: { en: "Staff", ar: "الموظفون" },
+  expenses: { en: "Expenses", ar: "المصاريف" },
 };
 const CHANNEL_UI: Record<Channel, { en: string; ar: string; icon: React.ComponentType<{ size?: number; className?: string }> }> = {
   in_store: { en: "Cashier", ar: "الكاشير", icon: ShoppingBag },
@@ -51,7 +68,7 @@ export default function IntegrationsPage() {
   const { can } = useSession();
   const canManage = can("manager");
   const providersQ = useApiQuery<Provider[]>("/integrations/providers");
-  const statusQ = useApiQuery<{ auto_sync_active: boolean; lab_linking?: boolean; loyverse_available?: boolean; store_key_available?: boolean }>("/integrations/status");
+  const statusQ = useApiQuery<{ auto_sync_active: boolean; lab_linking?: boolean; loyverse_available?: boolean; store_key_available?: boolean; woocommerce_available?: boolean }>("/integrations/status");
   const connsQ = useApiQuery<Connection[]>("/integrations/connections", { refetchInterval: 15000, refetchOnWindowFocus: true });
   // Conflicts were recorded from the first batch and shown to nobody until T4.1.
   const conflictsQ = useApiQuery<{ open: number }>("/integrations/conflicts/summary", { refetchInterval: 60000 });
@@ -97,7 +114,10 @@ export default function IntegrationsPage() {
         title="IDRAK Connect"
         subtitle={tx("Connect your sales systems to IDRAK and follow your data from one place.", "اربط أنظمة مبيعاتك بإدراك وتابع بياناتك من مكان واحد")}
         actions={canManage ? (
-          <Button onClick={() => setWizard({ open: true, choice: null })} data-basira="connect-new"><Plus size={16} />{tx("Connect a new system", "ربط نظام جديد")}</Button>
+          <Button onClick={() => setWizard({ open: true, choice: null })} data-basira="connect-new"><Plus size={16} />
+            {/* Several shops, several tills, several accounts of the same platform:
+                once one is linked, the same button plainly says it links another. */}
+            {systems?.length ? tx("Connect another account", "ربط حساب آخر") : tx("Connect a new system", "ربط نظام جديد")}</Button>
         ) : undefined}
       />
 
@@ -165,7 +185,7 @@ export default function IntegrationsPage() {
 
       {canManage && (
         <ConnectWizard key={`${wizard.choice}-${wizard.open}`} open={wizard.open} initialChoice={wizard.choice} labLinking={labLinking} loyverseAvailable={!!statusQ.data?.loyverse_available}
-          storeKeyAvailable={storeKeys}
+          storeKeyAvailable={storeKeys} wooAvailable={!!statusQ.data?.woocommerce_available}
           onOpenChange={(o) => setWizard((w) => ({ ...w, open: o }))} providers={providersQ.data} onConnected={refresh} />
       )}
       {managed && (
@@ -179,7 +199,10 @@ export default function IntegrationsPage() {
 
 /** Official logo for systems of a real vendor (Loyverse today); null keeps the generic icon. */
 function vendorCode(system: ConnectedSystem): string | null {
-  return system.channels.some((c) => c.conn.provider_code === "loyverse") ? "loyverse" : null;
+  for (const code of ["loyverse", "woocommerce"]) {
+    if (system.channels.some((c) => c.conn.provider_code === code)) return code;
+  }
+  return null;
 }
 const byApiKey = (system: ConnectedSystem) => system.channels.some((c) => !!c.conn.config?.store_api_key);
 
@@ -206,9 +229,12 @@ function SystemCard({ system, canManage, autoSync, onManage, onChanged }: {
   const labels = useSystemLabels();
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState("");
-  const st = STATUS_UI[system.status];
+  const st = STATE_UI[system.state];
   const SI = st.icon;
   const KindIcon = system.kind === "lab" ? FlaskConical : system.kind === "demo" ? Sparkles : Store;
+  const conns = system.channels.map((c) => c.conn);
+  const missing = unavailableKinds(conns);
+  const updates = updatesBy(conns);
 
   async function sync() {
     setSyncing(true); setError("");
@@ -242,9 +268,22 @@ function SystemCard({ system, canManage, autoSync, onManage, onChanged }: {
               <span className="inline-flex items-center gap-1"><Clock size={12} />
                 {system.lastSuccess ? tx(`Last sync ${timeAgo(system.lastSuccess, tx.locale)}`, `آخر مزامنة ${timeAgo(system.lastSuccess, tx.locale)}`) : tx("Not synced yet", "لم تتم المزامنة بعد")}
               </span>
-              <span>{autoSync ? tx("Automatic sync", "مزامنة تلقائية") : tx("Manual sync", "مزامنة يدوية")}</span>
+              <span>{updates === "webhook" ? tx("Updates arrive on their own", "التحديثات تصل لحالها")
+                : updates === "polling" || autoSync ? tx("Checked for updates regularly", "يُفحص للتحديثات بانتظام")
+                : tx("Manual sync", "مزامنة يدوية")}</span>
             </div>
-            {system.status === "attention" && !error && (
+            {missing.length > 0 && (
+              <p className="mt-2 text-[12px] text-ink-3">
+                {tx(`This system doesn't provide: ${missing.map((k) => COVERAGE_UI[k].en.toLowerCase()).join(", ")}. IDRAK leaves those blank rather than showing them as zero.`,
+                  `هذا النظام لا يوفّر: ${missing.map((k) => COVERAGE_UI[k].ar).join("، ")}. إدراك يتركها فارغة بدل إظهارها كصفر.`)}
+              </p>
+            )}
+            {system.state === "needs_reconnection" && !error && (
+              <p className="mt-2 text-[12.5px] text-danger">
+                {tx("This system needs to be connected again before new sales can arrive.", "لازم يُعاد ربط هذا النظام قبل ما توصل مبيعات جديدة.")}
+              </p>
+            )}
+            {system.state === "update_delayed" && !error && (
               <p className="mt-2 text-[12.5px] text-[#8a5d0e]">{system.openErrors
                 ? tx(`${system.openErrors} records couldn't be imported. Open “Manage connection” for details.`, `تعذّر استيراد ${system.openErrors} سجلّ. افتح «إدارة الاتصال» للتفاصيل.`)
                 : tx("The last sync didn't complete. Try “Sync now” again.", "لم تكتمل آخر مزامنة. جرّب «مزامنة الآن» مجددًا.")}</p>
@@ -268,6 +307,45 @@ function SystemCard({ system, canManage, autoSync, onManage, onChanged }: {
   );
 }
 
+/** What this link brings and what it genuinely cannot, from the server's own
+ *  derivation. Never a zero in place of something unavailable, and no technical
+ *  term: a merchant reads "cost of goods", not a scope name. */
+function CoverageList({ system }: { system: ConnectedSystem }) {
+  const tx = useTx();
+  const conns = system.channels.map((c) => c.conn).filter((c) => c.status !== "disconnected");
+  const detail = conns.map((c) => c.status_detail).find(Boolean);
+  if (!detail) return null;
+  const kinds = (Object.keys(COVERAGE_UI) as CoverageKind[])
+    .map((kind) => ({ kind, value: conns.map((c) => c.status_detail?.coverage?.[kind]).find(Boolean) }))
+    .filter((row) => row.value);
+  if (!kinds.length) return null;
+  return (
+    <section aria-labelledby="mg-coverage">
+      <h4 id="mg-coverage" className="text-[13px] font-medium text-ink-2">{tx("What this brings in", "ما الذي يجلبه")}</h4>
+      <ul className="mt-2 grid gap-1.5 sm:grid-cols-2">
+        {kinds.map(({ kind, value }) => (
+          <li key={kind} className="flex items-center gap-2 text-[12.5px]">
+            {value === "yes" ? <CheckCircle2 size={14} className="shrink-0 text-olive" />
+              : value === "partial" ? <AlertTriangle size={14} className="shrink-0 text-saffron" />
+                : <CircleOff size={14} className="shrink-0 text-ink-3" />}
+            <span className={value === "no" ? "text-ink-3" : "text-ink-2"}>
+              {tx(COVERAGE_UI[kind].en, COVERAGE_UI[kind].ar)}
+              {value === "partial" && <span className="text-ink-3"> · {tx("only where the shop tracks it", "فقط حيث يتابعه المتجر")}</span>}
+              {value === "no" && <span className="text-ink-3"> · {tx("not available from this system", "غير متاح من هذا النظام")}</span>}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {detail.coverage?.cost === "no" && (
+        <p className="mt-2 rounded-lg bg-saffron-soft/50 p-2.5 text-[12px] text-ink-2">
+          {tx("Because this system doesn't keep what your goods cost, profit on its sales is shown as incomplete — your sales and revenue figures are exact.",
+            "لأن هذا النظام ما بيحفظ كلفة بضاعتك، الربح على مبيعاته بينعرض كناقص — أرقام مبيعاتك وإيرادك دقيقة.")}
+        </p>
+      )}
+    </section>
+  );
+}
+
 function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onClose, onChanged, onReconnect }: {
   system: ConnectedSystem; canManage: boolean; autoSync: boolean; labLinking: boolean; storeKeys: boolean; onClose: () => void; onChanged: () => void;
   onReconnect: (choice: Choice) => void;
@@ -281,7 +359,7 @@ function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onCl
   const [confirmRemove, setConfirmRemove] = useState(false);
   const apiKey = byApiKey(system);
   const [tests, setTests] = useState<Record<string, boolean | string>>({});
-  const st = STATUS_UI[system.status];
+  const st = STATE_UI[system.state];
   const active = system.channels.filter((c) => c.conn.status !== "disconnected");
   const fail = (e: unknown) => setError(friendlyError(e instanceof ApiError ? e.status : undefined, tx.isAr));
 
@@ -337,7 +415,9 @@ function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onCl
       subtitle={<span className="inline-flex flex-wrap items-center gap-2">{labels.vendor(system)} <Badge tone={st.tone}>{tx(st.en, st.ar)}</Badge></span>}>
       {error && <p role="alert" className="mb-4 rounded-lg bg-danger/10 p-3 text-[13px] text-danger">{error}</p>}
 
-      <h4 className="text-[13px] font-medium text-ink-2">{tx("Channels", "القنوات")}</h4>
+      <CoverageList system={system} />
+
+      <h4 className="mt-6 text-[13px] font-medium text-ink-2">{tx("Channels", "القنوات")}</h4>
       <ul className="mt-2 space-y-2">
         {system.channels.map(({ channel, conn }) => {
           const ch = CHANNEL_UI[channel]; const CI = ch.icon; const t = tests[conn.id];
@@ -346,9 +426,10 @@ function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onCl
             <li key={conn.id} className="rounded-xl border border-line bg-paper p-3">
               <div className="flex flex-wrap items-center gap-2">
                 <CI size={15} className="text-ink-2" /><span className="font-medium text-ink">{tx(ch.en, ch.ar)}</span>
-                <Badge tone={conn.status === "disconnected" ? "neutral" : connected ? "olive" : "saffron"}>
-                  {conn.status === "disconnected" ? tx("Not connected", "غير متصل") : connected ? tx("Connected", "متصل") : tx("Needs attention", "يحتاج انتباه")}
-                </Badge>
+                {(() => {
+                  const cs = STATE_UI[conn.status_detail?.state ?? (conn.status === "disconnected" ? "disconnected" : connected ? "connected" : "update_delayed")];
+                  return <Badge tone={cs.tone}>{tx(cs.en, cs.ar)}</Badge>;
+                })()}
                 {t !== undefined && (t === true ? <Badge tone="olive"><CheckCircle2 size={11} />{tx("Test passed", "الاختبار ناجح")}</Badge>
                   : <Badge tone="danger"><XCircle size={11} />{typeof t === "string" ? t : tx("Test failed", "فشل الاختبار")}</Badge>)}
               </div>
@@ -377,7 +458,22 @@ function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onCl
             {system.status === "disconnected" && system.kind === "lab" && !apiKey && labLinking && <Button size="sm" onClick={() => onReconnect("lab")} disabled={!!busy}><PlugZap size={14} />{tx("Reconnect (owner approval)", "إعادة الربط (بموافقة المالك)")}</Button>}
             {apiKey && storeKeys && (system.status !== "connected") && <Button size="sm" onClick={() => onReconnect("storekey")} disabled={!!busy}><KeyRound size={14} />{tx("Reconnect with an API key", "إعادة الربط بمفتاح API")}</Button>}
             {system.status === "disconnected" && system.kind === "demo" && <Button size="sm" onClick={reconnectDemo} loading={busy === "reconnect"} disabled={!!busy}><PlugZap size={14} />{tx("Reconnect", "إعادة الربط")}</Button>}
+            {/* T5.2: a state that asks for something must offer the thing it asks
+                for. A missing permission is also a reconnection — no amount of
+                waiting grants a scope — so it leads to the same place. */}
+            {(system.state === "needs_reconnection" || system.state === "disconnected") && vendorCode(system) === "loyverse" && (
+              <Button size="sm" onClick={() => onReconnect("loyverse")} disabled={!!busy}><PlugZap size={14} />{tx("Connect Loyverse again", "إعادة ربط Loyverse")}</Button>
+            )}
+            {(system.state === "needs_reconnection" || system.state === "disconnected") && vendorCode(system) === "woocommerce" && (
+              <Button size="sm" onClick={() => onReconnect("woocommerce")} disabled={!!busy}><PlugZap size={14} />{tx("Connect your shop again", "إعادة ربط متجرك")}</Button>
+            )}
           </div>
+          {system.channels.some((c) => c.conn.status_detail?.needs_reconsent) && (
+            <p className="mt-2 text-[12.5px] text-ink-2">
+              {tx("Reconnecting also asks for the extra permissions this system now needs — your sales keep working meanwhile.",
+                "إعادة الربط بتطلب كمان الصلاحيات الإضافية اللي صار يحتاجها هذا النظام — ومبيعاتك بتضل شغالة بالأثناء.")}
+            </p>
+          )}
 
           <form onSubmit={rename} className="mt-6">
             <label htmlFor="m-name" className="text-[13px] font-medium text-ink-2">{tx("Shop or branch name", "اسم المحل أو الفرع")}</label>

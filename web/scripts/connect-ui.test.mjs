@@ -1,0 +1,101 @@
+/** T5.1 / T5.2 — the promises the Connect screens make to a merchant.
+ *
+ *  There is no component test runner in this repository and adding one is not
+ *  part of this task, so these are source-level invariants run by Node's own
+ *  test runner: no dependency, no build step. They cannot prove a layout looks
+ *  right; they can prove the things that would quietly break the promise —
+ *  a third platform creeping back in, a "coming soon" card returning, an
+ *  English string shipped without its Arabic, a credential reaching a screen,
+ *  or a percentage appearing where no honest percentage exists.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const read = (p) => readFileSync(new URL(`../src/${p}`, import.meta.url), 'utf8');
+/** Comments explain the rules; only the code has to obey them. */
+const code = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+const vendors = read('components/app/connect/vendors.tsx');
+const wizard = read('components/app/connect/ConnectWizard.tsx');
+const page = read('app/[locale]/app/integrations/page.tsx');
+const review = read('app/[locale]/app/integrations/review/page.tsx');
+const model = read('components/app/connect/model.ts');
+
+test('exactly two platforms are offered, one per type', () => {
+  const codes = [...vendors.matchAll(/code: "([a-z_]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(codes, ['loyverse', 'woocommerce']);
+  assert.match(vendors, /kind: "pos"/);
+  assert.match(vendors, /kind: "store"/);
+});
+
+test('no coming-soon or unbuilt platform card survives in the client path', () => {
+  for (const source of [vendors, wizard, page].map(code)) {
+    assert.doesNotMatch(source, /ComingSoon|coming soon|قريبًا/i);
+  }
+  for (const gone of ['foodics', 'odoo', 'lightspeed', 'shopify', 'salla', 'zid']) {
+    assert.doesNotMatch(code(vendors + wizard), new RegExp(gone, 'i'), `${gone} is back`);
+  }
+});
+
+test('the Lab and the API-key store are internal tooling, not a merchant choice', () => {
+  assert.match(wizard, /internalTools\(\)/);
+  assert.match(wizard, /lab: labAvailable/);
+  assert.match(wizard, /const labAvailable = internal &&/);
+  assert.match(wizard, /storekey: internal &&/);
+});
+
+test('type is still chosen before platform, over four phases', () => {
+  assert.match(wizard, /step === "type"/);
+  assert.match(wizard, /step === "provider"/);
+  assert.match(model, /PHASES = 4/);
+});
+
+test('connecting another account is still offered', () => {
+  assert.match(page, /Connect another account|ربط حساب آخر/);
+});
+
+test('every merchant-facing string ships in both languages', () => {
+  for (const [name, source] of [['wizard', wizard], ['page', page], ['review', review]]) {
+    const calls = [...source.matchAll(/\btx\(\s*(`[^`]*`|"(?:[^"\\]|\\.)*")\s*,/g)];
+    assert.ok(calls.length > 10, `${name}: no bilingual strings found`);
+    for (const call of calls) {
+      const after = source.slice(call.index + call[0].length, call.index + call[0].length + 400);
+      assert.match(after, /^\s*(`|")/, `${name}: a string with no Arabic beside it: ${call[1].slice(0, 60)}`);
+    }
+  }
+});
+
+test('the four states are the ones the plan approved, and nothing more', () => {
+  const states = [...page.matchAll(/^\s{2}(\w+): \{ tone:/gm)].map((m) => m[1]);
+  assert.deepEqual(new Set(states),
+    new Set(['connected', 'syncing', 'update_delayed', 'needs_reconnection', 'disconnected']));
+});
+
+test('no screen invents a synchronisation percentage', () => {
+  for (const source of [wizard, page, review].map(code)) {
+    assert.doesNotMatch(source, /progress\s*[%=]|percent|\bETA\b/i);
+  }
+});
+
+test('unavailable data is said plainly and never shown as a zero', () => {
+  assert.match(page, /not available from this system|غير متاح من هذا النظام/);
+  assert.match(page, /doesn't keep what your goods cost|ما بيحفظ كلفة بضاعتك/);
+});
+
+test('a state that asks for something offers the action that answers it', () => {
+  assert.match(page, /needs_reconnection[\s\S]{0,400}onReconnect\("loyverse"\)/);
+  assert.match(page, /needs_reconnection[\s\S]{0,400}onReconnect\("woocommerce"\)/);
+  assert.match(page, /needs_reconsent[\s\S]{0,400}extra permissions/);
+});
+
+test('no credential or secret is read into a screen', () => {
+  for (const source of [wizard, page, review].map(code)) {
+    assert.doesNotMatch(source, /webhook_secret|access_token|refresh_token|\.secret\b/);
+  }
+});
+
+test('the review screen speaks to a shopkeeper, not to an engineer', () => {
+  for (const term of ['fingerprint', 'idempot', 'RLS', 'lease', 'org_id', 'pos_conflicts']) {
+    assert.doesNotMatch(code(review), new RegExp(term, 'i'), `the review screen says "${term}"`);
+  }
+});

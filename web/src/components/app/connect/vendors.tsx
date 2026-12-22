@@ -2,20 +2,27 @@
 import { useState } from "react";
 import clsx from "clsx";
 
-/** POS vendors shown in "Connect a new system". Only "available" ones can be selected, and
- *  only when the server says their connector is configured here; "soon" ones are display-only
- *  (no button, no form) until a real, tested connector exists.
+/** The platforms a merchant can connect. Exactly two, and both are real: a client
+ *  is never shown a system IDRAK cannot connect today.
+ *
+ *  T5.1 removed the "coming soon" list outright rather than hiding it. A card for
+ *  a platform with no connector behind it invites a merchant to wait for
+ *  something nobody has promised, and six of them made the two that work look
+ *  like a corner of a bigger grid. If a third platform is ever built, it is added
+ *  here when its connector is ready and tested, not before.
+ *
  *  `logo` = an official logo file exists in /public/logos (sources: docs/brand-logos.md). */
-export type Vendor = { code: string; name: string; status: "available" | "soon"; logo: boolean };
-export const POS_VENDORS: Vendor[] = [
-  { code: "loyverse", name: "Loyverse POS", status: "available", logo: true },
-  { code: "foodics", name: "Foodics", status: "soon", logo: true },
-  { code: "odoo", name: "Odoo POS", status: "soon", logo: true },
-  { code: "shopify", name: "Shopify POS", status: "soon", logo: false },
-  { code: "square", name: "Square POS", status: "soon", logo: false },
-  { code: "lightspeed", name: "Lightspeed POS", status: "soon", logo: true },
+export type VendorKind = "pos" | "store";
+export type Vendor = { code: string; name: string; kind: VendorKind; logo: boolean };
+export const VENDORS: Vendor[] = [
+  { code: "loyverse", name: "Loyverse POS", kind: "pos", logo: true },
+  // No approved WooCommerce asset is in /public/logos yet, so the neutral initial
+  // is used rather than a hotlinked or guessed one. Drop the file in and flip this.
+  { code: "woocommerce", name: "WooCommerce", kind: "store", logo: false },
 ];
-const HAS_LOGO = new Set(POS_VENDORS.filter((v) => v.logo).map((v) => v.code));
+/** Kept as the old name so existing imports keep meaning "the POS platforms". */
+export const POS_VENDORS: Vendor[] = VENDORS.filter((v) => v.kind === "pos");
+const HAS_LOGO = new Set(VENDORS.filter((v) => v.logo).map((v) => v.code));
 
 /** Official vendor logo (wordmark) in one consistent wide frame, original colors on white.
  *  Without an approved file it shows a neutral initial; a load error never shows a broken image. */
