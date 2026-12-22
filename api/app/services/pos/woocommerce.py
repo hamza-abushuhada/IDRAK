@@ -199,19 +199,38 @@ def eligibility(order: dict) -> str:
     if status in VOID_STATUSES:
         return 'void'
     if status in RETURNED_STATUSES:
+        # Money was taken and then given back. WooCommerce records the giving
+        # back as refund objects of its own, which this adapter already reads,
+        # so the order itself is the sale it always was: 'refunded' is a
+        # statement about its refunds, not a different kind of order. Reading it
+        # as a return document instead left a refund with no sale to return
+        # against, and the platform's net-of-returns rule then subtracted an
+        # amount it had never added. A partial refund already works this way —
+        # such an order stays 'completed' with refunds attached — so this makes
+        # a full refund the same shape as a partial one.
         return 'returned'
     if status in REALISED_STATUSES:
         return 'realised' if order.get('date_paid_gmt') else 'not_realised'
     return 'not_realised'
 
 
-def _line(li: dict, inclusive: bool) -> "model.SaleLine | None":
-    """One order line. `inclusive` says whether the shopper's price carried tax."""
+def _line(li: dict, inclusive: bool, *, as_return: bool = False) -> "model.SaleLine | None":
+    """One order line. `inclusive` says whether the shopper's price carried tax.
+
+    `as_return` is for a refund's lines, which WooCommerce states as negatives.
+    A return document in this platform carries POSITIVE amounts and is subtracted
+    once, by status, wherever money is totalled — exactly as Loyverse's REFUND
+    receipts are normalised with abs(). Storing the store's negatives verbatim
+    was negated a second time by that rule, so a refund ADDED its own value to
+    revenue: production held a JD 12.500 refund counting as +12.500.
+    """
     qty = _d(li.get('quantity'))
     if qty == 0:
         return None
     subtotal = _d(li.get('subtotal')) + (_d(li.get('subtotal_tax')) if inclusive else Decimal('0'))
     total = _d(li.get('total')) + (_d(li.get('total_tax')) if inclusive else Decimal('0'))
+    if as_return:
+        subtotal, total = abs(subtotal), abs(total)
     name = str(li.get('name') or '').strip() or li.get('sku') or 'Item'
     # A variation is its own sellable thing, exactly as a Loyverse variant is.
     external = li.get('variation_id') or li.get('product_id')
@@ -268,6 +287,9 @@ def map_order(order: dict, *, branch: str | None = None, store_id: str | None = 
                            payload=void, version=version)
     if not lines:
         raise model.InvalidEvent(f'order {number}: no line items to import')
+    # 'returned' here means fully refunded. The sale is the sale; the refunds
+    # are read separately and subtract themselves.
+    booked = 'completed'
     tax = Decimal('0') if inclusive else model.q3(
         sum((_d(li.get('total_tax')) for li in order.get('line_items') or []), Decimal('0')))
     sale = model.Sale(external_id=str(oid), invoice_number=number, occurred_at=when, lines=lines,
@@ -276,8 +298,7 @@ def map_order(order: dict, *, branch: str | None = None, store_id: str | None = 
                       customer_email=str(((order.get('billing') or {}).get('email') or '')).strip() or None,
                       customer_phone=str(((order.get('billing') or {}).get('phone') or '')).strip() or None,
                       payment_method=payment_method_for(order.get('payment_method')),
-                      discount=Decimal('0'), tax=tax,
-                      status='returned' if state == 'returned' else 'completed',
+                      discount=Decimal('0'), tax=tax, status=booked,
                       payments=payment_breakdown(order))
     # The gate: what the store says the order came to, against what the parts add
     # up to. Shipping and fees are outside the sale but inside this sum, so an
@@ -287,18 +308,27 @@ def map_order(order: dict, *, branch: str | None = None, store_id: str | None = 
     if abs(mapped - stated) > TOLERANCE:
         raise ReconciliationError(
             f'order {number}: parts come to {mapped} but the store states {stated}')
-    return model.Event(type=model.EVENT_REFUND if state == 'returned' else model.EVENT_SALE,
-                       external_id=str(oid), occurred_at=when, payload=sale, version=version)
+    return model.Event(type=model.EVENT_SALE, external_id=str(oid),
+                       occurred_at=when, payload=sale, version=version)
 
 
 def map_refund(refund: dict, order: dict, *, branch: str | None = None,
                store_id: str | None = None) -> "model.Event":
-    """One refund against an order -> a `returned` sale of its own.
+    """One refund against an order -> a `returned` document of its own.
 
-    WooCommerce reports refunded quantities and totals as negatives; they are
-    taken at face value and the sale records what came back. A refund that names
-    no line item cannot be attributed to products, so it is reported for review
-    instead of being spread across the order's lines by guesswork.
+    WooCommerce reports refunded quantities and totals as negatives. They are
+    normalised to positives here, because a return document in this platform
+    carries what came back as a positive amount and is subtracted once, by
+    status, wherever money is totalled.
+
+    A refund that names no line item is still money the merchant gave back. It
+    is recorded as an order-level adjustment: the amount the store states, at
+    the store's own timestamp, against the order it belongs to, carrying no
+    product, no quantity, no stock movement and no cost — because the store
+    reported none of those and inventing them would put quantities and profit
+    into the books that the merchant never saw. Such a refund used to be refused
+    and sent to review, which left its value out of every total until a person
+    resolved it by hand; production held two of them, JD 4.500 and JD 5.220.
     """
     if not isinstance(refund, dict) or not isinstance(order, dict):
         raise model.InvalidEvent('refund is not an object')
@@ -307,25 +337,35 @@ def map_refund(refund: dict, order: dict, *, branch: str | None = None,
         raise model.InvalidEvent('refund has no id')
     inclusive = bool(order.get('prices_include_tax'))
     number = str(order.get('number') or oid).strip()
-    lines = [l for l in (_line(li, inclusive) for li in refund.get('line_items') or []) if l is not None]
-    if not lines:
-        raise NoRefundLines(
-            f'refund {rid} on order {number}: no line items, so it cannot be attributed to products')
+    lines = [l for l in (_line(li, inclusive, as_return=True) for li in refund.get('line_items') or [])
+             if l is not None]
     when = _gmt(refund.get('date_created_gmt'))
+    # The store's own words for how much came back. `amount` is the documented
+    # figure and wins; `total` is the same sum signed negative.
+    stated = refund.get('amount')
+    returned = abs(_d(stated)) if stated not in (None, '') else abs(_d(refund.get('total')))
+    # A refund's tax is whatever tax the store itself put on the refund. An
+    # amount-only refund carries none, and WooCommerce's own reports show that
+    # same asymmetry against the order's tax: mirroring the store is the point.
     tax = Decimal('0') if inclusive else model.q3(
-        sum((_d(li.get('total_tax')) for li in refund.get('line_items') or []), Decimal('0')))
+        sum((abs(_d(li.get('total_tax'))) for li in refund.get('line_items') or []), Decimal('0')))
+    if not lines and returned <= 0:
+        # Neither products nor an amount: nothing here can be put in the books.
+        raise NoRefundLines(
+            f'refund {rid} on order {number}: no line items and no amount')
     sale = model.Sale(external_id=f'{oid}-r{rid}', invoice_number=f'{number}-R{rid}',
                       occurred_at=when, lines=lines, branch=branch, store_id=store_id,
                       payment_method=payment_method_for(order.get('payment_method')),
-                      discount=Decimal('0'), tax=tax, status='returned')
-    stated = refund.get('amount')
-    if stated not in (None, ''):
+                      discount=Decimal('0'), tax=tax if lines else Decimal('0'),
+                      adjustment=Decimal('0') if lines else returned,
+                      status='returned')
+    if lines and stated not in (None, ''):
         # The reference says `amount` wins over the line totals even when they
         # disagree, so a disagreement is exactly what must not be imported quietly.
-        if abs(abs(sale.total()) - abs(_d(stated))) > TOLERANCE:
+        if abs(sale.total() - returned) > TOLERANCE:
             raise ReconciliationError(
-                f'refund {rid} on order {number}: lines come to {abs(sale.total())} '
-                f'but the store states {abs(_d(stated))}')
+                f'refund {rid} on order {number}: lines come to {sale.total()} '
+                f'but the store states {returned}')
     return model.Event(type=model.EVENT_REFUND, external_id=f'{oid}-r{rid}', occurred_at=when,
                        payload=sale, version=str(refund.get('date_created_gmt') or ''))
 

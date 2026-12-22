@@ -925,8 +925,14 @@ class RevokedKeyRegressions(SyncCase):
 
 
 class AmountOnlyRefundRegressions(SyncCase):
-    """D4 — a refund entered as a sum, with no items behind it, is still refused;
-    the defect was that only a log knew about it."""
+    """D4 — a refund entered as a sum, with no items behind it.
+
+    It was refused and sent to review, which kept real money out of every total
+    until a person resolved it by hand. It is now an order-level adjustment. The
+    conflict path stays for the one case that genuinely cannot be booked — a
+    refund with neither products nor an amount — and for the historical rows
+    already written, which the review screen must keep rendering.
+    """
 
     async def test_an_amount_only_refund_becomes_a_conflict_the_owner_can_read(self):
         from app.services.pos import pipeline, woocommerce
@@ -945,20 +951,57 @@ class AmountOnlyRefundRegressions(SyncCase):
         self.assertEqual(await self.pool.fetchval(
             'select count(*) from sales where org_id=$1', self.org), 0)
 
-    async def test_the_adapter_routes_a_line_less_refund_to_that_conflict(self):
+    def _adapter(self):
         from app.services.pos import woocommerce
+        return woocommerce.WooCommerceAdapter(f'https://{STORE}', 'ck_x', 'cs_y',
+                                              {'branch_id': 'b', 'origin': f'https://{STORE}'},
+                                              self.transport)
+
+    async def test_the_adapter_books_a_line_less_refund_as_an_order_level_entry(self):
+        from app.services.pos import model, woocommerce
         order = {**DOC_ORDER, 'refunds': [{'id': 35, 'total': '-5.000'}]}
-        adapter = woocommerce.WooCommerceAdapter(f'https://{STORE}', 'ck_x', 'cs_y',
-                                                 {'branch_id': 'b', 'origin': f'https://{STORE}'},
-                                                 self.transport)
-        adapter.client.order_refunds = lambda oid: [{'id': 35, 'amount': '5.000', 'line_items': []}]
+        adapter = self._adapter()
+        adapter.client.order_refunds = lambda oid: [
+            {'id': 35, 'amount': '5.000', 'total': '-5.000', 'line_items': [],
+             'date_created_gmt': '2026-12-22T13:23:36'}]
         events = adapter._order_events(order, set())
-        refunds = [e for e in events if isinstance(e, woocommerce.UnattributableRefund)]
+        refunds = [e for e in events if e.type == model.EVENT_REFUND]
         self.assertEqual(len(refunds), 1)
+        self.assertNotIsInstance(refunds[0], woocommerce.UnattributableRefund)
         self.assertEqual(refunds[0].external_id, f"{DOC_ORDER['id']}-r35")
-        with self.assertRaises(Exception) as caught:
-            refunds[0].validate()
-        self.assertEqual(getattr(caught.exception, 'kind', None), 'refund')
+        payload = refunds[0].payload
+        self.assertEqual(payload.adjustment, Decimal('5.000'))
+        self.assertEqual(payload.lines, [])
+        payload.validate()
+
+    async def test_that_entry_moves_money_without_touching_products_or_stock(self):
+        from app.services.pos import pipeline
+        order = {**DOC_ORDER, 'refunds': [{'id': 35, 'total': '-5.000'}]}
+        adapter = self._adapter()
+        adapter.client.order_refunds = lambda oid: [
+            {'id': 35, 'amount': '5.000', 'total': '-5.000', 'line_items': [],
+             'date_created_gmt': '2026-12-22T13:23:36'}]
+        # The refund alone: this fixture seeds no catalogue, so the parent order
+        # is refused for an unmatched product, which is a different test's
+        # subject. What matters here is that the refund needs nothing of the kind.
+        refunds = [e for e in adapter._order_events(order, set())
+                   if e.type == 'refund']
+        out = await pipeline.apply_events(str(self.org), await self.row(), refunds)
+        self.assertEqual((out['imported'], out['failed']), (1, 0))
+        row = await self.pool.fetchrow(
+            """select subtotal, discount, tax, total, status, sold_at from sales
+                where org_id=$1 and status='returned'""", self.org)
+        self.assertEqual((row['subtotal'], row['discount'], row['tax'], row['total']),
+                         (Decimal('5.000'), Decimal('0.000'), Decimal('0.000'), Decimal('5.000')))
+        self.assertEqual(row['sold_at'].isoformat(), '2026-12-22T13:23:36+00:00',
+                         'the store\'s own timestamp, not the hour it was imported')
+        sale_id = await self.pool.fetchval(
+            "select id from sales where org_id=$1 and status='returned'", self.org)
+        self.assertEqual(await self.pool.fetchval(
+            'select count(*) from sale_items where sale_id=$1', sale_id), 0,
+            'no product allocation was invented')
+        self.assertEqual(await self.pool.fetchval(
+            'select count(*) from pos_conflicts where org_id=$1 and status=$2', self.org, 'open'), 0)
 
 
 class AutomaticSchedulingRegressions(SyncCase):

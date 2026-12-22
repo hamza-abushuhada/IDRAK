@@ -407,13 +407,23 @@ class MappingTests(unittest.TestCase):
         self.assertTrue(model.SaleLine(product=model.ProductRef(name='x'), quantity=Decimal('1'),
                                        unit_price=Decimal('1')).cost_known)
 
-    def test_a_cancelled_order_is_voided_and_a_refunded_one_is_returned(self):
+    def test_a_cancelled_order_is_voided_and_a_refunded_one_is_still_its_sale(self):
+        """A full refund does not unmake the sale; it adds a refund beside it.
+
+        Reading a 'refunded' order as a return document left the platform
+        subtracting a sale it had never added: production held order 32, a
+        single `returned` row of JD 5.220 with no completed twin, which netted
+        to -4.500 where the truth was 0. The refund objects are read separately
+        and subtract themselves, exactly as they do for a partial refund, where
+        the order stays 'completed'.
+        """
         void = woo.map_order(order(status='cancelled'))
         self.assertEqual(void.type, model.EVENT_SALE_VOID)
         self.assertEqual(void.payload.status, 'void')
-        returned = woo.map_order(order(status='refunded'))
-        self.assertEqual(returned.type, model.EVENT_REFUND)
-        self.assertEqual(returned.payload.status, 'returned')
+        refunded = woo.map_order(order(status='refunded'))
+        self.assertEqual(refunded.type, model.EVENT_SALE)
+        self.assertEqual(refunded.payload.status, 'completed')
+        self.assertEqual(refunded.payload.total(), woo.map_order(order()).payload.total())
 
     def test_a_cancelled_order_with_no_lines_still_voids(self):
         void = woo.map_order(order(status='cancelled', line_items=[]))
@@ -479,14 +489,20 @@ class PaymentTests(unittest.TestCase):
 
 
 class RefundTests(unittest.TestCase):
-    def test_a_refund_becomes_a_returned_sale_of_its_own(self):
+    def test_a_refund_becomes_a_returned_document_carrying_positive_amounts(self):
+        """The store states a refund in negatives; this platform states a return
+        document in positives and subtracts it once, by status. Keeping the
+        store's sign meant the net-of-returns rule negated it a second time, so a
+        refund added its own value to revenue."""
         ev = woo.map_refund(DOC_REFUND, order(), branch='Online', store_id=STORE)
         self.assertEqual(ev.type, model.EVENT_REFUND)
         self.assertEqual(ev.external_id, '727-r801')
         self.assertEqual(ev.payload.invoice_number, '727-R801')
         self.assertEqual(ev.payload.status, 'returned')
         self.assertEqual(ev.payload.lines[0].quantity, Decimal('2'))
-        self.assertEqual(ev.payload.total(), Decimal('-20.880'))
+        self.assertGreater(ev.payload.lines[0].unit_price, 0)
+        self.assertEqual(ev.payload.subtotal(), Decimal('18.000'))
+        self.assertEqual(ev.payload.total(), Decimal('20.880'))
         ev.payload.validate()
 
     def test_a_refund_whose_lines_disagree_with_its_amount_is_not_imported(self):
@@ -494,14 +510,36 @@ class RefundTests(unittest.TestCase):
             woo.map_refund({**DOC_REFUND, 'amount': '99.00'}, order())
         woo.map_refund({**DOC_REFUND, 'amount': '20.89'}, order())   # inside the tolerance
 
-    def test_an_amount_only_refund_is_reported_instead_of_being_spread_by_guesswork(self):
-        with self.assertRaises(model.InvalidEvent):
-            woo.map_refund({**DOC_REFUND, 'line_items': []}, order())
+    def test_an_amount_only_refund_is_an_order_level_entry_not_guesswork(self):
+        """Money given back with no product named is still money given back.
+
+        It used to be refused and sent to review, which kept its value out of
+        every total until a person resolved it by hand — production held JD 4.500
+        and JD 5.220 that way. It is now an order-level adjustment: the store's
+        own amount and timestamp, against the order it belongs to, with nothing
+        invented about products, quantities, stock or cost.
+        """
+        ev = woo.map_refund({**DOC_REFUND, 'line_items': []}, order())
+        self.assertEqual(ev.type, model.EVENT_REFUND)
+        self.assertEqual(ev.payload.status, 'returned')
+        self.assertEqual(ev.payload.lines, [])
+        self.assertEqual(ev.payload.adjustment, Decimal('20.880'))
+        self.assertEqual(ev.payload.subtotal(), Decimal('20.880'))
+        self.assertEqual(ev.payload.total(), Decimal('20.880'))
+        self.assertEqual(ev.payload.external_id, '727-r801')
+        self.assertEqual(ev.payload.invoice_number, '727-R801')
+        self.assertEqual(ev.payload.occurred_at.isoformat(),
+                         woo._gmt(DOC_REFUND['date_created_gmt']).isoformat())
+        ev.payload.validate()
+
+    def test_a_refund_with_neither_lines_nor_an_amount_is_still_refused(self):
+        with self.assertRaises(woo.NoRefundLines):
+            woo.map_refund({**DOC_REFUND, 'line_items': [], 'amount': '0', 'total': '0'}, order())
 
     def test_a_refund_on_a_tax_inclusive_order_keeps_the_gross_price(self):
         ev = woo.map_refund(DOC_REFUND, inclusive())
         self.assertEqual(ev.payload.tax, Decimal('0'))
-        self.assertEqual(ev.payload.total(), Decimal('-20.880'))
+        self.assertEqual(ev.payload.total(), Decimal('20.880'))
 
     def test_a_refund_with_no_ids_is_a_bad_event(self):
         for refund, parent in (({}, order()), ({'id': 'x'}, order()), (DOC_REFUND, {'number': '1'})):

@@ -136,9 +136,17 @@ class Sale:
     # Every tender the source reported, in order, rounding included. The sale keeps
     # one payment_method; this keeps the parts, so a split payment loses nothing.
     payments: list = field(default_factory=list)
+    # Money the document moves outside its lines. A refund a source states as an
+    # amount only lands here: it is real money and belongs in revenue, but it
+    # names no product, so it must allocate nothing, move no stock and claim no
+    # cost. Spreading it over the order's lines by guesswork would invent
+    # quantities and profit the merchant never reported. Left out of canonical()
+    # while it is zero, so every fingerprint written before this field existed
+    # hashes exactly as it did.
+    adjustment: Decimal = Decimal("0")
 
     def subtotal(self) -> Decimal:
-        return q3(sum((l.line_total() for l in self.lines), Decimal("0")))
+        return q3(sum((l.line_total() for l in self.lines), Decimal("0")) + self.adjustment)
 
     def total(self) -> Decimal:
         return q3(self.subtotal() - self.discount + self.tax)
@@ -156,6 +164,7 @@ class Sale:
                 # Only when the source reports tenders, so a source that reports
                 # none hashes exactly as it did before this field existed.
                 **({"payments": [_payment_canonical(p) for p in self.payments]} if self.payments else {}),
+                **({"adjustment": str(q3(self.adjustment))} if self.adjustment else {}),
                 "discount": str(q3(self.discount)), "tax": str(q3(self.tax)),
                 "lines": [l.canonical() for l in self.lines]}
 
@@ -168,7 +177,9 @@ class Sale:
             raise InvalidEvent(f"unknown payment method: {self.payment_method!r}")
         if self.status not in ("completed", "returned", "void"):
             raise InvalidEvent(f"bad sale status: {self.status!r}")
-        if not self.lines:
+        if not self.lines and not self.adjustment:
+            # A document with neither lines nor an amount moves nothing and
+            # says nothing; an amount on its own is a lawful order-level entry.
             raise InvalidEvent("sale has no line items")
         for l in self.lines:
             if l.quantity == 0:
