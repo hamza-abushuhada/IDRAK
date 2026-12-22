@@ -80,6 +80,13 @@ jobs:
           echo "--- response ---"
           cat body.json || true
           echo
+          if [ "$code" = "401" ]; then
+            echo "::error::The API refused this call. CRON_SECRET here and CRON_SECRET in"
+            echo "::error::the Vercel project idrak-api (Production) must be the same value,"
+            echo "::error::at least 32 characters, and the API must be redeployed after it"
+            echo "::error::changes there. Set both, then re-run this workflow."
+            exit 1
+          fi
           if [ "$code" != "200" ]; then
             echo "::error::${{ steps.route.outputs.route }} returned $code"
             exit 1

@@ -34,6 +34,35 @@ def today() -> dt.date:
     return (dt.datetime.now(dt.timezone(dt.timedelta(hours=3)))).date()
 
 
+# Share of net revenue coming back before returns are worth a merchant's attention.
+RETURNS_FLOOR = 0.05
+
+
+def _growth(now: float | None, before: float | None) -> float | None:
+    """Percentage change, or None when there is nothing honest to compare with.
+
+    A previous period of zero has no percentage, and that part was always right.
+    But a previous period that is a rounding error beside the current one is no
+    better: a business whose first days happen to fall inside the comparison
+    window reports "+21,730%", which tells a merchant nothing and reads like an
+    alarm. Past a hundredfold the figure has stopped being growth and started
+    being an artefact of an almost empty window, so the answer is the same as
+    for zero — unavailable, not a number.
+
+    A negative base is refused for the same reason: "profit rose 400%" from a
+    loss is a sentence with no meaning.
+
+    This changes no money. Every total, cost and margin is computed exactly as
+    before; only the comparison label is withheld when it would mislead.
+    """
+    if not before or before <= 0 or now is None:
+        return None
+    if now > 0 and before < now / 100:
+        return None
+    return round(100 * (now - before) / before, 1)
+
+
+
 # How far back the latest sale may be for a business to count as "live". A business
 # whose only data is an older import keeps its windows anchored to that data.
 ACTIVE_DAYS = 90
@@ -223,10 +252,10 @@ async def dashboard(org_id: str, days: int = 30, branch_id: str | None = None,
         kpis(start, end), kpis(pstart, pend), q_series, q_top, q_cats, q_heat, q_pay, q_branches, q_goals, q_channels)
     for b in branches:
         b["basket"] = b["revenue"] / b["tx"] if b["tx"] else 0
-        b["growth"] = round(100 * (b["revenue"] - b["prev_revenue"]) / b["prev_revenue"], 1) if b["prev_revenue"] else None
+        b["growth"] = _growth(b["revenue"], b["prev_revenue"])
 
     def delta(k):
-        return round(100 * (cur[k] - prev[k]) / prev[k], 1) if prev[k] else None
+        return _growth(cur[k], prev[k])
     import calendar
     dim = calendar.monthrange(end.year, end.month)[1]
     for g in goals:
@@ -393,6 +422,73 @@ async def leaks(org_id: str) -> list[dict]:
                             f"{len(so)} من أكثر الأصناف مبيعاً خلصت — خسارة مبيعات تقريباً {lost:,.0f} د.أ بالأسبوع",
                             "Open the reorder planner to send purchase orders now.", "افتح مخطط إعادة الطلب وابعث الطلبيات هلأ.",
                             "/app/insights/reorder", [{"id": x["id"], "name": x["name"], "name_ar": x["name_ar"], "branch": x["branch"], "daily_sales": _r(x["daily"])} for x in so[:15]]))
+    # المرتجعات. المرتجع مش خسارة كاملة: الفلوس بترجع للزبون، بس البضاعة
+    # كمان بترجع وبتنباع مرة ثانية. اللي بيضيع فعلياً هو الربح اللي كانت
+    # حاملته الفاتورة.
+    #
+    # A return is not a loss of the whole sale. The cash goes back, but so does
+    # the item, and it can be sold again. What the business actually loses is
+    # the profit that sale was carrying. So the headline figure is reversed
+    # PROFIT, and the refund and the recovered stock are both shown beside it,
+    # because a merchant told "JD 34,000 of returns" will price for a disaster
+    # that did not happen.
+    #
+    # The floor is deliberately a plain percentage of net revenue rather than a
+    # per-sector norm: a grocer at 5% and a clothes shop at 5% are both worth a
+    # look, and IDRAK does not know enough about either to set a cleverer line.
+    ret = f"(s.status='returned' and not {N.LAB_FLIP})"
+    r = await db.fetchrow(f"""
+        select coalesce(sum({N.NET_SALE}) filter (where s.status='completed'),0) sold,
+               coalesce(sum({N.NET_SALE}) filter (where {ret}),0) refunded,
+               coalesce(sum({N.SALE_COGS}) filter (where {ret}),0) recovered,
+               count(*) filter (where s.status='completed') tx,
+               count(*) filter (where {ret}) ret_tx
+        from sales s where s.org_id=$1 and {N.COUNTED}
+          and amman_date(s.sold_at) > $2::date - 90""", org_id, end)
+    rate = (r["refunded"] / r["sold"]) if r and r["sold"] > 0 else 0
+    # Five returns is not a pattern. Below that the rate is noise, whatever it says.
+    if rate >= RETURNS_FLOOR and r["ret_tx"] >= 5:
+        profit_lost = r["refunded"] - r["recovered"]
+        monthly = profit_lost / 3
+        prods = await db.fetch(f"""
+            select p.id, p.name, p.name_ar, sum(si.quantity) qty,
+                   sum({N.NET_LINE}) refunded, sum({N.LINE_PROFIT}) profit
+            from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id
+            join {N.line_gross()} lg on lg.sale_id=si.sale_id
+            where s.org_id=$1 and {ret} and amman_date(s.sold_at) > $2::date - 90
+            group by 1,2,3 order by profit desc nulls last limit 15""", org_id, end)
+        brs = await db.fetch(f"""
+            select b.name, b.name_ar,
+                   coalesce(sum({N.NET_SALE}) filter (where s.status='completed'),0) sold,
+                   coalesce(sum({N.NET_SALE}) filter (where {ret}),0) refunded
+            from sales s join branches b on b.id=s.branch_id
+            where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 90
+            group by 1,2 having coalesce(sum({N.NET_SALE}) filter (where s.status='completed'),0) > 0
+            order by 4 desc""", org_id, end)
+        worst = max(brs, key=lambda b: b["refunded"] / b["sold"], default=None) if brs else None
+        top = prods[0] if prods else None
+        where_en = ""
+        where_ar = ""
+        if worst and len(brs) > 1 and worst["refunded"] / worst["sold"] > rate * 1.3:
+            wr = worst["refunded"] / worst["sold"]
+            where_en = f" {worst['name']} is the worst branch at {wr:.0%}."
+            where_ar = f" أعلى فرع {worst['name_ar'] or worst['name']} بنسبة {wr:.0%}."
+        what_en = f" {top['name']} comes back more than anything else." if top else ""
+        what_ar = f" أكثر صنف بيرجع: {top['name_ar'] or top['name']}." if top else ""
+        out.append(_finding("returns", "high" if monthly > 300 else "medium", monthly,
+                            f"{rate:.0%} of sales come back — about JD {monthly:,.0f} of profit a month",
+                            f"{rate:.0%} من المبيعات بترجع — تقريباً {monthly:,.0f} د.أ ربح بالشهر",
+                            f"Over 90 days JD {r['refunded']:,.0f} was refunded, but JD {r['recovered']:,.0f} of that "
+                            f"came back as stock you can sell again — so the real hit is JD {profit_lost:,.0f} of profit, "
+                            f"not the refund."
+                            f"{what_en}{where_en} Check sizing, product photos and what staff promise at the counter.",
+                            f"خلال 90 يوم رجعت {r['refunded']:,.0f} د.أ، بس {r['recovered']:,.0f} د.أ منها رجعت بضاعة "
+                            f"بتقدر تبيعها مرة ثانية — يعني الخسارة الحقيقية {profit_lost:,.0f} د.أ ربح، مش قيمة المرتجع."
+                            f"{what_ar}{where_ar} راجع المقاسات وصور المنتجات وشو بيوعد فيه الموظفين عند الكاشير.",
+                            "/app/sales?status=returned",
+                            [{"id": x["id"], "name": x["name"], "name_ar": x["name_ar"], "qty": _r(x["qty"]),
+                              "refunded": _r(x["refunded"]), "profit_lost": _r(x["profit"])} for x in prods]))
+
     out.sort(key=lambda f: -(f["amount_jod"] or 0))
     return out
 

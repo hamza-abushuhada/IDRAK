@@ -58,7 +58,15 @@ async def run_leaks(shrinkage_rows=()):
         seen.append(sql)
         return "2026-12-16"
 
+    async def fetchrow(sql, *a):
+        # The returns detector asks for one row of totals. Nothing sold and
+        # nothing returned, so it stays quiet and these tests keep measuring
+        # only the shrinkage gate.
+        seen.append(sql)
+        return {"sold": 0, "refunded": 0, "recovered": 0, "tx": 0, "ret_tx": 0}
+
     with mock.patch.object(db, "fetch", fetch), mock.patch.object(db, "fetchval", fetchval), \
+            mock.patch.object(db, "fetchrow", fetchrow), \
             mock.patch.object(db, "cache_get", lambda *a: None), \
             mock.patch.object(db, "cache_set", lambda k, v: v):
         out = await insights.leaks.__wrapped__(ORG)
