@@ -1043,3 +1043,112 @@ legacy core-scope assumption, the frontend lint debt and snapshot ordering's dep
 source's clock all stand. New, smaller: the cross-reference cannot read an order number carried in
 a receipt's free-text note, because the canonical sale has none; and there is still no screen for
 a WooCommerce webhook secret, so polling remains the only path.
+
+## 18. Batch 8 status — Stage 5: T5.1, T5.2 and T5.3 (2026-12-22)
+
+### 18.1 What a merchant now sees (T5.1)
+
+Exactly two platforms. `vendors.tsx` holds Loyverse (`kind: "pos"`) and WooCommerce
+(`kind: "store"`) and nothing else; the six "coming soon" cards, the `ComingSoon` component and
+its render site are gone, and a source-level guard fails if any of those vendor names returns.
+
+**WooCommerce reached the client path for the first time here.** T3.1 and T3.2 built the whole
+server side and the callback page, but the wizard never offered it: a merchant could not have
+linked a shop if they tried. The wizard now has an Online Store step that takes the shop's own
+address, calls `/integrations/woocommerce/begin`, checks the returned authorize URL is `https:`
+and on the store's own `/wc-auth/` path before leaving, and says plainly — before the merchant
+commits — that WooCommerce keeps no cost of goods, so profit on those sales is marked incomplete
+rather than guessed.
+
+**The Lab and the API-key store left the client path without leaving the product.** Both are
+gated on `?internal=1`, in the spirit of the existing `?pairing=manual` fallback: QA keeps them,
+every existing Lab connection keeps syncing, renaming, testing and reconnecting exactly as before,
+and no server behaviour, table or row was touched. The navigation never had a Lab entry.
+
+Type-before-platform and the four-phase stepper are unchanged. The header action now reads
+"Connect another account" / «ربط حساب آخر» once one system is linked, so multi-account is named
+and not merely possible. The conflict review screen, written in Batch 7, is reached from a banner
+on the integrations page and speaks in a shopkeeper's words — a guard fails if "fingerprint",
+"lease", "org_id" or similar ever appears there, and an unrecognised reason code now reads "needs
+a look" instead of echoing an internal name.
+
+### 18.2 The four states, derived and not assumed (T5.2)
+
+`api/app/services/pos/coverage.py` is the whole derivation, and every connection the API returns
+carries `status_detail`. The order is deliberate, because a merchant can only do one thing next:
+disconnected → **needs reconnection** (a recorded auth error, or a consent that does not cover
+what the connector needs — no amount of waiting grants a scope) → **syncing** (a `pos_jobs` row
+genuinely leased, fenced on `lease_until > clock_timestamp()`) → **update delayed** (a recorded
+error, records that could not be imported, no success yet, or a `last_success_at` older than 36
+hours) → **connected**. Reconnection outranks everything else.
+
+Coverage is read from the consent that was actually granted: a Loyverse link without `ITEMS_READ`
+reports no cost, because the cost lives on the item; without `INVENTORY_READ` it reports stock as
+**unavailable**, never as zero. WooCommerce reports no cost of goods and *partial* stock, since
+only products with `manage_stock` have a quantity. Neither platform claims expenses.
+
+`updates_by` is honest by construction: no WooCommerce webhook secret is stored anywhere in this
+codebase and a `read` key cannot create a hook, so a WooCommerce store can only ever report
+`polling`, never near-real-time. The only time shown anywhere is `last_success_at`. There is no
+percentage, and a guard fails if one appears. `status_detail` carries no token, no cursor and no
+secret; a cashier sees the state and not the granted-scope list.
+
+### 18.3 The engines, frozen (T5.3)
+
+`api/app/routers/test_engine_parity.py` reuses the Phase 2 synthetic shop — the same frozen
+dataset the Reports Centre is already tested against — reads every report and the Dashboard,
+imports Connect data through the real pipeline, and reads them all again. An online order imported
+today moves no figure in an earlier window, by a single fils. A replay moves nothing, the stock
+snapshot included. Another business sees no change at all. An unknown cost appears as
+`lines_without_cost` and `revenue_without_cost` with `profit_incomplete` true and coverage under
+100%, and never as pure margin; the catalogue cost of the matched product is not written by the
+import. Excel-owned rows are byte-identical before and after. Cross-source matching stays off for
+a shop that never asked, even when two sources carry identical evidence. Only the branch's
+authority writes the stock of record; a non-authoritative connection's snapshot lands in
+`pos_inventory_observed`. **No formula, engine, report or view was changed in this batch.**
+
+One honest refinement: the "untouched window" comparison covers the period-scoped reports. A stock
+report is a snapshot of *now* by design (`period_scoped=False`), so a real sale today really does
+change it — that is the engine working, and the replay test covers it instead.
+
+### 18.4 Tests and checks actually run
+
+- `app.services.pos.test_coverage` — 27 unit tests, OK.
+- `app.routers.test_engine_parity` — 14 PostgreSQL tests against the disposable container, OK.
+- `app.routers.test_integrations` — 32 tests, OK (5 new for `status_detail`).
+- Full backend: `python -m unittest discover -s app -p "test_*.py" -t .` → **1079 tests, OK, 0
+  skipped**, against PostgreSQL 16.16 on `127.0.0.1:55432`, synthetic data only.
+- CI guard, run exactly as the workflow runs it → **557 tests, OK, 0 skipped**.
+- `web/scripts/connect-ui.test.mjs` → **12 passed** (Node's own runner, no new dependency), now a
+  CI step.
+- `npx tsc --noEmit`, `npx eslint` on every changed file, `npx next build` → all clean.
+
+### 18.5 Migrations
+
+**None.** Stage 5 needed no schema change; 018–024 are unchanged and still applied only to the
+disposable container.
+
+### 18.6 Release readiness
+
+Implementation of the planned batches is complete. Production readiness is not, and the gap is
+entirely the one that has stood since Batch 1: nothing here has met a real merchant, a real shop,
+a real webhook delivery or a real duplicate. Stated per item:
+
+| Item | State |
+|---|---|
+| Real Loyverse merchant testing | **BLOCKED** — no account; T0.1 |
+| Real WooCommerce store testing | **BLOCKED** — no store; T0.2 |
+| OAuth and callback verification | **NOT VERIFIED** — fixtures only; the 200-or-deleted callback rule is from the reference |
+| Webhook vs polling-only | **NOT VERIFIED** for Loyverse; for WooCommerce, polling is the truth and the UI says so — no secret can be entered anywhere |
+| Cross-source matching on real receipts | **BLOCKED** — the 30-minute tolerance is tuned against fixtures alone |
+| Real inventory authority and stock ordering | **NOT VERIFIED** — ordering depends on the source's clock |
+| Cost coverage and profitability disclosures | **PASS** on synthetic data, engine parity included |
+| Parked-connection cumulative recovery limits | **BLOCKED** — owner review still outstanding |
+| Legacy OAuth core-scope assumption | **NOT VERIFIED** — needs a pre-expansion connection |
+| Actual Vercel cron configuration | **BLOCKED** — `idrak-api` production is still `main` at `a22c382`, predating every cron entry; verify with `vercel crons ls` or the production build's `.vercel/output/config.json` |
+| Migration review and ordering 018–024 | **PASS** for review and local replay; **NOT VERIFIED** on staging or production, where none is applied |
+| Security review and credential handling | **PASS** by inspection and test — no token, cursor or secret reaches a browser; no credential in any commit |
+| Frontend lint debt | **BLOCKED** — the 22 pre-existing findings and the stale generated output are untouched by choice |
+| UI layout, RTL/LTR, mobile in a browser | **NOT VERIFIED** — needs a signed-in session against a running API; invariants and the production build are what stand in |
+
+Nothing in Stage 5 changes the earlier blockers, and they all remain open: §17.6 still applies.

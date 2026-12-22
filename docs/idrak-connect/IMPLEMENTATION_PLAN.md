@@ -363,6 +363,14 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
 - **Acceptance:** a client sees exactly two platforms; AR/EN and RTL/LTR correct on desktop and
   mobile; no technical detail unless expanded.
 - **Tests:** AR/EN + RTL/LTR snapshots; mobile layout; Lab absent from the client path.
+- **Status (Batch 8, 2026-12-22): done, with one deviation.** Two platforms only; the six
+  "coming soon" cards and the `ComingSoon` component are gone; Lab and the API-key store are behind
+  `?internal=1` for QA, with every existing Lab connection untouched; WooCommerce was added to the
+  wizard, which T3.1/T3.2 had never wired to the client path. **Deviation:** there is no component
+  test runner in this repository and adding one was out of scope, so the "snapshots" are source
+  invariants run by Node's own runner (`web/scripts/connect-ui.test.mjs`, in CI) plus `tsc`,
+  `eslint` and a production build. A layout and RTL inspection in a browser is **not done**: it
+  needs a signed-in session against a running API, which this environment does not have.
 
 ### T5.2 — Connection status and data coverage
 - **Goal:** the four honest states and visible data limits (rules 13, 14).
@@ -373,6 +381,9 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
 - **Acceptance:** no progress percentage anywhere; a connection without `INVENTORY_READ` shows
   stock as unavailable, not zero.
 - **Tests:** state derivation for each of the four states; coverage reflects real scopes.
+- **Status (Batch 8, 2026-12-22): done.** `app/services/pos/coverage.py` derives both; every
+  connection carries `status_detail`; 27 unit tests and 5 endpoint tests, including that no token,
+  cursor or percentage reaches the browser and that a cashier sees the state but not the scope list.
 
 ### T5.3 — Engine wiring check
 - **Goal:** confirm the existing engines consume the new data unchanged.
@@ -380,6 +391,9 @@ DATA_COVERAGE_MATRIX §A.6 / §B.6; `U` = a user decision listed in HANDOFF.
 - **Blocked by:** Stages 2–4.
 - **Acceptance:** financial and report parity against a frozen dataset (see TEST_PLAN §4); no
   formula modified.
+- **Status (Batch 8, 2026-12-22): done.** `app/routers/test_engine_parity.py` reuses the Phase 2
+  shop, reads every report and the Dashboard, imports Connect data through the real pipeline and
+  reads them again: 14 tests, in the CI guard. No formula, engine or report was changed.
 
 ---
 
