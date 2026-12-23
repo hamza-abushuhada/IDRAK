@@ -23,7 +23,7 @@ export default function SettingsNav() {
   const { can } = useSession();
   const rel = pathname.replace(/^\/(ar|en)/, "");
   return (
-    <nav className="-mx-1 mb-6 overflow-x-auto border-b border-line" aria-label={tx("Settings", "الإعدادات")}>
+    <nav className="-mx-1 mb-6 overflow-x-auto overflow-y-hidden border-b border-line" aria-label={tx("Settings", "الإعدادات")}>
       <div className="flex min-w-max gap-1 px-1">
         {TABS.filter((t) => !t.min || can(t.min)).map((t) => {
           const active = rel === t.href;

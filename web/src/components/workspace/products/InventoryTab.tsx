@@ -116,7 +116,7 @@ export default function InventoryTab() {
                        `${num(totals.tracked)} صنف عليه جرد${totals.untracked ? ` · ${num(totals.untracked)} بدون جرد` : ""}`)} />
             <Stat label={tx("At or below reorder level", "وصلت حد إعادة الطلب")} value={<span className={totals.low ? "text-danger" : ""}><N v={totals.low} /></span>}
               hint={tx("order these before they run out", "اطلبها قبل ما تخلص")} />
-            <Stat label={tx("Not moving", "بضاعة واقفة")} value={<N v={totals.dead} />}
+            <Stat label={tx("No sales in 30 days", "ما انباعت من 30 يوم")} value={<N v={totals.dead} />}
               hint={<>{tx("worth ", "قيمتها ")}<Money v={totals.deadValue} compact /></>} />
             <Stat label={tx("Expiring in 14 days", "بتنتهي خلال 14 يوم")} value={<span className={totals.expiring ? "text-[#8a5d0e]" : ""}><N v={totals.expiring} /></span>} />
           </>

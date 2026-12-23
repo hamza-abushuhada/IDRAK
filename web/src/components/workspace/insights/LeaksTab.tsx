@@ -95,10 +95,10 @@ function Total({ d }: { d?: Leaks }) {
             ≈ <Money v={d.total_monthly} decimals={0} />
             <span className="ms-2 font-sans text-[15px] text-ink-3">{tx("/ month", "بالشهر")}</span>
           </p>
-          <p className="mt-3 text-[14px] text-ink-2">
+          {d.tied_up > 0 && <p className="mt-3 text-[14px] text-ink-2">
             {tx("plus ", "وكمان ")}<Money v={d.tied_up} decimals={0} className="font-medium text-ink" />
-            {tx(" tied up in stock that isn't moving or is about to expire.", " عالقة ببضاعة ما بتتحرك أو قربت تنتهي صلاحيتها.")}
-          </p>
+            {tx(" tied up in stock that barely sold in 60 days or is about to expire.", " عالقة ببضاعة بالكاد انباعت من 60 يوم أو قربت تنتهي صلاحيتها.")}
+          </p>}
           <p className="mt-1 text-[13px] text-ink-3">
             {tx(`That's about ${jd(d.total_monthly * 12, locale, { decimals: 0 })} a year if nothing changes.`, `يعني تقريباً ${jd(d.total_monthly * 12, locale, { decimals: 0 })} بالسنة إذا ضل الوضع هيك.`)}
           </p>

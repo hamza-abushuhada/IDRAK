@@ -339,7 +339,7 @@ async def inventory_summary(org_id: str, branch_id: str | None = None) -> dict:
                coalesce(sum(il.quantity) filter (where il.quantity > 0 and coalesce(p.cost,0) = 0),0) uncosted_units,
                count(*) filter (where il.quantity > 0) lines_in_stock,
                count(*) filter (where il.quantity <= 0) lines_out,
-               count(*) filter (where il.quantity > 0 and il.quantity <= p.reorder_level) lines_low,
+               count(distinct il.product_id) filter (where il.quantity > 0 and {N.AT_REORDER_LEVEL}) lines_low,
                count(distinct il.product_id) products
         from inventory_levels il join products p on p.id=il.product_id
         where il.org_id=$1 and p.is_active {bf}""", org_id, *ba)
@@ -350,7 +350,7 @@ async def inventory_lines(org_id: str, branch_id: str | None = None, kind: str =
     where = {
         "all": "il.quantity <> 0",
         "out": "il.quantity <= 0",
-        "low": "il.quantity > 0 and il.quantity <= p.reorder_level",
+        "low": f"il.quantity > 0 and {N.AT_REORDER_LEVEL}",
         "value": "il.quantity > 0",
     }[kind]
     bf = " and il.branch_id = $2" if branch_id else ""
@@ -372,7 +372,7 @@ async def inventory_lines(org_id: str, branch_id: str | None = None, kind: str =
 
 async def inventory_count(org_id: str, branch_id: str | None = None, kind: str = "all") -> int:
     where = {"all": "il.quantity <> 0", "out": "il.quantity <= 0",
-             "low": "il.quantity > 0 and il.quantity <= p.reorder_level",
+             "low": f"il.quantity > 0 and {N.AT_REORDER_LEVEL}",
              "value": "il.quantity > 0"}[kind]
     bf = " and il.branch_id = $2" if branch_id else ""
     ba = [branch_id] if branch_id else []

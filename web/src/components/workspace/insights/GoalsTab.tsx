@@ -148,7 +148,7 @@ function NewGoal({ goals, thisMonth }: { goals?: Goal[]; thisMonth: string }) {
         <Field label={tx("Month", "الشهر")}>
           <Input type="month" value={month} min={addMonths(thisMonth, -1)} onChange={(e) => setMonth(e.target.value)} disabled={!allowed} className="num" />
         </Field>
-        <Field label={tx("Revenue target (JD)", "هدف المبيعات (د.أ)")}
+        <Field label={tx("Net sales target, before tax (JD)", "هدف صافي المبيعات قبل الضريبة (د.أ)")}
           hint={existing ? tx(`Replaces the current target of ${jd(existing.target, locale, { decimals: 0 })}.`, `بيحلّ محل الهدف الحالي ${jd(existing.target, locale, { decimals: 0 })}.`) : undefined}>
           <Input type="number" inputMode="decimal" min={0} step={100} value={target} onChange={(e) => setTarget(e.target.value)} placeholder={suggestion ? String(suggestion) : "10000"}
             disabled={!allowed} className="num" />

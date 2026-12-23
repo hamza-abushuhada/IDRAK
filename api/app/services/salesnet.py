@@ -27,6 +27,13 @@ LAB_FLIP = """(s.status='returned' and s.pos_connection_id is not null
 # +1 sale, -1 return document, 0 void / legacy Lab whole-order refund.
 SIGN = f"(case when s.status='completed' then 1 when s.status='returned' and not {LAB_FLIP} then -1 else 0 end)"
 
+# A product's reorder level is one number for the whole business: that is how it is
+# asked for and shown. Needs `il` (inventory_levels) and `p` (products). Comparing
+# it with a single branch's shelf made the same shop "low" on one page and not on
+# another, and had the planner order the full amount once per branch.
+AT_REORDER_LEVEL = """(select sum(x.quantity) from inventory_levels x
+                        where x.org_id=il.org_id and x.product_id=il.product_id) <= p.reorder_level"""
+
 # Rows that take part in money/quantity totals.
 COUNTED = "s.status in ('completed','returned')"
 

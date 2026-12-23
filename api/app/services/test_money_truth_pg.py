@@ -250,3 +250,54 @@ class AForecastNeedsAHistory(MoneyCase):
         await self.sale('1', [(p, '20', '10', None)], days_ago=3)
         plan = await I.reorder(str(self.org))
         self.assertEqual((plan['sufficient'], plan['history_days'], plan['lines_without_cost']), (False, 1, 1))
+
+
+class AReorderLevelIsTheWholeShops(MoneyCase):
+    """Three branches once each ordered the full level, three times what was needed."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.item = await self.product('Phone', cost='100', price='150')
+        await self.pool.execute('update products set reorder_level=30 where id=$1', self.item)
+        self.first = self.branch
+        self.second = await self.pool.fetchval(
+            "insert into branches(org_id,name) values($1,'Second') returning id", self.org)
+        # 28 units each over the 28 days the plan reads: one a day per branch.
+        for n, branch in enumerate((self.first, self.second)):
+            self.branch = branch
+            for week in range(4):
+                await self.sale(f'P{n}{week}', [(self.item, '7', '150', '100')], days_ago=week * 7)
+
+    async def stock(self, first, second):
+        await self.pool.execute('delete from inventory_levels where product_id=$1', self.item)
+        for branch, q in ((self.first, first), (self.second, second)):
+            await self.pool.execute('insert into inventory_levels(org_id,branch_id,product_id,quantity) '
+                                    'values($1,$2,$3,$4)', self.org, branch, self.item, D(q))
+        db.cache_clear()
+
+    async def test_each_branch_orders_its_share_and_the_shop_orders_it_once(self):
+        await self.stock('10', '10')
+        plan = await I.reorder(str(self.org))
+        lines = plan['groups'][0]['lines']
+        # Up to one and a half times the level, 45 for the shop, 20 already here:
+        # 13 for each branch once rounded up, never 35 for each.
+        self.assertEqual([l['suggested_qty'] for l in lines], [13, 13])
+
+    async def test_low_stock_is_one_product_in_the_report_and_in_the_alert(self):
+        from app.routers.insights import _evaluate
+        from app.services.reports import queries as Q
+        rule = {'metric': 'stock_below_reorder', 'operator': '>', 'threshold': 0}
+        for stock, low in ((('20', '20'), 0), (('15', '15'), 1)):
+            await self.stock(*stock)
+            self.assertEqual((await Q.inventory_summary(str(self.org)))['lines_low'], low)
+            self.assertEqual(await Q.inventory_count(str(self.org), kind='low'), low * 2)
+            self.assertEqual((await _evaluate(str(self.org), rule))['current'], low)
+
+
+class TheDiscountAlertSeesEveryDiscount(MoneyCase):
+    async def test_a_till_that_discounts_its_lines_is_counted(self):
+        from app.routers.insights import _evaluate
+        p = await self.product('Tea', cost='1')
+        await self.sale('D1', [(p, '1', '10', '1', '2')], connected=True)
+        r = await _evaluate(str(self.org), {'metric': 'discount_rate_pct', 'operator': '>', 'threshold': 5})
+        self.assertEqual(float(r['current']), 20.0)

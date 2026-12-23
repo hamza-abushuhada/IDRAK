@@ -626,7 +626,8 @@ async def reorder(org_id: str, cover_days: int = 14, branch_id: str | None = Non
                    where pu.org_id=$1 and pu.status in ('sent','draft') group by 1,2)
         select p.id product_id, p.name, p.name_ar, p.cost, p.price, p.reorder_level, b.id branch_id, b.name branch, b.name_ar branch_ar,
                su.id supplier_id, su.name supplier, su.name_ar supplier_ar, su.email supplier_email, su.payment_terms_days,
-               il.quantity stock, coalesce(v.daily,0) daily, coalesce(o.q,0) on_order
+               il.quantity stock, coalesce(v.daily,0) daily, coalesce(o.q,0) on_order,
+               (select sum(greatest(x.daily,0)) from v x where x.product_id=il.product_id) daily_all
         from inventory_levels il join products p on p.id=il.product_id join branches b on b.id=il.branch_id
         left join suppliers su on su.id=p.supplier_id
         left join v on v.product_id=il.product_id and v.branch_id=il.branch_id
@@ -642,8 +643,12 @@ async def reorder(org_id: str, cover_days: int = 14, branch_id: str | None = Non
         daily = r["daily"]
         need = daily * (cover_days + 2)
         cover = r["stock"] / daily if daily > 0 else None
-        if (r["stock"] + r["on_order"] < max(need, r["reorder_level"] if daily > 0.2 else 0)) and daily > 0.05:
-            qty = math.ceil(max(need, r["reorder_level"] * 1.5) - r["stock"] - r["on_order"])
+        # The reorder level is the whole shop's: a branch answers for the part of it
+        # that matches its part of the sales, not for all of it again.
+        everywhere = r.pop("daily_all", None)
+        level = r["reorder_level"] * float(daily / everywhere) if daily > 0 and everywhere else 0
+        if (r["stock"] + r["on_order"] < max(need, level if daily > 0.2 else 0)) and daily > 0.05:
+            qty = math.ceil(max(need, level * 1.5) - r["stock"] - r["on_order"])
             if qty <= 0:
                 continue
             urgency = "critical" if (cover is not None and cover < 2) or r["stock"] <= 0 else "soon" if cover is not None and cover < 6 else "planned"
@@ -677,14 +682,20 @@ async def rfm(org_id: str) -> dict:
     # الإنفاق صافٍ: قبل الضريبة وبعد المرتجعات، بنفس تعريف التقارير.
     rows = await db.fetch(f"""
         select c.id, c.full_name, c.full_name_ar, c.phone, c.area, c.loyalty_points,
-               c.created_at,
-               max(amman_date(s.sold_at)) filter (where s.status='completed') last_visit,
-               count(*) filter (where s.status='completed' and amman_date(s.sold_at) > $2::date - 90) freq_90,
-               coalesce(sum({N.NET_SALE}*{N.SIGN}) filter (where {N.COUNTED} and amman_date(s.sold_at) > $2::date - 90),0) monetary_90,
-               count(*) filter (where s.status='completed') lifetime_tx,
-               coalesce(sum({N.NET_SALE}*{N.SIGN}) filter (where {N.COUNTED}),0) lifetime
-        from customers c left join sales s on s.customer_id=c.id
-        where c.org_id=$1 group by 1,2,3,4,5,6,7""", org_id, end)
+               c.created_at, b.last_visit, coalesce(b.freq_90,0) freq_90,
+               coalesce(b.monetary_90,0) monetary_90, coalesce(b.lifetime_tx,0) lifetime_tx,
+               coalesce(b.lifetime,0) lifetime
+        from customers c left join (
+            -- Grouped before the join, and from this business's sales only: joining
+            -- first walked every business's sales to find one's.
+            select s.customer_id,
+                   max(amman_date(s.sold_at)) filter (where s.status='completed') last_visit,
+                   count(*) filter (where s.status='completed' and amman_date(s.sold_at) > $2::date - 90) freq_90,
+                   sum({N.NET_SALE}*{N.SIGN}) filter (where {N.COUNTED} and amman_date(s.sold_at) > $2::date - 90) monetary_90,
+                   count(*) filter (where s.status='completed') lifetime_tx,
+                   sum({N.NET_SALE}*{N.SIGN}) filter (where {N.COUNTED}) lifetime
+              from sales s where s.org_id=$1 and s.customer_id is not null group by 1) b on b.customer_id=c.id
+        where c.org_id=$1""", org_id, end)
     if not rows:
         return {"segments": [], "customers": [], "at_risk": [], "coverage": {"total": 0, "active": 0, "qualifies_for_segments": False}}
 

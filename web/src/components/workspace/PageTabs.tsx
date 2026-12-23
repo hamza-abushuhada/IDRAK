@@ -80,7 +80,7 @@ export function PageTabs<T extends string>({ tabs, value, onChange, label, id }:
       aria-label={label}
       data-basira={id}
       onKeyDown={onKeyDown}
-      className="no-print -mx-1 mb-6 overflow-x-auto border-b border-line"
+      className="no-print -mx-1 mb-6 overflow-x-auto overflow-y-hidden border-b border-line"
     >
       <div className="flex min-w-max gap-1 px-1">
         {tabs.map((t) => {

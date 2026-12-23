@@ -60,7 +60,7 @@ function Sales() {
   const payLabel = (p: string) => { const x = PAYMENTS.find((i) => i.v === p); return x ? tx(x.en, x.ar) : p; };
 
   const cols: Col<SaleRow>[] = [
-    { key: "invoice_number", label: tx("Invoice", "الفاتورة"), render: (r) => <span className="num font-medium text-ink">{r.invoice_number}</span> },
+    { key: "invoice_number", label: tx("Invoice", "الفاتورة"), render: (r) => <span className="num whitespace-nowrap font-medium text-ink">{r.invoice_number}</span> },
     { key: "sold_at", label: tx("Time", "الوقت"), render: (r) => <span className="num whitespace-nowrap text-ink-2">{dateTime(r.sold_at, locale)}</span> },
     { key: "branch", label: tx("Branch", "الفرع"), render: (r) => name(r.branch, r.branch_ar) },
     { key: "cashier", label: tx("Cashier", "الكاشير"), render: (r) => <span className="whitespace-nowrap">{name(r.cashier, r.cashier_ar)}</span> },
@@ -68,9 +68,14 @@ function Sales() {
     { key: "items", label: tx("Items", "الأصناف"), align: "end", render: (r) => <N v={r.items} /> },
     { key: "payment_method", label: tx("Payment", "الدفع"), render: (r) => <Badge>{payLabel(r.payment_method)}</Badge> },
     { key: "discount", label: tx("Discount", "الخصم"), align: "end", render: (r) => r.discount ? <Money v={r.discount} className="text-terra" /> : <span className="text-ink-3">—</span> },
-    { key: "net", label: tx("Before tax", "قبل الضريبة"), align: "end", render: (r) => <Money v={Math.abs(r.net)} className="text-ink-2" /> },
-    { key: "tax", label: tx("Tax", "الضريبة"), align: "end", render: (r) => r.tax ? <Money v={r.tax} className="text-ink-2" /> : <span className="text-ink-3">—</span> },
-    { key: "total", label: tx("Total paid", "المدفوع"), align: "end", render: (r) => <Money v={r.total} className="font-medium" /> },
+    // One column for the money, so the table fits a laptop: what was paid, and
+    // under it how much of that was tax.
+    { key: "total", label: tx("Total paid", "المدفوع"), align: "end", render: (r) => (
+      <span className="whitespace-nowrap">
+        <Money v={r.total} className="font-medium" />
+        <span className="block text-[11.5px] text-ink-3">{r.tax ? <>{tx("incl. tax", "منها ضريبة")} <Money v={r.tax} /></> : tx("no tax", "بدون ضريبة")}</span>
+      </span>
+    ) },
     { key: "status", label: tx("Status", "الحالة"), render: (r) => { const m = statusMeta(r.status); return <Badge tone={m?.tone}>{m ? tx(m.en, m.ar) : r.status}</Badge>; } },
   ];
 
