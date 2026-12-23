@@ -1,5 +1,6 @@
 """HTTP regressions; mocked DB only, no lifespan/background sync or credentials."""
 import inspect
+from decimal import Decimal
 import unittest
 import os
 from unittest.mock import AsyncMock, patch
@@ -545,3 +546,47 @@ class ConnectingAShopStartsItsImport(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         one.assert_not_awaited()
         streams.assert_not_awaited()
+
+
+class ReviewShowsWhatItIsAsking(unittest.TestCase):
+    """A conflict a person is asked to resolve has to say how much and when.
+
+    The record itself only ever carried a reason code and the hour IDRAK read
+    it. Production held two refunds in review for a day, and the screen could
+    not tell their owner that one was JD 4.500 and the other JD 5.220, or that
+    the store had dated them the previous afternoon. Both facts were sitting in
+    the refused event the whole time.
+    """
+
+    def test_an_amount_only_refund_arrives_with_its_amount_and_the_stores_date(self):
+        out = integrations_mod._reviewable({
+            'id': '1', 'reason': 'refund_without_lines', 'created_at': 'imported-at',
+            '_payload': {'payload': {
+                'invoice_number': '23-R35', 'occurred_at': '2026-12-22T13:23:36+00:00',
+                'adjustment': '4.500', 'lines': [], 'tax': '0.000', 'discount': '0.000'}}})
+        self.assertEqual(out['amount'], '4.500')
+        self.assertEqual(out['occurred_at'], '2026-12-22T13:23:36+00:00')
+        self.assertEqual(out['source_reference'], '23-R35')
+
+    def test_a_sale_with_lines_is_worth_its_lines_less_discount_plus_tax(self):
+        out = integrations_mod._reviewable({
+            'id': '2', 'reason': 'unmapped_store', 'created_at': 'x',
+            '_payload': {'payload': {
+                'invoice_number': '1-0007', 'occurred_at': '2026-12-22T15:00:00+00:00',
+                'lines': [{'line_total': '2.500'}, {'line_total': '1.000'}],
+                'discount': '0.500', 'tax': '0.200'}}})
+        self.assertEqual(Decimal(out['amount']), Decimal('3.200'))
+
+    def test_nothing_of_the_sources_payload_leaks_through(self):
+        out = integrations_mod._reviewable({
+            'id': '3', 'reason': 'x', 'created_at': 'x',
+            '_payload': {'payload': {'invoice_number': 'A', 'customer_phone': '+962...',
+                                     'lines': [], 'adjustment': '1.000'}}})
+        self.assertNotIn('_payload', out)
+        self.assertEqual(set(out) - {'id', 'reason', 'created_at'},
+                         {'source_reference', 'occurred_at', 'amount'})
+
+    def test_a_conflict_whose_event_was_not_kept_still_renders(self):
+        out = integrations_mod._reviewable({'id': '4', 'reason': 'x', 'created_at': 'x', '_payload': None})
+        self.assertIsNone(out['amount'])
+        self.assertIsNone(out['occurred_at'])

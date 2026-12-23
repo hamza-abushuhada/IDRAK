@@ -2,10 +2,10 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Link2, PackageSearch, Store, XCircle } from "lucide-react";
-import { useTx } from "@/i18n";
+import { useLocale, useTx } from "@/i18n";
 import { api, ApiError, getOrgId } from "@/lib/api";
 import { useApiQuery } from "@/lib/useApi";
-import { timeAgo } from "@/lib/format";
+import { dateTime, jd, timeAgo } from "@/lib/format";
 import { toast } from "@/components/ui/toast";
 import { PageHeader, Section, ErrorBox } from "@/components/app/kit";
 import { Badge, Button, Card, Empty, Select, Skeleton } from "@/components/ui";
@@ -32,6 +32,11 @@ type Conflict = {
   event_type: string; external_id: string; kind: string; reference_id: string | null;
   reason: string; details: Record<string, unknown> | null; status: string;
   created_at: string; resolved_at: string | null;
+  // What the record is worth and when the source dated it. A refund used to
+  // arrive here as a code and the hour IDRAK read it, which is not enough to
+  // act on: an owner was asked to resolve a refund without being told how much
+  // it was or when it happened.
+  amount: string | null; occurred_at: string | null; source_reference: string | null;
 };
 
 type Authority = {
@@ -66,8 +71,10 @@ function useReasonText() {
         return tx("Matched to a sale another system had already recorded, so it was linked instead of counted twice.",
           "انطابقت مع بيعة سجّلها نظام ثاني من قبل، فانربطت بدل ما تنعدّ مرّتين.");
       case "refund_without_lines":
-        return tx("This refund was recorded as an amount, without saying which items it covers, so it was not taken off any product. Re-enter it in your store against the items refunded.",
-          "هذا الاسترجاع متسجّل كمبلغ بس، بدون تحديد أي أصناف، فما انحسم من أي صنف. أعِد إدخاله في متجرك على الأصناف المسترجعة.");
+        // Kept for the rows written before such a refund could be booked. It is
+        // now recorded as an order-level refund, so no new conflict says this.
+        return tx("This refund was recorded as an amount, without saying which items it covers. Newer refunds like it are recorded against the order; this one was filed before that, so it is off your products only.",
+          "هذا الاسترجاع متسجّل كمبلغ بس، بدون تحديد أي أصناف. الاسترجاعات الجديدة المشابهة بتنسجّل على الطلب نفسه؛ هذا الواحد متسجّل قبلها، فهو خارج أصنافك بس.");
       case "excel_owned_sale":
         return tx("This sale came from your own file import, so Connect did not change it.",
           "هذه البيعة جاية من ملفك المستورد، فما غيّرها Connect.");
@@ -82,6 +89,7 @@ function useReasonText() {
 
 export default function ReviewPage() {
   const tx = useTx();
+  const locale = useLocale();
   const qc = useQueryClient();
   const { can } = useSession();
   const reasonText = useReasonText();
@@ -165,8 +173,23 @@ export default function ReviewPage() {
                             <span className="text-xs text-ink-3">{timeAgo(c.created_at)}</span>
                           </div>
                           <p className="text-sm text-ink-2">{reasonText(c.reason)}</p>
+                          {(c.amount || c.occurred_at) && (
+                            <p className="text-sm text-ink-2">
+                              {c.amount && (
+                                <span className="font-medium">{jd(Number(c.amount), locale, { decimals: 3 })}</span>
+                              )}
+                              {c.amount && c.occurred_at ? " · " : ""}
+                              {c.occurred_at && (
+                                <span>
+                                  {tx("dated ", "بتاريخ ")}
+                                  {dateTime(c.occurred_at, locale)}
+                                </span>
+                              )}
+                            </p>
+                          )}
                           <p className="font-mono text-xs text-ink-3">
-                            {c.event_type} · {c.external_id}{c.reference_id ? ` · ${c.reference_id}` : ""}
+                            {c.event_type} · {c.source_reference || c.external_id}
+                            {c.reference_id ? ` · ${c.reference_id}` : ""}
                           </p>
                         </div>
                       </div>

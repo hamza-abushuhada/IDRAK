@@ -394,7 +394,8 @@ async def run_maintenance_one(kinds=BACKGROUND_KINDS, org_id=None, connection_id
             elif job["kind"] == "webhook_health":
                 result = await maintenance.check_webhook(connection)
             else:
-                result = await pipeline.run_stream(connection["org_id"], connection, job["kind"])
+                result = await pipeline.run_stream(connection["org_id"], connection, job["kind"],
+                                     trigger=job["payload"].get("trigger") or "scheduled")
     except LostLease:
         return {"status": "lost_lease"}
     except SourceAuthError:

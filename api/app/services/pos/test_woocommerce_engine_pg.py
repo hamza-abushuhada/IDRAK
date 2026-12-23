@@ -218,8 +218,12 @@ class EngineCase(SyncCase):
         order, through the pipeline, over the store's own replies."""
         from app.services.pos import woocommerce
         with self.patched():
-            await pipeline.run_stream(str(self.org), await self.row(), 'catalog')
-            await pipeline.run_stream(str(self.org), await self.row(), 'inventory')
+            # 'initial' is what connecting a shop passes: these two passes are
+            # the new shop's first catalogue and stock, not a scheduled sweep.
+            await pipeline.run_stream(str(self.org), await self.row(), 'catalog',
+                                      trigger='initial')
+            await pipeline.run_stream(str(self.org), await self.row(), 'inventory',
+                                      trigger='initial')
             adapter = woocommerce.WooCommerceAdapter(
                 f'https://{STORE}', 'ck_x', 'cs_y',
                 (await self.row())['config'], self.transport)
@@ -322,6 +326,33 @@ class ARefundSubtracts(EngineCase):
         self.assertEqual(await self.pool.fetchval(
             "select count(*) from pos_sync_errors where org_id=$1 and status='open'", self.org), 0)
         self.assertEqual(self.outcome['failed'], 0)
+
+
+class TheSyncHistorySaysWhyItRan(EngineCase):
+    """Every pass files a trigger, and the history is read by the merchant."""
+
+    async def test_a_new_shops_first_catalogue_is_filed_as_initial_not_scheduled(self):
+        await self.pool.execute('delete from pos_sync_jobs where connection_id=$1',
+                                self.connection['connection_id'])
+        with self.patched():
+            await pipeline.run_stream(str(self.org), await self.row(), 'catalog',
+                                      trigger='initial')
+            await pipeline.run_stream(str(self.org), await self.row(), 'inventory',
+                                      trigger='initial')
+        rows = await self.pool.fetch(
+            """select trigger from pos_sync_jobs where connection_id=$1
+                order by started_at""", self.connection['connection_id'])
+        self.assertEqual([r['trigger'] for r in rows], ['initial', 'initial'],
+                         'connecting started both passes; no scheduler did')
+
+    async def test_a_scheduled_pass_is_still_filed_as_scheduled(self):
+        await self.pool.execute('delete from pos_sync_jobs where connection_id=$1',
+                                self.connection['connection_id'])
+        with self.patched():
+            await pipeline.run_stream(str(self.org), await self.row(), 'catalog')
+        self.assertEqual(await self.pool.fetchval(
+            """select trigger from pos_sync_jobs where connection_id=$1
+                order by started_at desc limit 1""", self.connection['connection_id']), 'scheduled')
 
 
 class WhatARefundMustNotDisturb(EngineCase):

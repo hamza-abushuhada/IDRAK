@@ -412,9 +412,12 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
         # history is read by walking forward from the floor above, window by
         # window. Queueing `initial_import` would spend the first pass setting a
         # cursor and reading nothing, and report success having imported nothing.
+        # 'initial' either way. Reconnecting a store re-reads its history from
+        # the floor the owner chose, which is an initial import whether or not a
+        # connection existed before; calling it 'manual' put a trigger in the
+        # sync history that nobody had pressed.
         await jobs.enqueue(ctx.org_id, cid, conn=c, user_id=ctx.user.id,
-                           kind='incremental',
-                           trigger='manual' if existing else 'initial')
+                           kind='incremental', trigger='initial')
         # The catalogue first, then the stock: a sale can only be attributed to a
         # product that exists, and the balance of record comes from the store.
         for stream in ('catalog', 'inventory'):

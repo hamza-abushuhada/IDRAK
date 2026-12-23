@@ -780,7 +780,8 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
 
 async def apply_events(org_id: str, connection: dict, events: list, *,
                        cursor_patch: dict | None = None, catalogue: bool = False,
-                       audit: str = "pos.reconcile_recovery") -> dict:
+                       audit: str = "pos.reconcile_recovery",
+                       trigger: str = "scheduled") -> dict:
     """Re-apply already-fetched events without moving the incremental cursor.
 
     Reconciliation recovers a gap through exactly the sync path — the same lock,
@@ -801,7 +802,8 @@ async def apply_events(org_id: str, connection: dict, events: list, *,
         await _lock_paired_source(c, connection, org_id)
         job_id = await c.fetchval(
             """insert into pos_sync_jobs(org_id,connection_id,trigger,status,cursor_before)
-               values($1,$2,'scheduled','running',$3) returning id""", org_id, connection_id, cursor)
+               values($1,$2,$4,'running',$3) returning id""",
+            org_id, connection_id, cursor, trigger)
         for ev in events:
             await _process_event(c, pctx, ev, counts, job_id)
         status = counts.status()
@@ -966,7 +968,8 @@ async def _upsert_source_record(c, org_id, connection_id, provider_code, account
         org_id, connection_id, provider_code, account_ref, ev.type, ev.external_id, ev.entity(),
         (internal_id or None), chash, ev.version_key(), occurred)
 
-async def run_stream(org_id: str, connection: dict, stream: str) -> dict:
+async def run_stream(org_id: str, connection: dict, stream: str,
+                     trigger: str = "scheduled") -> dict:
     """One catalogue or inventory pass (T2.2).
 
     Permissions are read from the consent that was actually granted: a connection
@@ -992,6 +995,7 @@ async def run_stream(org_id: str, connection: dict, stream: str) -> dict:
         fetch = adp.fetch_catalog if stream == "catalog" else adp.fetch_inventory
         events, cursor_patch = await anyio.to_thread.run_sync(lambda: fetch(ctx))
         result = await apply_events(org_id, connection, list(events), cursor_patch=cursor_patch,
+                                    trigger=trigger,
                                     catalogue=(stream == "catalog"), audit=f"pos.{stream}_sync")
         return {**result, "fetched": len(events)}
     if connection["provider_code"] != "loyverse":
@@ -1011,6 +1015,7 @@ async def run_stream(org_id: str, connection: dict, stream: str) -> dict:
         if loyverse_oauth.capability_available(granted, "employees"):
             await _refresh_employees(org_id, connection, adp)
     result = await apply_events(org_id, connection, list(events), cursor_patch=cursor_patch,
+                                trigger=trigger,
                                 catalogue=(stream == "catalog"), audit=f"pos.{stream}_sync")
     return {**result, "fetched": len(events)}
 

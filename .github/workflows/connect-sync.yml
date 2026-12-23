@@ -1,19 +1,20 @@
 # Drives IDRAK Connect's scheduled work from GitHub Actions.
 #
-# Why not Vercel: the project declares both a legacy `crons` pair and a
-# `schedules` entry in api/vercel.json, and across more than an hour of
-# observation — two independent methods, pos_jobs and the route's own heartbeat —
-# no scheduled run was ever seen. Whether those entries registered cannot be
-# checked from here: no Vercel MCP tool covers Schedules, and the CLI identity
-# available has no access to the team that owns production.
+# This workflow is the fallback scheduler, and the one whose every run is
+# checkable by anyone in the repository's own Actions tab. Vercel is the
+# primary: api/vercel.json declares the same three routes as Schedules. It used
+# to declare a legacy `crons` pair *and* a `schedules` map at once, which is the
+# half-finished state Vercel's own migration guidance warns against — the two
+# must not coexist — and across hours of observation, by two independent methods
+# (pos_jobs and the route's own heartbeat), no scheduled run from either side was
+# ever seen. That migration is now finished.
 #
-# This workflow is a scheduler whose every run IS checkable, by anyone, in the
-# repository's own Actions tab. It calls the same authenticated routes Vercel
-# would have called, with the same Bearer CRON_SECRET, so it needs no
-# application change and nothing about the API is loosened for it.
+# This workflow calls the same authenticated routes with the same Bearer
+# CRON_SECRET, so it needs no application change and loosens nothing.
 #
-# Running alongside Vercel's own entries is safe: both routes only act on work
-# that is *due*, so a second call in the same window finds nothing to do.
+# Running alongside Vercel's Schedules is safe: every route acts only on work
+# that is *due*, and the queue is lease-fenced, so a second call in the same
+# window finds the work already held or already done.
 #
 # A 200 is not taken as success on its own: connect-sync
 # reports what it did in the body, and this workflow fails on a run whose sync
@@ -29,9 +30,13 @@ name: Connect scheduler
 
 on:
   schedule:
-    - cron: "*/15 * * * *"   # sync: pull what is due, work one job
-    - cron: "20 2 * * *"     # maintenance: reconciliation and webhook health
-    - cron: "15 3 * * *"     # catch-up: API-key stores nobody has visited
+    # Off the hour on purpose. GitHub names "the start of every hour" as a high
+    # load time for scheduled triggers, and says a queued job may be dropped
+    # when the load is high enough; */15 lands on :00 four times an hour, every
+    # hour. These four minutes are the same cadence, away from the crowd.
+    - cron: "7,22,37,52 * * * *"   # sync: drain what is due
+    - cron: "20 2 * * *"           # maintenance: reconciliation and webhook health
+    - cron: "15 3 * * *"           # catch-up: API-key stores nobody has visited
   workflow_dispatch:
     inputs:
       endpoint:
@@ -59,7 +64,7 @@ jobs:
           case "${{ github.event.schedule }}" in
             "20 2 * * *") route=connect-maintenance ;;
             "15 3 * * *") route=store-catch-up ;;
-            "*/15 * * * *") route=connect-sync ;;
+            "7,22,37,52 * * * *") route=connect-sync ;;
             *) route="${{ inputs.endpoint || 'connect-sync' }}" ;;
           esac
           echo "route=$route" >> "$GITHUB_OUTPUT"

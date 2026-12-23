@@ -9,6 +9,7 @@
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+import datetime as dt
 import hashlib
 import json
 import os
@@ -198,7 +199,11 @@ async def pair_lab(request: Request, ctx: Ctx = Depends(require("manage_integrat
 # الحقول الآمنة للعرض من اتصال — لا credential_ref، لا أسرار. مؤهَّلة بالاسم
 # المستعار c حتى تعمل مع/بدون انضمام لجدول providers (الذي يشاركها status/config).
 _CONN_COLS = ("c.id, c.provider_code, c.account_ref, c.display_name, c.status, c.config, c.cursor, c.last_sync_at, "
-             "c.last_success_at, c.last_error, c.sync_count, c.created_at, c.updated_at")
+             "c.last_success_at, c.last_error, c.sync_count, c.created_at, c.updated_at, "
+             # When a scheduled run of the sync route was last seen. A scalar
+             # subquery on a one-row table, so every screen that already reads a
+             # connection learns it without a second round trip.
+             "(select observed_at from pos_scheduler_heartbeat) as scheduler_seen_at")
 
 
 _PUBLIC_CONFIG = ("channel", "auto_sync", "paired_lab", "store_api_key")
@@ -219,8 +224,20 @@ def _public(conn, ctx: Ctx | None = None) -> dict:
     out["group_key"] = hashlib.sha256(f"{family}:{conn.get('account_ref') or out.get('id')}".encode()).hexdigest()[:16]
     if ctx is not None and not ctx.can("manage_integrations"):
         out.pop("account_ref", None)
-    # Honest per-connection flag: true only when sales really sync without "Sync now".
-    out["auto_sync_effective"] = bool((auto_sync_active() and cfg.get("auto_sync")) or autosync.effective(dict(conn)))
+    # Honest per-connection flag: true only when sales really sync without "Sync
+    # now". On a serverless host the in-process scheduler never runs, so this
+    # used to be false for every connection even while an external scheduler was
+    # driving them — and it would have stayed false just the same had that
+    # scheduler been silently dead, which production turned out to be. The
+    # deciding fact is therefore an observation, not a configuration: a
+    # scheduled run of the sync route seen within the last two hours, which a
+    # fifteen-minute cadence with fifteen minutes of jitter comfortably clears.
+    seen_at = out.pop("scheduler_seen_at", None)
+    out["scheduler_seen_at"] = seen_at
+    scheduled_recently = _seen_recently(seen_at)
+    out["auto_sync_effective"] = bool(
+        ((auto_sync_active() or scheduled_recently) and cfg.get("auto_sync"))
+        or autosync.effective(dict(conn)))
     # T5.2: one of the four states and what this link really covers, derived from
     # the granted consent, the live job rows and the recorded errors. Never a
     # percentage, and never a zero standing in for something unavailable.
@@ -235,6 +252,45 @@ def _public(conn, ctx: Ctx | None = None) -> dict:
     return out
 
 
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _seen_recently(seen) -> bool:
+    """Whether a recorded observation is recent enough to promise on.
+
+    The value arrives as a timestamp from the driver and as a string from a
+    serialized row, and a naive one is read as UTC, which is how it was stored.
+    """
+    if not seen:
+        return False
+    if isinstance(seen, str):
+        try:
+            seen = dt.datetime.fromisoformat(seen.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+    if seen.tzinfo is None:
+        seen = seen.replace(tzinfo=dt.timezone.utc)
+    return (_now() - seen).total_seconds() <= SCHEDULER_SEEN_WINDOW
+
+
+# How long a seen scheduled run keeps standing for "this syncs by itself".
+SCHEDULER_SEEN_WINDOW = 2 * 60 * 60
+
+
+async def scheduler_seen_recently() -> bool:
+    """Whether a scheduled run of the sync route happened lately. The one fact
+    that may turn the merchant-facing promise of automatic sync from false to
+    true, and the one that turns it back to false if the scheduler stops."""
+    try:
+        seen = await db.fetchval("select observed_at from pos_scheduler_heartbeat")
+    except Exception:
+        # Never let a side fact break the screen. Unreadable means unobserved,
+        # which is the cautious answer: the promise is withheld, not invented.
+        return False
+    return _seen_recently(seen)
+
+
 def auto_sync_active() -> bool:
     """True only when the background scheduler really runs in this deployment.
     It never runs on serverless hosts, and POS_AUTOSYNC=0 disables it.
@@ -245,7 +301,8 @@ def auto_sync_active() -> bool:
     exists and runs. Promising a merchant automatic sync that nobody performs
     is the expensive mistake — they stop looking, and the data quietly ages.
     Count an external scheduler once a run of it has been *observed*, by the
-    heartbeat cron_connect_sync writes, not because the config looks right."""
+    heartbeat cron_connect_sync writes, not because the config looks right —
+    which is what scheduler_seen_recently() now does, beside this."""
     return not db.SERVERLESS and os.getenv("POS_AUTOSYNC", "1") != "0"
 
 
@@ -253,7 +310,8 @@ def auto_sync_active() -> bool:
 async def integration_status(ctx: Ctx = Depends(require("view_dashboard"))):
     # lab_linking: the UI offers the Lab only where linking is really configured
     # (e.g. Staging). Demo POS never depends on it.
-    return {"auto_sync_active": auto_sync_active(), "lab_linking": pairing.linking_available(),
+    return {"auto_sync_active": auto_sync_active() or await scheduler_seen_recently(),
+            "lab_linking": pairing.linking_available(),
             # Both read through connectable(), the same function the catalogue
             # uses, so /status and /providers can never contradict each other.
             "loyverse_available": connectable("loyverse", ctx.org_id),
@@ -567,14 +625,46 @@ async def list_conflicts(status: str = "open", limit: int = 100,
     """
     if status not in ("open", "resolved", "dismissed"):
         raise HTTPException(400, "Unknown status")
-    return await db.fetch(
+    rows = await db.fetch(
         """select k.id, k.connection_id, p.display_name, p.provider_code, k.event_type,
                   k.external_id, k.kind, k.reference_id, k.reason, k.details, k.status,
-                  k.created_at, k.resolved_at
+                  k.created_at, k.resolved_at, e.payload as _payload
            from pos_conflicts k join pos_connections p on p.id = k.connection_id
+           left join pos_sync_errors e on e.id = k.sync_error_id
            where k.org_id=$1 and k.status=$2
            order by k.created_at desc limit $3""",
         ctx.org_id, status, max(1, min(int(limit), 500)))
+    return [_reviewable(r) for r in rows]
+
+
+def _reviewable(row) -> dict:
+    """A conflict with the two facts a person needs to act on it.
+
+    The record itself only ever carried a code and the hour IDRAK read it, so
+    the screen asked an owner to resolve a refund without telling them how much
+    it was or when it happened. Both are in the refused event, which is kept
+    beside the conflict; this takes just those two and leaves the rest of the
+    source's payload where it is.
+    """
+    out = {k: v for k, v in dict(row).items() if k != "_payload"}
+    body = (row["_payload"] or {}).get("payload") or {}
+    out["source_reference"] = body.get("invoice_number") or None
+    out["occurred_at"] = body.get("occurred_at") or None
+    amount = None
+    if body.get("adjustment") not in (None, ""):
+        amount = body["adjustment"]
+    elif body.get("lines") or body.get("tax") not in (None, ""):
+        from decimal import Decimal
+
+        def _d(v):
+            try:
+                return Decimal(str(v or 0))
+            except Exception:
+                return Decimal(0)
+        lines = sum((_d(l.get("line_total")) for l in (body.get("lines") or [])), Decimal(0))
+        amount = str(lines - _d(body.get("discount")) + _d(body.get("tax")))
+    out["amount"] = str(amount) if amount is not None else None
+    return out
 
 
 @router.get("/conflicts/summary")
@@ -908,6 +998,12 @@ async def cron_connect_sync(request: Request):
     # The caller is named because two schedulers may be configured at once, and
     # "something ran" is not the same answer as "this one ran".
     caller = (request.headers.get("user-agent") or "unknown")[:40]
+    # The observation itself, so the connection screen can stop calling a shop
+    # manual-only while a scheduler is in fact driving it — and start again if
+    # this stops being written.
+    await db.execute(
+        """insert into pos_scheduler_heartbeat(id, observed_at, caller) values(true, now(), $1)
+           on conflict (id) do update set observed_at=now(), caller=excluded.caller""", caller)
     print(f"connect-sync ran: scheduled={scheduled} synced={result['processed']} "
           f"streams={streams['processed']} status={result['status']} caller={caller}", flush=True)
     return JSONResponse({"scheduled": scheduled, "synced": result["processed"],
