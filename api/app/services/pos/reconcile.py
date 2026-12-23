@@ -174,6 +174,47 @@ def _is_stale(record: tuple[str, str], ev) -> bool:
                              ev.content_hash(), ev.version_key()) == sync_logic.UPDATE
 
 
+async def _clear_imported(c, org_id, connection) -> int:
+    """Retire every open error on this connection whose record is demonstrably
+    stored and has no question of its own awaiting an answer.
+
+    _clear_settled can only speak for the receipts this window re-read. An error
+    raised against a record that has since fallen behind the cursor is read by
+    no ordinary pass and by no window either, so it could stay open for ever
+    while the record it names sat imported and correct the whole time --
+    production held two of those, and open_errors reports the connection as
+    "update delayed" for as long as they live.
+
+    So this asks the question the other way round: not "what did the source just
+    say", but "of the errors still open, which name a record we can show is
+    already in". Membership is proven from our own tables, under the
+    key the import itself writes and the source-record table is unique on: the
+    account the connection reads, the event's type, and the source's own id.
+    Nothing is inferred from it, so a new event type needs no change here.
+
+    Two things keep a genuine error open. A record that was never stored has
+    nothing to show, so an event that has only ever failed stays failed. And an
+    open conflict is a question for a person: while one stands, the error beside
+    it stands too.
+    """
+    return await c.fetchval(
+        """with done as (
+             update pos_sync_errors e set status='resolved', resolved_at=now()
+              where e.org_id=$1 and e.connection_id=$2 and e.status='open'
+                and exists (
+                    select 1 from pos_source_records r
+                     where r.org_id=e.org_id and r.provider_code=$3
+                       and r.account_ref=$4 and r.external_id=e.external_id
+                       and r.event_type=e.event_type)
+                and not exists (
+                    select 1 from pos_conflicts x
+                     where x.org_id=e.org_id and x.connection_id=e.connection_id
+                       and x.external_id=e.external_id and x.status='open')
+              returning 1)
+           select count(*) from done""",
+        org_id, connection["id"], connection["provider_code"], connection["account_ref"]) or 0
+
+
 async def run(connection: dict, *, now: dt.datetime | None = None) -> dict:
     """One reconciliation pass for one connection."""
     from . import jobs, pipeline
@@ -185,6 +226,7 @@ async def run(connection: dict, *, now: dt.datetime | None = None) -> dict:
     async with db.pool().acquire() as c:
         found = await _compare(c, org_id, connection, events)
         cleared = await _clear_settled(c, org_id, connection["id"], found["settled"])
+        cleared += await _clear_imported(c, org_id, connection)
     recoverable = (found["missing"] + found["stale"])[:MAX_RECOVERED]
     report = {"expected": len(found["wanted"]), "present": found["present"],
               "missing": len(found["missing"]), "stale": len(found["stale"]),

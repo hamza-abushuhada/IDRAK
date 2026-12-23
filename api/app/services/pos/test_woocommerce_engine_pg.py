@@ -328,6 +328,57 @@ class ARefundSubtracts(EngineCase):
         self.assertEqual(self.outcome['failed'], 0)
 
 
+class AnErrorNobodyCanActOnRetires(EngineCase):
+    """The shape production was stuck in: a record imported correctly, once,
+    while the error raised against it by an earlier pass stayed open -- and an
+    open error holds the whole connection at "update delayed"."""
+
+    async def _open_error(self, external_id, *, event_type='sale', error='unmapped_store'):
+        await self.pool.execute(
+            """insert into pos_sync_errors(org_id, connection_id, event_type, external_id,
+                                           payload, error, status)
+               values($1,$2,$3,$4,'{}'::jsonb,$5,'open')""",
+            self.org, self.connection['connection_id'], event_type, external_id, error)
+
+    async def _status(self, external_id):
+        return await self.pool.fetchval(
+            """select status from pos_sync_errors
+                where connection_id=$1 and external_id=$2""",
+            self.connection['connection_id'], external_id)
+
+    async def test_a_second_pass_over_the_same_order_clears_it(self):
+        """Nothing changes in the store. The same order is read again, found
+        already correct, and skipped -- and that is exactly the pass that used
+        to walk past the error without clearing it."""
+        await self._open_error('21')
+        self.assertEqual('open', await self._status('21'))
+        await self._import()
+        self.assertEqual('resolved', await self._status('21'))
+
+    async def test_an_order_the_store_never_had_keeps_its_error(self):
+        await self._open_error('9999')
+        await self._import()
+        self.assertEqual('open', await self._status('9999'))
+
+    async def test_a_question_still_awaiting_an_answer_holds_it_open(self):
+        await self._open_error('23', error='needs_review')
+        await self.pool.execute(
+            """insert into pos_conflicts(org_id, connection_id, event_type, external_id,
+                                         kind, reason, status)
+               values($1,$2,'sale','23','sale','unmatched_product','open')""",
+            self.org, self.connection['connection_id'])
+        await self._import()
+        self.assertEqual('open', await self._status('23'))
+
+    async def test_the_second_pass_imports_nothing_new(self):
+        """The clearing must not come at the price of rewriting the books."""
+        before = await self.pool.fetchval('select count(*) from sales where org_id=$1', self.org)
+        await self._import()
+        self.assertEqual(before, await self.pool.fetchval(
+            'select count(*) from sales where org_id=$1', self.org))
+        self.assertEqual(0, self.outcome['imported'])
+
+
 class TheSyncHistorySaysWhyItRan(EngineCase):
     """Every pass files a trigger, and the history is read by the merchant."""
 

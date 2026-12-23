@@ -485,6 +485,32 @@ def sales_blocked(provider_code: str) -> bool:
     return provider_code in SALES_BLOCKED
 
 
+async def _retire_settled_error(c, org_id, connection_id, event_type, external_id) -> None:
+    """Retire an error for a record this pass just found already correct.
+
+    An error asks a merchant to act. Once the record it was raised against is
+    stored and byte-for-byte current, there is nothing left to act on, and an
+    error nobody can clear is not harmless: open_errors holds the whole
+    connection at "update delayed", so the screen reports a fault the shop
+    cannot find. The apply path clears the error it wrote, but a record that is
+    already correct is skipped before it ever reaches that line -- which is how
+    two Loyverse receipts sat in error for a day after being imported correctly,
+    once each, into the right branch.
+
+    A conflict is deliberately not cleared, and its presence stops the error
+    clearing too: a conflict is a question for a person, and answering it
+    quietly would be worse than leaving it open.
+    """
+    await c.execute(
+        """update pos_sync_errors e set status='resolved', resolved_at=now()
+            where e.org_id=$1 and e.connection_id=$2 and e.event_type=$3
+              and e.external_id=$4 and e.status='open'
+              and not exists (select 1 from pos_conflicts x
+                               where x.org_id=e.org_id and x.connection_id=e.connection_id
+                                 and x.external_id=e.external_id and x.status='open')""",
+        org_id, connection_id, event_type, external_id)
+
+
 async def _persist_event(c, p: dict, ev: model.Event) -> str:
     org_id, connection_id = p["org_id"], p["connection_id"]
     chash = ev.content_hash()
@@ -505,6 +531,8 @@ async def _persist_event(c, p: dict, ev: model.Event) -> str:
     if action in (sync_logic.SKIP_DUPLICATE, sync_logic.SKIP_STALE):
         if existing and str(existing["connection_id"]) != connection_id:
             await _adopt(c, org_id, connection_id, existing)
+        if action == sync_logic.SKIP_DUPLICATE and existing:
+            await _retire_settled_error(c, org_id, connection_id, ev.type, ev.external_id)
         return action
     prev_internal = existing["internal_id"] if existing else None
     if prev_internal and ent == "sales":
