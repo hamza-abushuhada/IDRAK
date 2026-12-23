@@ -18,6 +18,7 @@ import unittest
 import uuid
 from unittest import mock
 
+from fastapi import BackgroundTasks
 from app.routers import integrations as mod
 from app.routers.integrations import StoreMapIn
 from app.services.pos import jobs
@@ -65,7 +66,7 @@ class TheMappingIsActuallyWritten(ConnectPostgresCase):
             return "job"
         self.enterContext(mock.patch.object(jobs, "enqueue", _enqueue))
         return await mod.map_store(str(self.connection_id),
-                                   StoreMapIn(store_id=STORE, branch_id=str(branch)), self.ctx)
+                                   StoreMapIn(store_id=STORE, branch_id=str(branch)), BackgroundTasks(), self.ctx)
 
     async def test_the_first_mapping_on_a_connection_persists(self):
         """The whole defect in one assertion: read the row back, not the SQL."""
@@ -94,6 +95,16 @@ class TheMappingIsActuallyWritten(ConnectPostgresCase):
         self.assertEqual(config["branch_map"], {STORE: str(self.branch)},
                          "a refused remapping must leave the first answer standing")
 
+    async def test_a_store_whose_branch_was_deleted_can_be_given_another(self):
+        await self._map(self.branch)
+        await self.pool.execute("delete from branches where id=$1", self.branch)
+        await self.pool.execute(
+            """insert into pos_conflicts(org_id,connection_id,event_type,external_id,kind,reference_id,reason)
+               values($1,$2,'sale','r-9','branch',$3,'invalid_branch')""", self.org, self.connection_id, STORE)
+        out = await self._map(self.other)
+        self.assertEqual(out["conflicts_closed"], 1)
+        self.assertEqual((await self._config())["branch_map"], {STORE: str(self.other)})
+
     async def test_a_second_store_is_added_beside_the_first(self):
         """Two tills in one Loyverse account: mapping one must not erase the other."""
         second = "c27d49db-ed64-40b4-852b-79a35de8d224"
@@ -104,7 +115,7 @@ class TheMappingIsActuallyWritten(ConnectPostgresCase):
                 where id=$1""", self.connection_id, second)
         await self._map(self.branch)
         await mod.map_store(str(self.connection_id),
-                            StoreMapIn(store_id=second, branch_id=str(self.other)), self.ctx)
+                            StoreMapIn(store_id=second, branch_id=str(self.other)), BackgroundTasks(), self.ctx)
         config = await self._config()
         self.assertEqual(config["branch_map"],
                          {STORE: str(self.branch), second: str(self.other)})

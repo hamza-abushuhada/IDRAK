@@ -29,6 +29,20 @@ type Ctx = {
 };
 
 const RANK: Record<Role, number> = { cashier: 1, accountant: 2, manager: 3, owner: 4 };
+// The last answer to "who am I and which businesses are mine", kept beside the
+// sign-in it belongs to, so a reload opens the workspace at once while the server
+// is asked again. It decides nothing: every request is authorised by the server.
+const ME_KEY = "basira_me";
+function rememberedMe(userId: string): Me | null {
+  try {
+    const m = JSON.parse(localStorage.getItem(ME_KEY) || "null") as Me | null;
+    return m && m.id === userId && Array.isArray(m.orgs) && m.orgs.length ? m : null;
+  } catch { return null; }
+}
+function rememberMe(m: Me | null) {
+  try { if (m) localStorage.setItem(ME_KEY, JSON.stringify(m)); else localStorage.removeItem(ME_KEY); } catch { /* storage full or blocked */ }
+}
+
 const SessionCtx = createContext<Ctx | null>(null);
 
 export function SessionProvider({ children, requireOrg = true }: { children: React.ReactNode; requireOrg?: boolean }) {
@@ -43,21 +57,26 @@ export function SessionProvider({ children, requireOrg = true }: { children: Rea
   const locale = useLocale();
   const qc = useQueryClient();
 
+  const accept = useCallback((m: Me) => {
+    setMe(m);
+    let current = getOrgId();
+    if (!current || !m.orgs.some((o) => o.id === current)) {
+      current = m.orgs[0]?.id ?? null;
+      setOrgId(current);
+    }
+    setOrg(current);
+  }, []);
+
   const refresh = useCallback(async () => {
     try {
       const m = await api<Me>("/me");
-      setMe(m);
-      let current = getOrgId();
-      if (!current || !m.orgs.some((o) => o.id === current)) {
-        current = m.orgs[0]?.id ?? null;
-        setOrgId(current);
-      }
-      setOrg(current);
+      rememberMe(m);
+      accept(m);
       return m;
     } catch {
       return null;
     }
-  }, []);
+  }, [accept]);
 
   useEffect(() => {
     let alive = true;
@@ -65,10 +84,13 @@ export function SessionProvider({ children, requireOrg = true }: { children: Rea
       if (!alive) return;
       setSession(data.session);
       if (!data.session) {
+        rememberMe(null);
         setLoading(false);
         router.replace(`/${locale}/login?next=${encodeURIComponent(pathname)}`);
         return;
       }
+      const known = rememberedMe(data.session.user.id);
+      if (known) { accept(known); setLoading(false); }
       // The API is serverless and can be cold, so a first failure is not yet
       // news. Keep trying for about a minute — then stop and say so. Spinning
       // on forever tells the user nothing and offers them no way out.
@@ -94,7 +116,7 @@ export function SessionProvider({ children, requireOrg = true }: { children: Rea
     // it runs; bumping `attempt` is what makes it run again.
     retry: () => { setUnreachable(false); setLoading(true); setAttempt((n) => n + 1); },
     switchOrg: (id) => { setOrgId(id); setOrg(id); qc.clear(); router.push(`/${locale}/app`); },
-    signOut: async () => { await supabase().auth.signOut(); setOrgId(null); qc.clear(); router.replace(`/${locale}/login`); },
+    signOut: async () => { await supabase().auth.signOut(); rememberMe(null); setOrgId(null); qc.clear(); router.replace(`/${locale}/login`); },
     can: (min) => !!org && RANK[org.role] >= RANK[min],
   };
   return <SessionCtx.Provider value={value}>{children}</SessionCtx.Provider>;

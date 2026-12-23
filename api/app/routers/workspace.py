@@ -36,7 +36,8 @@ async def sales(q: str | None = None, branch_id: str | None = None, status: str 
         add("(s.invoice_number ilike ? or c.full_name ilike ? or e.full_name ilike ?)", f"%{q}%")
     w = " and ".join(where)
     total = await db.fetchval(f"select count(*) from sales s left join customers c on c.id=s.customer_id left join employees e on e.id=s.employee_id where {w}", *args)
-    items = await db.fetch(f"""select s.id, s.invoice_number, s.sold_at, s.total, s.discount, s.tax, s.payment_method, s.status, b.name branch, b.name_ar branch_ar,
+    items = await db.fetch(f"""select s.id, s.invoice_number, s.sold_at, {N.COLLECTED} total, {N.NET_SALE}*{N.SIGN} net, {N.SALE_DISCOUNT} discount, s.tax + s.charges_tax tax,
+            s.shipping, s.fees, s.payment_method, s.status, b.name branch, b.name_ar branch_ar,
             e.full_name cashier, e.full_name_ar cashier_ar, c.full_name customer, c.full_name_ar customer_ar,
             (select count(*) from sale_items si where si.sale_id=s.id) items
         from sales s left join branches b on b.id=s.branch_id left join employees e on e.id=s.employee_id left join customers c on c.id=s.customer_id
@@ -46,8 +47,10 @@ async def sales(q: str | None = None, branch_id: str | None = None, status: str 
 
 @router.get("/sales/{sale_id}")
 async def sale(sale_id: str, ctx: Ctx = Depends(require("view_sales"))):
-    s = await db.fetchrow("""select s.*, b.name branch, e.full_name cashier, c.full_name customer, c.phone customer_phone from sales s
+    s = await db.fetchrow(f"""select s.*, {N.NET_SALE} net, {N.SALE_DISCOUNT} discounts, {N.COLLECTED} collected,
+            pc.provider_code source, coalesce(pc.display_name, '') source_name, b.name branch, e.full_name cashier, c.full_name customer, c.phone customer_phone from sales s
         left join branches b on b.id=s.branch_id left join employees e on e.id=s.employee_id left join customers c on c.id=s.customer_id
+        left join pos_connections pc on pc.id=s.pos_connection_id
         where s.id=$1 and s.org_id=$2""", sale_id, ctx.org_id)
     if not s:
         raise HTTPException(404)
@@ -55,27 +58,35 @@ async def sale(sale_id: str, ctx: Ctx = Depends(require("view_sales"))):
     return s
 
 
+# What each product sold in the 30 days ending at window_end, by the shared money
+# definitions. The list and the product's own page both read this one query: they
+# once kept a window each, one ending today and one yesterday, and told a shop the
+# same product had sold 14 and 12 in "the last 30 days".
+SOLD_30 = f"""select si.product_id, sum(si.quantity*{N.SIGN}) q30, sum({N.NET_LINE}*{N.SIGN}) rev30,
+                             sum({N.LINE_PROFIT}*{N.SIGN}) gp30, {N.LINE_MARGIN} margin30
+                      from sale_items si join sales s on s.id=si.sale_id
+                      join {N.line_gross()} lg on lg.sale_id=si.sale_id
+                      where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 30"""
+
+
 @router.get("/products")
 async def products(q: str | None = None, category_id: str | None = None, filter: str | None = None, ctx: Ctx = Depends(require("view_sales"))):
     end = await I.window_end(ctx.org_id)
     rows = await db.fetch(f"""
-        with sold as (select si.product_id, sum(si.quantity*{N.SIGN}) q30, sum({N.NET_LINE}*{N.SIGN}) rev30,
-                             sum({N.LINE_PROFIT}*{N.SIGN}) gp30
-                      from sale_items si join sales s on s.id=si.sale_id
-                      join {N.line_gross()} lg on lg.sale_id=si.sale_id
-                      where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 30 group by 1),
+        with sold as ({SOLD_30} group by 1),
              st as (select product_id, sum(quantity) stock from inventory_levels where org_id=$1 group by 1),
              ex as (select product_id, min(expiry_date) next_expiry from inventory_batches where org_id=$1 and quantity > 0 group by 1)
         select p.id, p.sku, p.barcode, p.name, p.name_ar, p.brand, p.size, p.cost, p.price, p.tax_rate, p.reorder_level, p.is_perishable, p.is_active,
                c.id category_id, c.name category, c.name_ar category_ar, su.name supplier, su.name_ar supplier_ar,
-               coalesce(st.stock,0) stock, st.product_id is not null stock_known, coalesce(sold.q30,0) sold30, coalesce(sold.rev30,0) revenue30, coalesce(sold.gp30,0) profit30, ex.next_expiry,
+               coalesce(st.stock,0) stock, st.product_id is not null stock_known, coalesce(sold.q30,0) sold30, coalesce(sold.rev30,0) revenue30, case when sold.product_id is null then 0 else sold.gp30 end profit30, ex.next_expiry,
                -- الهامش المحقّق أولاً (salesnet.realised_margin_pct): ربح وإيراد
                -- البيع الفعليّين بعد A1/A2. هامش الكتالوج بديل للأصناف اللي ما
                -- باعت بالنافذة — سعر اليوم وكلفة اليوم، فما بيوصف بيعة صارت،
                -- ومشان هيك margin_realised بتقول أي واحد رجع.
-               case when coalesce(sold.rev30,0) > 0 then round(sold.gp30/sold.rev30*100, 1)
-                    when p.price > 0 then round((p.price - p.cost)/p.price*100, 1) end margin,
-               coalesce(sold.rev30,0) > 0 margin_realised
+               -- وصنف بلا تكلفة مسجّلة ما إله هامش: لا ١٠٠٪ ولا غيره.
+               case when sold.margin30 is not null then round(sold.margin30, 1)
+                    when p.price > 0 and p.cost > 0 then round((p.price - p.cost)/p.price*100, 1) end margin,
+               sold.margin30 is not null margin_realised, coalesce(p.cost,0) > 0 cost_known
         from products p left join categories c on c.id=p.category_id left join suppliers su on su.id=p.supplier_id
         left join sold on sold.product_id=p.id left join st on st.product_id=p.id left join ex on ex.product_id=p.id
         where p.org_id=$1 order by revenue30 desc""", ctx.org_id, end)
@@ -87,7 +98,7 @@ async def products(q: str | None = None, category_id: str | None = None, filter:
     # Same rules as web/src/components/workspace/products.ts (productFlags).
     if filter == "below_cost":
         # A product with no selling price (a raw material, an ingredient) isn't sold below cost.
-        rows = [r for r in rows if r["price"] > 0 and r["cost"] > r["price"]]
+        rows = [r for r in rows if (r["price"] or 0) > 0 and (r["cost"] or 0) > r["price"]]
     elif filter == "low_stock":
         # No stock record at all means stock isn't tracked, not that it's out.
         rows = [r for r in rows if r["stock_known"] and r["stock"] <= r["reorder_level"]]
@@ -109,9 +120,16 @@ async def product(pid: str, ctx: Ctx = Depends(require("view_sales"))):
         raise HTTPException(404)
     p["stock"] = await db.fetch("""select b.name branch, b.name_ar branch_ar, il.quantity from inventory_levels il join branches b on b.id=il.branch_id where il.product_id=$1""", pid)
     p["batches"] = await db.fetch("""select b.name branch, ib.quantity, ib.expiry_date from inventory_batches ib join branches b on b.id=ib.branch_id where ib.product_id=$1 order by expiry_date""", pid)
-    p["weekly"] = await db.fetch(f"""select date_trunc('week', amman_date(s.sold_at))::date w, sum(si.quantity*{N.SIGN}) q, sum(si.line_total*{N.SIGN}) rev,
-        avg(si.unit_cost) filter (where s.status='completed') cost, avg(si.unit_price) filter (where s.status='completed') price
-        from sale_items si join sales s on s.id=si.sale_id where si.product_id=$1 and {N.COUNTED} group by 1 order by 1""", pid)
+    p["weekly"] = await db.fetch(f"""select date_trunc('week', amman_date(s.sold_at))::date w, sum(si.quantity*{N.SIGN}) q, sum({N.NET_LINE}*{N.SIGN}) rev,
+        avg(si.unit_cost) filter (where s.status='completed' and {N.KNOWN_COST}) cost, avg(si.unit_price) filter (where s.status='completed') price
+        from sale_items si join sales s on s.id=si.sale_id join {N.line_gross("$2")} lg on lg.sale_id=si.sale_id
+        where si.product_id=$1 and s.org_id=$2 and {N.COUNTED} group by 1 order by 1""", pid, ctx.org_id)
+    end = await I.window_end(ctx.org_id)
+    sold = await db.fetchrow(f"{SOLD_30} and si.product_id=$3 group by 1", ctx.org_id, end, pid) or {}
+    p["window"] = {"start": (end - dt.timedelta(days=29)).isoformat(), "end": end.isoformat(), "days": 30}
+    p["sold30"], p["revenue30"] = sold.get("q30") or 0, sold.get("rev30") or 0
+    p["profit30"], p["margin30"] = sold.get("gp30") if sold else 0, sold.get("margin30")
+    p["cost_known"] = bool(p["cost"])
     p["aliases"] = await db.fetch("select alias, source from product_aliases where product_id=$1", pid)
     p["forecast"] = await I.forecast(ctx.org_id, product_id=pid, horizon=60)
     return p
@@ -152,11 +170,12 @@ async def customer(cid: str, ctx: Ctx = Depends(require("view_sales"))):
     c = await db.fetchrow("select * from customers where id=$1 and org_id=$2", cid, ctx.org_id)
     if not c:
         raise HTTPException(404)
-    c["sales"] = await db.fetch("""select s.id, s.invoice_number, s.sold_at, s.total, b.name branch from sales s left join branches b on b.id=s.branch_id
+    c["sales"] = await db.fetch(f"""select s.id, s.invoice_number, s.sold_at, {N.COLLECTED} total, b.name branch from sales s left join branches b on b.id=s.branch_id
         where s.customer_id=$1 and s.status='completed' order by s.sold_at desc limit 50""", cid)
-    c["favorites"] = await db.fetch(f"""select p.name, p.name_ar, sum(si.quantity*{N.SIGN}) q, sum(si.line_total*{N.SIGN}) rev from sale_items si join sales s on s.id=si.sale_id
-        join products p on p.id=si.product_id where s.customer_id=$1 and {N.COUNTED} group by 1,2 order by q desc limit 8""", cid)
-    c["monthly"] = await db.fetch(f"""select to_char(date_trunc('month', amman_date(s.sold_at)),'YYYY-MM') m, sum(s.total*{N.SIGN}) rev,
+    c["favorites"] = await db.fetch(f"""select p.name, p.name_ar, sum(si.quantity*{N.SIGN}) q, sum({N.NET_LINE}*{N.SIGN}) rev from sale_items si join sales s on s.id=si.sale_id
+        join {N.line_gross("$2")} lg on lg.sale_id=si.sale_id
+        join products p on p.id=si.product_id where s.org_id=$2 and s.customer_id=$1 and {N.COUNTED} group by 1,2 order by q desc limit 8""", cid, ctx.org_id)
+    c["monthly"] = await db.fetch(f"""select to_char(date_trunc('month', amman_date(s.sold_at)),'YYYY-MM') m, sum({N.NET_SALE}*{N.SIGN}) rev,
         count(*) filter (where s.status='completed') n from sales s
         where s.customer_id=$1 and {N.COUNTED} group by 1 order by 1""", cid)
     return c
@@ -194,10 +213,10 @@ async def branches(ctx: Ctx = Depends(require("view_sales"))):
     end = await I.window_end(ctx.org_id)
     rows = await db.fetch(f"""
         select b.id, b.name, b.name_ar, b.city, b.area, b.lat, b.lng, b.opened_at,
-          coalesce(sum(s.total*{N.SIGN}) filter (where amman_date(s.sold_at) > $2::date - 30),0) revenue30,
+          coalesce(sum({N.NET_SALE}*{N.SIGN}) filter (where amman_date(s.sold_at) > $2::date - 30),0) revenue30,
           count(s.*) filter (where s.status='completed' and amman_date(s.sold_at) > $2::date - 30) tx30,
-          coalesce(sum(s.total*{N.SIGN}) filter (where amman_date(s.sold_at) between $2::date - 60 and $2::date - 31),0) prev30,
-          coalesce(sum(s.discount) filter (where s.status='completed' and amman_date(s.sold_at) > $2::date - 30),0) disc30,
+          coalesce(sum({N.NET_SALE}*{N.SIGN}) filter (where amman_date(s.sold_at) between $2::date - 60 and $2::date - 31),0) prev30,
+          coalesce(sum({N.SALE_DISCOUNT}) filter (where s.status='completed' and amman_date(s.sold_at) > $2::date - 30),0) disc30,
           (select count(*) from employees e where e.branch_id=b.id) staff,
           (select coalesce(sum(il.quantity*p.cost),0) from inventory_levels il join products p on p.id=il.product_id where il.branch_id=b.id) stock_value,
           (select count(*) from inventory_levels il where il.branch_id=b.id and il.quantity<>0) stock_items,
@@ -205,13 +224,15 @@ async def branches(ctx: Ctx = Depends(require("view_sales"))):
         from branches b left join sales s on s.branch_id=b.id and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 60
         where b.org_id=$1 group by b.id order by revenue30 desc""", ctx.org_id, end)
     rows, hidden = split_unassigned(rows)
+    margins = {str(m["branch_id"]): m["margin"] for m in await db.fetch(f"""select s.branch_id, {N.LINE_MARGIN} margin
+        from sale_items si join sales s on s.id=si.sale_id join {N.line_gross()} lg on lg.sale_id=si.sale_id
+        where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 30 group by 1""", ctx.org_id, end)}
     for r in rows:
         r["basket"] = round(r["revenue30"] / r["tx30"], 3) if r["tx30"] else 0
         r["growth"] = round(100 * (r["revenue30"] - r["prev30"]) / r["prev30"], 1) if r["prev30"] else None
-        r["margin"] = await db.fetchval(f"""select round(sum({N.LINE_PROFIT}*{N.SIGN})/nullif(sum({N.NET_LINE}*{N.SIGN}),0)*100,1) from sale_items si
-            join sales s on s.id=si.sale_id join {N.line_gross("$3")} lg on lg.sale_id=si.sale_id
-            where s.branch_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 30""", r["id"], end, ctx.org_id)
-    trend = await db.fetch(f"""select b.name, date_trunc('week', amman_date(s.sold_at))::date w, sum(s.total*{N.SIGN}) rev from sales s join branches b on b.id=s.branch_id
+        m = margins.get(str(r["id"]))
+        r["margin"] = None if m is None else round(m, 1)
+    trend = await db.fetch(f"""select b.name, date_trunc('week', amman_date(s.sold_at))::date w, sum({N.NET_SALE}*{N.SIGN}) rev from sales s join branches b on b.id=s.branch_id
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 120 group by 1,2 order by 2""", ctx.org_id, end)
     unassigned = [{"id": b["id"], "stock_value": b["stock_value"], "stock_items": b["stock_items"]}
                   for b in hidden if b["stock_items"]]

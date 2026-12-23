@@ -19,8 +19,10 @@ Accounting decisions (explicit, tested):
 - line unit price = gross_total_money / quantity (keeps modifiers), line
   discount = line total_discount; receipt-level discounts are already inside
   the line discounts, so the sale-level discount stays 0 (never counted twice);
-- tax added to the total = only ADDED taxes; INCLUDED taxes are already in the
-  prices. The result must reconcile with Loyverse's total_money once tip and
+- lines are kept before tax. An ADDED tax sits on top of the price already; an
+  INCLUDED one is inside it and is taken out of the line it belongs to, so the
+  sale's tax is every tax the receipt states and tax is never counted as the
+  shop's revenue. The result must reconcile with Loyverse's total_money once tip and
   surcharge are accounted for, otherwise the receipt is NOT imported and is
   reported for review (no silent mismatch);
 - REFUND receipts become their own 'returned' invoice; a cancelled receipt
@@ -33,7 +35,9 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import hmac
+import time
 from decimal import Decimal
+from urllib.parse import quote
 
 import httpx
 
@@ -46,6 +50,10 @@ API_BASE = 'https://api.loyverse.com/v1.0'
 PAGE_LIMIT = 250
 MAX_PAGES_PER_WINDOW = 40          # 10,000 receipts per window before the window is narrowed
 INITIAL_WINDOW = dt.timedelta(days=1)
+# A quiet stretch of history is walked in widening steps; a busy one is not.
+MAX_WINDOW = dt.timedelta(days=31)
+MAX_EVENTS = 1000                  # what one transaction should carry at most
+MAX_RETRIES = 20
 TOLERANCE = Decimal('0.011')       # reconciliation tolerance (rounding)
 # Every run re-reads the last few minutes: a receipt whose updated_at falls just
 # before the previous run's end but became visible later (clock skew / indexing
@@ -179,6 +187,29 @@ def _cashier(employee_id, employees: dict | None) -> str | None:
     return str(name).strip() or None if name else None
 
 
+def _included_tax(r: dict, items: list) -> list:
+    """The INCLUDED tax sitting inside each line's price, in line order.
+
+    The receipt's own total is the authority. A line states its share in
+    `line_taxes`; when those are absent or do not add up to the receipt, the
+    receipt's figure is spread by what each line came to, the last line taking
+    the rounding, so the parts always equal what Loyverse stated.
+    """
+    def included(taxes):
+        return sum((_d(t.get('money_amount')) for t in taxes or [] if t.get('type') == 'INCLUDED'), Decimal('0'))
+    total = abs(included(r.get('total_taxes')))
+    per_line = [abs(included(li.get('line_taxes'))) for li in items]
+    if abs(sum(per_line, Decimal('0')) - total) <= TOLERANCE:
+        return per_line
+    worth = [abs(_d(li.get('gross_total_money')) - _d(li.get('total_discount'))) for li in items]
+    whole = sum(worth, Decimal('0'))
+    if not whole:
+        return [Decimal('0') for _ in items]
+    out = [model.q3(total * w / whole) for w in worth]
+    out[-1] += total - sum(out, Decimal('0'))
+    return out
+
+
 def map_receipt(r: dict, stores: dict, allowed: set | None = None,
                 employees: dict | None = None) -> 'model.Event | None':
     """One Loyverse receipt -> one model.Event, or None if it is outside the authorized stores.
@@ -200,23 +231,30 @@ def map_receipt(r: dict, stores: dict, allowed: set | None = None,
     when = _iso(r.get('receipt_date') or r.get('created_at'))
     version = r.get('updated_at') or r.get('created_at') or ''
     lines = []
-    for li in r.get('line_items') or []:
+    items = [li for li in r.get('line_items') or [] if _d(li.get('quantity')) != 0]
+    inside = _included_tax(r, items)
+    for li, tax_inside in zip(items, inside):
         qty = _d(li.get('quantity'))
-        if qty == 0:
-            continue
-        gross = _d(li.get('gross_total_money'))
+        gross, discount = _d(li.get('gross_total_money')), _d(li.get('total_discount'))
+        if tax_inside and gross != discount:
+            # Take the same proportion out of the price and out of the discount,
+            # so what is left is this line exactly as it stands before tax.
+            net = gross - discount - tax_inside
+            gross = gross * net / (gross - discount)
+            discount = gross - net
         name = ' '.join(x for x in (li.get('item_name'), li.get('variant_name')) if x) or li.get('sku') or 'Item'
         lines.append(model.SaleLine(
             product=model.ProductRef(name=name, sku=li.get('sku') or None, barcode=li.get('barcode') or None,
                                      external_id=li.get('variant_id') or li.get('item_id') or None),
             quantity=abs(qty), unit_price=(gross / abs(qty)),
-            unit_cost=_d(li.get('cost')), discount=_d(li.get('total_discount'))))
+            unit_cost=_d(li.get('cost')), discount=discount))
     added_tax = sum((_d(t.get('money_amount')) for t in (r.get('total_taxes') or []) if t.get('type') == 'ADDED'), Decimal('0'))
     status = 'returned' if rtype == 'REFUND' else 'completed'
     sale = model.Sale(external_id=number, invoice_number=number, occurred_at=when, lines=lines,
                       branch=(stores.get(store) or {}).get('name') if store else None, store_id=store,
                       customer_external_id=r.get('customer_id') or None, cashier=_cashier(r.get('employee_id'), employees),
-                      payment_method=_payment(r.get('payments')), discount=Decimal('0'), tax=added_tax,
+                      payment_method=_payment(r.get('payments')), discount=Decimal('0'),
+                      tax=added_tax + sum(inside, Decimal('0')), fees=_d(r.get('surcharge')),
                       status=status, payments=payment_breakdown(r.get('payments')))
     if r.get('cancelled_at'):
         void = model.Sale(external_id=number, invoice_number=number, occurred_at=when, lines=lines or [
@@ -383,6 +421,18 @@ class Client:
         raise _WindowTooLarge()
 
 
+    def receipt(self, number: str) -> dict | None:
+        """One receipt by its number, or None when it cannot be read right now.
+
+        A second chance for a record that failed before, so a receipt Loyverse no
+        longer has must not cost the pass everything else it is reading.
+        """
+        try:
+            data = self.get('/receipts/' + quote(str(number), safe=''))
+        except SourceTemporaryError:
+            return None
+        return data if isinstance(data, dict) and data.get('receipt_number') else None
+
     def _paged(self, path: str, key: str, params: dict, max_pages: int = 60) -> list[dict]:
         """Cursor pagination exactly as documented: `cursor` absent means last page."""
         out, cursor = [], None
@@ -433,9 +483,10 @@ class LoyverseAdapter(adapter.POSAdapter):
                                         webhook=True, inventory=True)
 
     def __init__(self, access_token: str, config: dict, transport=None, now=None, *,
-                 before_request=None, single_window=False):
+                 before_request=None, single_window=False, budget_seconds=None):
         self.client = Client(access_token, transport=transport, before_request=before_request)
         self.single_window = single_window
+        self.budget_seconds = budget_seconds
         self.has_more = False
         self.config = config or {}
         self.stores = {s: {'name': n} for s, n in (self.config.get('store_names') or {}).items()}
@@ -519,6 +570,13 @@ class LoyverseAdapter(adapter.POSAdapter):
     def initial_events(self):
         return []  # history is pulled through fetch_changes from the cursor set at connect time
 
+    def _map(self, r):
+        try:
+            return map_receipt(r, self.stores, self.allowed, self.employees)
+        except model.InvalidEvent as exc:
+            # Surfaces as a reviewable sync error (pos_sync_errors), never silently dropped.
+            return UnimportableReceipt.of(r, exc)
+
     def fetch_changes(self, ctx):
         """Receipts updated since the cursor, in bounded time windows (complete pagination per window)."""
         cur = ctx.cursor or {}
@@ -528,6 +586,14 @@ class LoyverseAdapter(adapter.POSAdapter):
         now = self._now()
         events = []
         window = dt.timedelta(seconds=int(cur.get('window_seconds') or INITIAL_WINDOW.total_seconds()))
+        began = time.monotonic()
+        for number in [str(n) for n in ctx.retry or []][:MAX_RETRIES]:
+            # Receipts that could not be filed earlier are asked for by number:
+            # the window has moved on and would not offer them again.
+            r = self.client.receipt(number)
+            if r:
+                events.append(self._map(r))
+        events = [e for e in events if e is not None]
         for _ in range(30):   # bounded work per run; the cursor resumes next time
             if start == origin and cur.get('updated_at_min'):
                 # Even after narrowing a busy window, advance beyond the checkpoint.
@@ -544,17 +610,20 @@ class LoyverseAdapter(adapter.POSAdapter):
                 if start < origin:
                     start = origin
                 continue
+            except SourceTemporaryError:
+                if start <= origin:
+                    raise
+                break          # keep what was read; the next pass resumes here
             for r in sorted(receipts, key=lambda x: (x.get('updated_at') or '', x.get('receipt_number') or '')):
-                try:
-                    ev = map_receipt(r, self.stores, self.allowed, self.employees)
-                except model.InvalidEvent as exc:
-                    # Surfaces as a reviewable sync error (pos_sync_errors), never silently dropped.
-                    ev = UnimportableReceipt.of(r, exc)
+                ev = self._map(r)
                 if ev is not None:
                     events.append(ev)
             start = end
-            window = min(INITIAL_WINDOW, window * 2)   # widen back gradually after a busy period
-            if self.single_window:
+            if len(receipts) <= PAGE_LIMIT:
+                window = min(MAX_WINDOW, window * 2)   # widen gradually while it is quiet
+            if self.single_window or len(events) >= MAX_EVENTS:
+                break
+            if self.budget_seconds is not None and time.monotonic() - began >= self.budget_seconds:
                 break
         self.has_more = start < now
         # The window end becomes the next minimum: receipts on the boundary are

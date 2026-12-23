@@ -126,6 +126,14 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
+/** Why there is no forecast yet, in days the merchant can count. */
+export function forecastGap(b: { history_days: number; selling_days: number; min_history_days: number; min_selling_days: number } | undefined,
+  tx: (en: string, ar: string) => string) {
+  if (!b || !b.history_days) return tx("No sales are recorded yet.", "لسّا ما في مبيعات مسجّلة.");
+  return tx(`A forecast needs at least ${b.min_history_days} days of history with sales on ${b.min_selling_days} of them. So far: ${b.history_days} day(s) of history, ${b.selling_days} with sales.`,
+    `التوقع بحاجة لـ ${b.min_history_days} يوم من التاريخ على الأقل، منها ${b.min_selling_days} أيام فيها مبيعات. لحد الآن: ${b.history_days} يوم، منها ${b.selling_days} فيها مبيعات.`);
+}
+
 export function ShareBar({ value, tone = "terra", className }: { value: number; tone?: "terra" | "olive" | "saffron" | "sky" | "ink"; className?: string }) {
   const c = { terra: "bg-terra", olive: "bg-olive", saffron: "bg-saffron", sky: "bg-sky", ink: "bg-ink-2" }[tone];
   return (

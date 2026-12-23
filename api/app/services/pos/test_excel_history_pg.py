@@ -96,7 +96,7 @@ class ExcelOwnedSaleTests(ExcelHistoryCase):
         before, items_before = await self.excel_row(), await self.excel_items()
         self.assertIsNone(before["pos_connection_id"], "Excel history has no owning connection")
 
-        self.assertEqual((await self.sync())["status"], "queued")
+        self.assertEqual((await self.sync())["status"], "success")
 
         self.assertEqual(await self.excel_row(), before, "every figure is as Excel left it")
         self.assertEqual(await self.excel_items(), items_before)

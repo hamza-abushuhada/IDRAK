@@ -312,8 +312,11 @@ class ConflictReviewApiTests(unittest.TestCase):
         with patch.object(db, "fetch", new=AsyncMock(return_value=[])) as read:
             r = self.client.get("/integrations/conflicts")
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(read.await_args.args[1], "org")
-        self.assertIn("k.org_id=$1", read.await_args.args[0])
+        # The open questions, and the failed records that raised none: both are
+        # read for this organization alone.
+        self.assertEqual([c.args[1] for c in read.await_args_list], ["org", "org"])
+        self.assertIn("k.org_id=$1", read.await_args_list[0].args[0])
+        self.assertIn("e.org_id=$1", read.await_args_list[1].args[0])
 
     def test_an_unknown_status_is_refused_before_any_query(self):
         self.as_role("cashier")
@@ -326,7 +329,7 @@ class ConflictReviewApiTests(unittest.TestCase):
         self.as_role("cashier")
         with patch.object(db, "fetch", new=AsyncMock(return_value=[])) as read:
             self.client.get("/integrations/conflicts?limit=100000")
-        self.assertEqual(read.await_args.args[3], 500)
+        self.assertEqual([c.args[-1] for c in read.await_args_list], [500, 500])
 
     def test_deciding_a_conflict_needs_a_manager(self):
         self.as_role("cashier")
@@ -348,12 +351,28 @@ class ConflictReviewApiTests(unittest.TestCase):
                "connection_id": "c1"}
         with patch.object(db, "fetchrow", new=AsyncMock(return_value=row)) as write, \
                 patch.object(db, "audit", new=AsyncMock()) as audit:
-            r = self.client.post("/integrations/conflicts/k1", json={"action": "dismiss"})
+            r = self.client.post("/integrations/conflicts/k1", json={"action": "resolve"})
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json()["status"], "dismissed")
-        self.assertEqual(write.await_args.args[1:], ("k1", "org", "dismissed"))
+        self.assertEqual(r.json()["status"], "resolved")
+        self.assertEqual(write.await_args.args[1:], ("k1", "org"))
         self.assertIn("org_id=$2", write.await_args.args[0])
-        self.assertEqual(audit.await_args.args[2], "pos.conflict_dismissed")
+        self.assertEqual(audit.await_args.args[2], "pos.conflict_resolved")
+
+    def test_leaving_a_record_out_is_scoped_to_the_callers_business(self):
+        from app.services.pos import review
+        self.as_role("manager")
+        with patch.object(review, "set_aside", new=AsyncMock(return_value=False)) as aside:
+            r = self.client.post("/integrations/conflicts/k1", json={"action": "dismiss"})
+        self.assertEqual(r.status_code, 404)
+        self.assertEqual(aside.await_args.args[:3], ("org", "user", "k1"))
+
+    def test_matching_a_product_needs_a_manager(self):
+        from app.services.pos import review
+        self.as_role("cashier")
+        with patch.object(review, "match", new=AsyncMock()) as match:
+            r = self.client.post("/integrations/conflicts/k1/product", json={"create": True})
+        self.assertEqual(r.status_code, 403)
+        match.assert_not_awaited()
 
     def test_a_conflict_of_another_business_is_not_found(self):
         self.as_role("manager")
@@ -530,10 +549,11 @@ class ConnectingAShopStartsItsImport(unittest.TestCase):
         shop showing none of its own products."""
         response, one, streams = self._connect({"connection_id": "conn-1", "currency": "JOD"})
         self.assertEqual(response.status_code, 200)
-        streams.assert_awaited_once()
-        self.assertEqual(streams.await_args.args[2], integrations_mod.jobs.STREAM_KINDS)
-        self.assertEqual(streams.await_args.args[3:], ("org", "conn-1"))
-        self.assertTrue(streams.await_args_list[0].args, "streams are scoped, never global")
+        # The products before the sales that name them, the stock after the
+        # sales that moved it.
+        self.assertEqual([c.args[2] for c in streams.await_args_list], [("catalog",), ("inventory",)])
+        for call in streams.await_args_list:
+            self.assertEqual(call.args[3:], ("org", "conn-1"), "streams are scoped, never global")
 
     def test_the_work_is_scoped_to_the_shop_that_just_connected(self):
         """A connect must never drain another tenant's queue."""
@@ -548,6 +568,11 @@ class ConnectingAShopStartsItsImport(unittest.TestCase):
         streams.assert_not_awaited()
 
 
+def _described(row):
+    from app.services.pos import review
+    return review._describe({'kind': 'sale', 'event_type': 'sale', 'reference_id': None, '_config': None, **row})
+
+
 class ReviewShowsWhatItIsAsking(unittest.TestCase):
     """A conflict a person is asked to resolve has to say how much and when.
 
@@ -559,7 +584,7 @@ class ReviewShowsWhatItIsAsking(unittest.TestCase):
     """
 
     def test_an_amount_only_refund_arrives_with_its_amount_and_the_stores_date(self):
-        out = integrations_mod._reviewable({
+        out = _described({
             'id': '1', 'reason': 'refund_without_lines', 'created_at': 'imported-at',
             '_payload': {'payload': {
                 'invoice_number': '23-R35', 'occurred_at': '2026-12-22T13:23:36+00:00',
@@ -569,7 +594,7 @@ class ReviewShowsWhatItIsAsking(unittest.TestCase):
         self.assertEqual(out['source_reference'], '23-R35')
 
     def test_a_sale_with_lines_is_worth_its_lines_less_discount_plus_tax(self):
-        out = integrations_mod._reviewable({
+        out = _described({
             'id': '2', 'reason': 'unmapped_store', 'created_at': 'x',
             '_payload': {'payload': {
                 'invoice_number': '1-0007', 'occurred_at': '2026-12-22T15:00:00+00:00',
@@ -578,15 +603,15 @@ class ReviewShowsWhatItIsAsking(unittest.TestCase):
         self.assertEqual(Decimal(out['amount']), Decimal('3.200'))
 
     def test_nothing_of_the_sources_payload_leaks_through(self):
-        out = integrations_mod._reviewable({
+        out = _described({
             'id': '3', 'reason': 'x', 'created_at': 'x',
             '_payload': {'payload': {'invoice_number': 'A', 'customer_phone': '+962...',
                                      'lines': [], 'adjustment': '1.000'}}})
         self.assertNotIn('_payload', out)
-        self.assertEqual(set(out) - {'id', 'reason', 'created_at'},
+        self.assertEqual(set(out) - {'id', 'reason', 'created_at', 'kind', 'event_type', 'reference_id'},
                          {'source_reference', 'occurred_at', 'amount'})
 
     def test_a_conflict_whose_event_was_not_kept_still_renders(self):
-        out = integrations_mod._reviewable({'id': '4', 'reason': 'x', 'created_at': 'x', '_payload': None})
+        out = _described({'id': '4', 'reason': 'x', 'created_at': 'x', '_payload': None})
         self.assertIsNone(out['amount'])
         self.assertIsNone(out['occurred_at'])

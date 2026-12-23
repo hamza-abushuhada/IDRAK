@@ -13,7 +13,7 @@ remap that would split one shop's history across two branches.
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, HTTPException
 
 from app import db
 from app.auth import Ctx, User
@@ -60,10 +60,11 @@ class MappingRefusesWhatCannotBeUndone(unittest.IsolatedAsyncioTestCase):
         fetchrow = AsyncMock(side_effect=[connection, branch])
         with patch.object(db, "fetchrow", fetchrow), \
                 patch.object(db, "transaction", lambda: FakeTx(conn)), \
+                patch.object(db, "fetchval", new=AsyncMock(return_value=1)), \
                 patch.object(db, "audit", new=AsyncMock()) as audit, \
                 patch.object(jobs, "enqueue", new=AsyncMock(return_value="job-1")) as enq:
             out = await mod.map_store(
-                "conn-1", StoreMapIn(store_id=store, branch_id=branch_id), ctx())
+                "conn-1", StoreMapIn(store_id=store, branch_id=branch_id), BackgroundTasks(), ctx())
         return out, conn, audit, enq
 
     async def test_a_store_the_connection_never_reported_is_refused(self):
@@ -121,9 +122,10 @@ class MappingLetsTheHeldSalesIn(unittest.IsolatedAsyncioTestCase):
         fetchrow = AsyncMock(side_effect=[connection, {"id": BRANCH, "name": "central"}])
         with patch.object(db, "fetchrow", fetchrow), \
                 patch.object(db, "transaction", lambda: FakeTx(conn)), \
+                patch.object(db, "fetchval", new=AsyncMock(return_value=1)), \
                 patch.object(db, "audit", new=AsyncMock()) as audit, \
                 patch.object(jobs, "enqueue", new=AsyncMock(return_value="job-1")) as enq:
-            out = await mod.map_store("conn-1", StoreMapIn(store_id=STORE, branch_id=BRANCH), ctx())
+            out = await mod.map_store("conn-1", StoreMapIn(store_id=STORE, branch_id=BRANCH), BackgroundTasks(), ctx())
 
         sql = " ".join(s for s, _ in conn.executed)
         # The map is written into the existing config, never over it, and the
@@ -154,7 +156,7 @@ class MappingLetsTheHeldSalesIn(unittest.IsolatedAsyncioTestCase):
                 patch.object(db, "transaction", lambda: FakeTx(conn)), \
                 patch.object(db, "audit", new=AsyncMock()), \
                 patch.object(jobs, "enqueue", new=AsyncMock(return_value="j")):
-            await mod.map_store("conn-1", StoreMapIn(store_id=STORE, branch_id=BRANCH), ctx())
+            await mod.map_store("conn-1", StoreMapIn(store_id=STORE, branch_id=BRANCH), BackgroundTasks(), ctx())
         self.assertIn("last_error = null", " ".join(s for s, _ in conn.executed))
 
 

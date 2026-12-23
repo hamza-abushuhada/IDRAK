@@ -416,7 +416,7 @@ class PermissionTests(CatalogCase):
         job_id = await jobs.enqueue(self.org, self.connection_id, kind="incremental", trigger="manual")
         self.assertIsNotNone(job_id)
         outcome = await jobs.run_one()
-        self.assertEqual(outcome["status"], "queued")
+        self.assertEqual(outcome["status"], "success")
         self.assertEqual(await self.pool.fetchval(
             "select last_error from pos_connections where id=$1", self.connection_id), None)
 

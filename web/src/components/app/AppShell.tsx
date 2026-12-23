@@ -13,8 +13,9 @@ import { useLocale, useTx } from "@/i18n";
 import { Logo } from "@/components/Logo";
 import { Loader2 } from "lucide-react";
 import { useSession } from "./session";
+import { useQueryClient } from "@tanstack/react-query";
 import { useApiQuery, useApiMutation } from "@/lib/useApi";
-import { API_URL } from "@/lib/api";
+import { api, API_URL } from "@/lib/api";
 import { timeAgo } from "@/lib/format";
 
 type Item = { href: string; en: string; ar: string; icon: React.ComponentType<{ size?: number; className?: string }>; min?: "cashier" | "accountant" | "manager" | "owner" };
@@ -78,6 +79,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [router, locale]);
   const [pendingHref, setPendingHref] = useState<string | null>(null);
+  useFreshSales(org?.id);
   useEffect(() => { setMobileNav(false); setPendingHref(null); }, [pathname]);
 
   const switchLang = () => {
@@ -223,6 +225,34 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       </div>
     </div>
   );
+}
+
+const FRESH_EVERY = 3 * 60_000;
+
+/** While somebody is looking, ask the server to look at their sales systems.
+ *  Every shop is kept current on a schedule either way; this only shortens the
+ *  wait, and the server skips whatever it read a moment ago. */
+function useFreshSales(orgId: string | undefined) {
+  const qc = useQueryClient();
+  useEffect(() => {
+    if (!orgId) return;
+    let last = 0;
+    const timers = new Set<ReturnType<typeof setTimeout>>();
+    const ask = () => {
+      if (document.visibilityState !== "visible" || Date.now() - last < FRESH_EVERY - 5000) return;
+      last = Date.now();
+      api<{ started?: number; imported?: number }>("/integrations/catch-up", { method: "POST" }).then((r) => {
+        if (!r.started && !r.imported) return;
+        // What arrives is read again wherever it is on screen; the rest waits until opened.
+        timers.add(setTimeout(() => void qc.invalidateQueries({
+          predicate: (q) => /^\/(ws|insights|integrations)\//.test(String(q.queryKey[1] || "")) }), 25_000));
+      }).catch(() => {});
+    };
+    const first = setTimeout(ask, 4000);
+    const every = setInterval(ask, FRESH_EVERY);
+    document.addEventListener("visibilitychange", ask);
+    return () => { clearTimeout(first); clearInterval(every); timers.forEach(clearTimeout); document.removeEventListener("visibilitychange", ask); };
+  }, [orgId, qc]);
 }
 
 function Notifications() {

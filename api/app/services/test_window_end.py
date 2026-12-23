@@ -43,7 +43,8 @@ class WindowEndTests(unittest.IsolatedAsyncioTestCase):
         db.cache_clear()
         with patch.object(I, "window_end", new=AsyncMock(return_value=TODAY)) as we, \
                 patch.object(db, "fetchrow", new=AsyncMock(return_value={k: 0 for k in ("gross_sales", "returns_value", "revenue", "tx", "discounts", "voids",
-                                                                                        "returns", "customers", "gross_profit", "profit", "units")})), \
+                                                                                        "returns", "customers", "gross_profit", "profit", "units",
+                                                                                        "costed_revenue", "gross_costed", "lines_without_cost", "cost_lines", "tax", "shipping", "fees")})), \
                 patch.object(db, "fetch", new=AsyncMock(return_value=[])):
             d = await I.dashboard.__wrapped__("org", 30) if hasattr(I.dashboard, "__wrapped__") else await I.dashboard("org-a", 30)
             self.assertEqual((d["range"]["start"], d["range"]["end"]), ("2026-10-29", "2026-11-27"))

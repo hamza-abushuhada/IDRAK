@@ -57,15 +57,17 @@ class IdentityTests(ConnectPostgresCase):
     async def test_name_only_unmatched_and_ambiguous_codes_go_to_review(self):
         await self.product("abc", "12345678")
         await self.product("ABC", "12345678")
-        for reason, fields in [
+        for i, (reason, fields) in enumerate([
             ("unmatched_product", {}), ("unmatched_product", {"sku": "missing"}),
             ("ambiguous_barcode", {"barcode": "12345678"}), ("ambiguous_sku", {"sku": "abc"}),
-        ]:
-            event = receipt(model.ProductRef("Same name", **fields), number=reason)
-            self.assertEqual((await self.process(event, event)).failed, 2)
+        ]):
+            number = f"{reason}-{i}"
+            event = receipt(model.ProductRef("Same name", **fields), number=number)
+            # Seen twice, asked once: the second reading is the same question.
+            self.assertEqual((await self.process(event, event)).failed, 1)
             conflicts = await self.pool.fetch(
                 "select reason from pos_conflicts where org_id=$1 and external_id=$2 and status='open'",
-                self.org, reason)
+                self.org, number)
             self.assertEqual([r["reason"] for r in conflicts], [reason])
         self.assertEqual(await self.pool.fetchval("select count(*) from products where org_id=$1", self.org), 2)
         self.assertEqual(await self.pool.fetchval("select count(*) from sales where org_id=$1", self.org), 0)

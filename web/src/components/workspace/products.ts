@@ -1,7 +1,7 @@
 export type ProductRow = {
   id: string; sku: string | null; barcode: string | null; name: string; name_ar: string | null; brand: string | null; size: string | null;
   cost: number; price: number; tax_rate: number; reorder_level: number; is_perishable: boolean; category_id: string | null; category: string | null; category_ar: string | null;
-  supplier: string | null; supplier_ar: string | null; stock: number; stock_known?: boolean; sold30: number; revenue30: number; profit30: number;
+  supplier: string | null; supplier_ar: string | null; stock: number; stock_known?: boolean; sold30: number; revenue30: number; profit30: number | null; cost_known?: boolean;
   next_expiry: string | null; margin: number | null;
   // true: margin measured from this window's sales. false: the price list's
   // planned margin, because the product didn't sell (api/app/routers/workspace.py).

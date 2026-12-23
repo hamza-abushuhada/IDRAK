@@ -385,7 +385,7 @@ class QueriesFollowTheContract(unittest.TestCase):
         bad = re.compile(r"line_total\s*-\s*si\.unit_cost")
         for rel, src in self._sources():
             self.assertIsNone(bad.search(src),
-                              f"{rel} still computes profit from the raw line_total; use salesnet.SALE_PROFIT "
+                              f"{rel} still computes profit from the raw line_total; use salesnet.SALE_MONEY "
                               f"or salesnet.LINE_PROFIT so the discount comes off once.")
 
     def test_no_query_subtracts_the_line_discount_column(self):
@@ -402,7 +402,7 @@ class QueriesFollowTheContract(unittest.TestCase):
 
     def test_net_line_divides_by_the_joined_sale_total(self):
         self.assertIn("nullif(lg.g,0)", N.NET_LINE)
-        self.assertIn("s.subtotal - s.discount", N.NET_LINE)
+        self.assertIn("s.total - s.tax", N.NET_LINE)
 
 
 if __name__ == "__main__":
@@ -474,10 +474,11 @@ class AffectedQueriesRender(unittest.IsolatedAsyncioTestCase):
             self._check(self, s)
 
     async def test_the_branch_margin_query_scopes_allocation_to_the_org(self):
-        """It is keyed on branch_id, so the org had to be passed in as $3."""
+        """One query for all branches: the org is $1, for the sales and the denominator."""
         import io as _io
         import pathlib as _pl
         with _io.open(_pl.Path(__file__).resolve().parents[1] / "routers" / "workspace.py", encoding="utf-8") as f:
             src = f.read()
-        self.assertIn('N.line_gross("$3")', src)
-        self.assertIn('end, ctx.org_id)', src)
+        margins = src[src.index('margins = '):src.index('for r in rows:', src.index('margins = '))]
+        self.assertIn('{N.line_gross()}', margins)
+        self.assertIn('s.org_id=$1', margins)

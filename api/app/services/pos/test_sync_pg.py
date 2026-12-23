@@ -52,6 +52,9 @@ class SyncPostgresTests(ConnectPostgresCase):
                                  # As finish() writes it: the shop owns its stock.
                                  "sales_adjust_inventory": False,
                                  "import_since": IMPORT_SINCE})
+        # One window per pass, so what is checked here is the checkpoint itself:
+        # what a pass leaves behind when it stops with more still to read.
+        self.enterContext(mock.patch.object(pipeline, "READ_BUDGET", 0))
         real_adapter = loyverse.LoyverseAdapter
 
         def build(*args, **kwargs):

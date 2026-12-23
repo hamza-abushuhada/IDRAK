@@ -1,3 +1,4 @@
+import asyncio
 import html
 import re
 import secrets
@@ -16,10 +17,10 @@ router = APIRouter(tags=["account"])
 
 @router.get("/me")
 async def me(user: User = Depends(current_user)):
-    orgs = await db.fetch("""select o.id, o.name, o.name_ar, o.industry, o.city, o.plan, o.onboarding_completed, o.is_demo, m.role,
+    orgs, prof = await asyncio.gather(db.fetch("""select o.id, o.name, o.name_ar, o.industry, o.city, o.plan, o.onboarding_completed, o.is_demo, m.role,
                                     (select count(*) from branches b where b.org_id=o.id) branches
-                             from memberships m join organizations o on o.id=m.org_id where m.user_id=$1 order by o.created_at""", user.id)
-    prof = await db.fetchrow("select full_name, locale, is_super_admin from profiles where id=$1", user.id)
+                             from memberships m join organizations o on o.id=m.org_id where m.user_id=$1 order by o.created_at""", user.id),
+        db.fetchrow("select full_name, locale, is_super_admin from profiles where id=$1", user.id))
     return {"id": user.id, "email": user.email, "full_name": prof["full_name"], "locale": prof["locale"], "is_super_admin": prof["is_super_admin"], "orgs": orgs}
 
 

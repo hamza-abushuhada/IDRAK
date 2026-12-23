@@ -439,7 +439,7 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
         <section aria-labelledby="w-done" className="text-center">
           <span className="mx-auto grid size-14 place-items-center rounded-full bg-olive-soft text-olive"><CheckCircle2 size={28} /></span>
           <h3 id="w-done" className="mt-4 font-serif text-[20px] text-ink">{tx("Connected", "تم الربط بنجاح")}</h3>
-          <p className="mx-auto mt-2 max-w-sm text-[13.5px] text-ink-3">{tx("It now appears in your systems. Press “Sync now” to bring in the latest sales.", "يظهر الآن ضمن أنظمتك. اضغط «مزامنة الآن» لجلب أحدث المبيعات.")}</p>
+          <p className="mx-auto mt-2 max-w-sm text-[13.5px] text-ink-3">{tx("Your products, stock and sales are on their way: the first ones usually show within a few minutes. There is nothing to press, and new sales keep arriving by themselves.", "أصنافك ومخزونك ومبيعاتك بالطريق: أول إشي بيظهر عادة خلال كم دقيقة. ما في إشي تكبسه، والمبيعات الجديدة بتضل توصل لحالها.")}</p>
           <Button className="mt-5" onClick={() => reset(false)}>{tx("View my systems", "عرض أنظمتي")}</Button>
         </section>
       )}

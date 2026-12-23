@@ -356,12 +356,13 @@ class MappingTests(unittest.TestCase):
         sale.validate()
 
     def test_both_tax_modes_come_to_the_same_money(self):
-        """prices_include_tax moves where the tax sits, not what was paid."""
+        """prices_include_tax says how a shop displays its prices, nothing more. The
+        same order is booked the same way whichever the merchant chose."""
         net = woo.map_order(order()).payload
         gross = woo.map_order(inclusive()).payload
-        self.assertEqual(gross.tax, Decimal('0'))
-        self.assertEqual(gross.lines[0].unit_price, Decimal('11.600'))
-        self.assertEqual(gross.lines[0].discount, Decimal('2.320'))
+        self.assertEqual((gross.tax, gross.lines[0].unit_price, gross.lines[0].discount),
+                         (net.tax, net.lines[0].unit_price, net.lines[0].discount))
+        self.assertEqual(gross.tax, Decimal('3.680'))
         self.assertEqual(net.total(), gross.total())
         self.assertEqual(gross.total(), Decimal('26.680'))
 
@@ -371,7 +372,10 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(names, ['Olive soap', 'Zaatar jar'])
         self.assertNotIn('Flat rate', names)
         self.assertNotIn('Gift wrap', names)
-        self.assertEqual(woo._extras(order()), Decimal('3.480'))
+        # They are on the sale, apart from its total, so what the customer paid
+        # can be shown in full: 26.680 of goods and tax, 3.480 of charges.
+        self.assertEqual(sale.charges(), Decimal('3.480'))
+        self.assertEqual(sale.total() + sale.charges(), Decimal('30.160'))
         # Dropping the shipping charge must break the gate, not pass silently.
         with self.assertRaises(woo.ReconciliationError):
             woo.map_order(order(shipping_lines=[]))
@@ -536,10 +540,25 @@ class RefundTests(unittest.TestCase):
         with self.assertRaises(woo.NoRefundLines):
             woo.map_refund({**DOC_REFUND, 'line_items': [], 'amount': '0', 'total': '0'}, order())
 
-    def test_a_refund_on_a_tax_inclusive_order_keeps_the_gross_price(self):
+    def test_a_refund_on_a_tax_inclusive_order_gives_back_its_tax_as_tax(self):
         ev = woo.map_refund(DOC_REFUND, inclusive())
-        self.assertEqual(ev.payload.tax, Decimal('0'))
+        self.assertEqual(ev.payload.tax, Decimal('2.880'))
         self.assertEqual(ev.payload.total(), Decimal('20.880'))
+
+    def test_a_refund_of_delivery_alone_is_money_back_and_not_a_return_of_goods(self):
+        ev = woo.map_refund({**DOC_REFUND, 'line_items': [], 'amount': '2.32', 'total': '-2.32',
+                             'shipping_lines': [{'total': '-2.00', 'total_tax': '-0.32'}]}, order())
+        s = ev.payload
+        self.assertEqual((s.lines, s.adjustment, s.total()), ([], Decimal('0'), Decimal('0')))
+        self.assertEqual((s.shipping, s.charges_tax), (Decimal('2.000'), Decimal('0.320')))
+        s.validate()
+
+    def test_a_line_refunded_by_amount_only_moves_money_and_no_stock(self):
+        line = {**DOC_REFUND['line_items'][0], 'quantity': 0, 'subtotal': '-5.00', 'total': '-5.00',
+                'subtotal_tax': '-0.80', 'total_tax': '-0.80'}
+        ev = woo.map_refund({**DOC_REFUND, 'line_items': [line], 'amount': '5.80', 'total': '-5.80'}, order())
+        self.assertEqual((ev.payload.lines, ev.payload.adjustment, ev.payload.tax),
+                         ([], Decimal('5.000'), Decimal('0.80')))
 
     def test_a_refund_with_no_ids_is_a_bad_event(self):
         for refund, parent in (({}, order()), ({'id': 'x'}, order()), (DOC_REFUND, {'number': '1'})):
@@ -860,9 +879,31 @@ class CatalogueTests(unittest.TestCase):
             return self._catalogue(request)
 
         adp = self._adapter(handler)
-        adp.fetch_catalog(self._ctx(cursor={'catalog_updated_at_min': '2026-03-01T00:00:00'}))
-        self.assertEqual(seen[0]['modified_after'], '2026-03-01T00:00:00')
+        now = adp._now()
+        _, patch = adp.fetch_catalog(self._ctx(cursor={
+            'catalog_updated_at_min': '2026-03-01T00:00:00',
+            'catalog_full_at': woo._fmt(now - dt.timedelta(hours=1))}))
+        # Five minutes of overlap: a change saved as the last pass was reading.
+        self.assertEqual(seen[0]['modified_after'], '2026-02-28T23:55:00')
         self.assertEqual(seen[0]['dates_are_gmt'], 'true')
+        self.assertNotIn('catalog_full_at', patch)
+
+    def test_the_whole_catalogue_is_read_again_once_a_day(self):
+        """A variation can change without its product's date moving."""
+        seen = []
+
+        def handler(request):
+            if request.url.path.endswith('/products'):
+                seen.append(dict(request.url.params))
+            return self._catalogue(request)
+
+        adp = self._adapter(handler)
+        for cursor in ({'catalog_updated_at_min': '2026-03-01T00:00:00'},
+                       {'catalog_updated_at_min': '2026-03-01T00:00:00',
+                        'catalog_full_at': woo._fmt(adp._now() - dt.timedelta(hours=25))}):
+            _, patch = adp.fetch_catalog(self._ctx(cursor=cursor))
+            self.assertNotIn('modified_after', seen[-1])
+            self.assertIn('catalog_full_at', patch)
 
     # -- stock -----------------------------------------------------------
     def test_stock_is_read_only_where_the_store_manages_it(self):

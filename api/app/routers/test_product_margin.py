@@ -111,7 +111,7 @@ class TheProductsQueryFollowsIt(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_margin_comes_from_the_realised_profit_and_revenue(self):
         sql = await self._sql()
-        self.assertIn("sold.gp30", sql.replace("\n", " ").split(" margin")[0],
+        self.assertIn("sold.margin30", sql.split(" end margin,")[0].rsplit("case when", 1)[-1],
                       "the margin column still ignores the realised profit")
 
     async def test_it_says_which_of_the_two_it_returned(self):
@@ -130,9 +130,9 @@ class NobodyPutsTheCatalogueBack(unittest.TestCase):
         with io.open(root / "app/routers/workspace.py", encoding="utf-8") as f:
             src = f.read().replace("\n", " ")
         # The old column: price/cost with nothing in front of it deciding when.
-        start = src.find(" margin")
+        start = src.find(" end margin,")
         self.assertGreater(start, 0, "the margin column was renamed; update this guard")
         col = src[max(0, start - 400):start]
-        self.assertIn("gp30", col,
+        self.assertIn("margin30", col,
                       "the products list computes margin from the price list again; realised "
                       "profit and revenue are already in the same query (salesnet.LINE_PROFIT).")

@@ -150,19 +150,26 @@ function Slider({ id, label, value, onChange, min, max, step, signed, hint }: {
 function Result({ r, locale }: { r: SimResult; locale: "ar" | "en" }) {
   const tx = useTx();
   const b = r.baseline, s = r.scenario;
-  const dp = s.profit - b.profit;
+  // Nothing with a recorded cost: units and sales can be estimated, profit cannot.
+  const known = b.profit !== null && s.profit !== null;
+  const dp = (s.profit ?? 0) - (b.profit ?? 0);
   const dq = b.qty ? (100 * (s.qty - b.qty)) / b.qty : 0;
   const dpPct = b.profit ? (100 * dp) / Math.abs(b.profit) : 0;
   const same = Math.abs(dp) < 0.5 && Math.abs(dq) < 0.05;
   const rows: { k: keyof SimSide; en: string; ar: string; money?: boolean; pctv?: boolean }[] = [
-    { k: "revenue", en: "Revenue", ar: "المبيعات", money: true },
+    { k: "revenue", en: "Net sales", ar: "صافي المبيعات", money: true },
     { k: "profit", en: "Gross profit", ar: "الربح الإجمالي", money: true },
     { k: "qty", en: "Units sold", ar: "الكمية المباعة" },
     { k: "margin", en: "Margin", ar: "الهامش", pctv: true },
   ];
   return (
     <div>
-      <div className={clsx("rounded-xl px-5 py-4", same ? "bg-paper-2" : dp >= 0 ? "bg-olive-soft/70" : "bg-[#f6d9d3]/70")}>
+      {!known ? (
+        <p className="rounded-xl bg-saffron-soft/60 px-5 py-4 text-[13.5px] text-ink-2" role="note">
+          {tx("Add this product's cost to see what the change does to your profit. Units and sales are estimated below.",
+            "أضف تكلفة الصنف لتشوف أثر التغيير على الربح. الكمية والمبيعات مقدّرة تحت.")}
+        </p>
+      ) : <div className={clsx("rounded-xl px-5 py-4", same ? "bg-paper-2" : dp >= 0 ? "bg-olive-soft/70" : "bg-[#f6d9d3]/70")}>
         <p className="text-[13px] text-ink-2">{tx("Monthly profit would", "الربح الشهري رح")}</p>
         <p className={clsx("mt-1 font-serif text-[30px] leading-tight", same ? "text-ink" : dp >= 0 ? "text-olive" : "text-danger")}>
           {same ? tx("stay the same", "يضل نفسه") : <>{dp >= 0 ? tx("rise by ", "يزيد ") : tx("fall by ", "ينقص ")}<Money v={Math.abs(dp)} decimals={0} />
@@ -174,7 +181,7 @@ function Result({ r, locale }: { r: SimResult; locale: "ar" | "en" }) {
               : dq > 0.5 ? tx(`…and you'd sell ${num(dq, 1)}% more units.`, `…وبتبيع ${num(dq, 1)}% أكثر بالكمية.`) : tx("…with about the same units sold.", "…بنفس الكمية تقريباً.")}
           </p>
         )}
-      </div>
+      </div>}
       <div className="mt-5 overflow-x-auto">
         <table className="w-full border-collapse text-[13.5px]">
           <thead>
@@ -187,8 +194,8 @@ function Result({ r, locale }: { r: SimResult; locale: "ar" | "en" }) {
           </thead>
           <tbody>
             {rows.map((row) => {
-              const a = b[row.k], c = s[row.k], diff = c - a;
-              const fmt = (v: number) => (row.money ? jd(v, locale, { decimals: 0 }) : row.pctv ? pct(v) : num(v));
+              const a = b[row.k], c = s[row.k], diff = a === null || c === null ? 0 : c - a;
+              const fmt = (v: number | null) => (row.money ? jd(v, locale, { decimals: 0 }) : row.pctv ? pct(v) : num(v));
               const good = diff >= 0;
               return (
                 <tr key={row.k} className="border-b border-line/60 last:border-0">

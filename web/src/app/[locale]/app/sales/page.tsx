@@ -9,11 +9,11 @@ import { Badge, Button, Input, Select, Skeleton } from "@/components/ui";
 import { Drawer, KV, PAYMENTS, qs, SALE_STATUSES, SearchBox, useDebounced, useQueryParams } from "@/components/workspace/common";
 
 type SaleRow = {
-  id: string; invoice_number: string; sold_at: string; total: number; discount: number; tax: number; payment_method: string; status: string;
+  id: string; invoice_number: string; sold_at: string; total: number; net: number; discount: number; tax: number; payment_method: string; status: string;
   branch: string | null; branch_ar: string | null; cashier: string | null; cashier_ar: string | null; customer: string | null; customer_ar: string | null; items: number;
 };
-type SaleLine = { id: string; name: string | null; name_ar: string | null; quantity: number; unit_price: number; unit_cost: number; discount: number; line_total: number };
-type SaleDetail = SaleRow & { subtotal: number; customer_phone: string | null; buyer_tax_number: string | null; lines: SaleLine[] };
+type SaleLine = { id: string; name: string | null; name_ar: string | null; quantity: number; unit_price: number; unit_cost: number; cost_known: boolean; discount: number; line_total: number };
+type SaleDetail = SaleRow & { subtotal: number; net: number; discounts: number; collected: number; shipping: number; fees: number; charges_tax: number; customer_phone: string | null; buyer_tax_number: string | null; lines: SaleLine[] };
 type OrgBranches = {
   branches: { id: string; name: string; name_ar: string | null }[];
   data_range?: { first_day: string | null; last_day: string | null };
@@ -41,7 +41,7 @@ function Sales() {
   const path = `/ws/sales${qs({ q, branch_id: branch, status, payment, start, end, offset, limit: LIMIT })}`;
   // تحديث حيّ: الفواتير الواصلة من المزامنة الخلفية تظهر بلا إعادة تحميل الصفحة.
   const { data, error, refetch, isFetching } = useApiQuery<{ total: number; items: SaleRow[] }>(path, {
-    placeholderData: (p) => p, refetchInterval: 10000, refetchOnWindowFocus: true });
+    placeholderData: (p) => p, refetchInterval: 60000, refetchOnWindowFocus: true });
   const detail = useApiQuery<SaleDetail>(openId ? `/ws/sales/${openId}` : null);
 
   const setFilter = (patch: Record<string, string>) => { setOffset(0); set(patch); };
@@ -68,7 +68,9 @@ function Sales() {
     { key: "items", label: tx("Items", "الأصناف"), align: "end", render: (r) => <N v={r.items} /> },
     { key: "payment_method", label: tx("Payment", "الدفع"), render: (r) => <Badge>{payLabel(r.payment_method)}</Badge> },
     { key: "discount", label: tx("Discount", "الخصم"), align: "end", render: (r) => r.discount ? <Money v={r.discount} className="text-terra" /> : <span className="text-ink-3">—</span> },
-    { key: "total", label: tx("Total", "المجموع"), align: "end", render: (r) => <Money v={r.total} className="font-medium" /> },
+    { key: "net", label: tx("Before tax", "قبل الضريبة"), align: "end", render: (r) => <Money v={Math.abs(r.net)} className="text-ink-2" /> },
+    { key: "tax", label: tx("Tax", "الضريبة"), align: "end", render: (r) => r.tax ? <Money v={r.tax} className="text-ink-2" /> : <span className="text-ink-3">—</span> },
+    { key: "total", label: tx("Total paid", "المدفوع"), align: "end", render: (r) => <Money v={r.total} className="font-medium" /> },
     { key: "status", label: tx("Status", "الحالة"), render: (r) => { const m = statusMeta(r.status); return <Badge tone={m?.tone}>{m ? tx(m.en, m.ar) : r.status}</Badge>; } },
   ];
 
@@ -175,7 +177,11 @@ function SaleDetailBody({ s, row, payLabel }: { s: SaleDetail; row: SaleRow | nu
   const locale = useLocale();
   const name = useName();
   const m = SALE_STATUSES.find((x) => x.v === s.status);
-  const profit = s.lines.reduce((a, l) => a + (l.line_total - l.unit_cost * l.quantity), 0);
+  // Known only when every item sold carries a cost: a part of an invoice's profit
+  // beside its full total would read as the whole.
+  const costed = !!s.lines.length && s.lines.every((l) => l.cost_known && l.unit_cost > 0);
+  const profit = costed ? s.net - s.lines.reduce((a, l) => a + l.unit_cost * l.quantity, 0) : null;
+  const extras = (s.shipping || 0) + (s.fees || 0);
   return (
     <div className="space-y-6">
       <div>
@@ -201,7 +207,7 @@ function SaleDetailBody({ s, row, payLabel }: { s: SaleDetail; row: SaleRow | nu
             </thead>
             <tbody>
               {s.lines.map((l) => {
-                const belowCost = l.unit_price < l.unit_cost;
+                const belowCost = l.cost_known && l.unit_price < l.unit_cost;
                 return (
                   <tr key={l.id} className="border-b border-line/60 last:border-0">
                     <td className="px-3 py-2">
@@ -221,11 +227,14 @@ function SaleDetailBody({ s, row, payLabel }: { s: SaleDetail; row: SaleRow | nu
       </div>
 
       <div className="rounded-xl bg-paper-2 px-4 py-3">
-        <KV k={tx("Subtotal", "المجموع الفرعي")} v={<Money v={s.subtotal} />} />
-        <KV k={tx("Discount", "الخصم")} v={<Money v={s.discount} className={s.discount ? "text-terra" : ""} />} />
-        <KV k={tx("Tax (incl.)", "الضريبة (ضمن السعر)")} v={<Money v={s.tax} />} />
-        <KV k={<span className="font-medium text-ink">{tx("Total", "المجموع")}</span>} v={<Money v={s.total} className="font-serif text-[18px]" />} />
-        <KV k={tx("Gross profit on this invoice", "الربح الإجمالي بهالفاتورة")} v={<Money v={profit} className={profit < 0 ? "text-danger" : "text-olive"} />} />
+        {!!s.discounts && <KV k={tx("Discount given (already taken off)", "الخصم (مخصوم أصلاً)")} v={<Money v={s.discounts} className="text-terra" />} />}
+        <KV k={tx("Sales before tax", "المبيعات قبل الضريبة")} v={<Money v={s.net} />} />
+        {!!extras && <KV k={tx("Delivery and fees", "التوصيل والرسوم")} v={<Money v={extras} />} />}
+        <KV k={tx("Sales tax", "ضريبة المبيعات")} v={<Money v={s.tax + (s.charges_tax || 0)} />} />
+        <KV k={<span className="font-medium text-ink">{s.status === "returned" ? tx("Total refunded", "إجمالي المسترجع") : tx("Total paid", "إجمالي المدفوع")}</span>} v={<Money v={s.collected} className="font-serif text-[18px]" />} />
+        <KV k={tx("Gross profit on this invoice", "الربح الإجمالي بهالفاتورة")} v={profit === null
+          ? <span className="text-[12.5px] text-ink-3">{tx("Unknown: no cost recorded", "غير معروف: ما في تكلفة مسجّلة")}</span>
+          : <Money v={profit} className={profit < 0 ? "text-danger" : "text-olive"} />} />
       </div>
     </div>
   );

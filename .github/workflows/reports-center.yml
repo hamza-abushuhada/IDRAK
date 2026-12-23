@@ -65,7 +65,7 @@ jobs:
           # Loopback, so the suite's own throwaway-server guard allows it
           # without any consent variable.
           IDRAK_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
-        run: python -m unittest app.routers.test_reports_integration -v
+        run: python -m unittest app.routers.test_reports_integration app.services.test_money_truth_pg -v
 
       - name: Fail if the real-database tests were skipped
         working-directory: api
@@ -76,7 +76,8 @@ jobs:
           python - <<'PY'
           import unittest
           loader = unittest.TestLoader()
-          suite = loader.loadTestsFromName("app.routers.test_reports_integration")
+          suite = loader.loadTestsFromNames(["app.routers.test_reports_integration",
+                                             "app.services.test_money_truth_pg"])
           result = unittest.TextTestRunner(verbosity=0).run(suite)
           print(f"ran={result.testsRun} failures={len(result.failures)} "
                 f"errors={len(result.errors)} skipped={len(result.skipped)}")

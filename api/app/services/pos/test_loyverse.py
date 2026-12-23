@@ -79,7 +79,16 @@ class MappingTests(unittest.TestCase):
 
     def test_included_tax_is_not_added_again(self):
         r = synthetic(total_taxes=[{"type": "INCLUDED", "money_amount": 1.5}], total_tax=1.5, total_money=16.6)
-        self.assertEqual(loyverse.map_receipt(r, STORES).payload.total(), Decimal("16.600"))
+        s = loyverse.map_receipt(r, STORES).payload
+        self.assertEqual(s.total(), Decimal("16.600"))
+        # It is taken out of the price and stated as tax, not left as revenue.
+        self.assertEqual((s.tax, s.subtotal()), (Decimal("1.500"), Decimal("15.100")))
+
+    def test_included_and_added_taxes_together_follow_the_receipt(self):
+        r = synthetic(total_taxes=[{"type": "INCLUDED", "money_amount": 1.5}, {"type": "ADDED", "money_amount": 0.92}],
+                      total_tax=2.42, total_money=17.52)
+        s = loyverse.map_receipt(r, STORES).payload
+        self.assertEqual((s.total(), s.tax), (Decimal("17.520"), Decimal("2.420")))
 
     def test_tip_and_surcharge_reconcile_and_mismatch_is_rejected(self):
         ok = synthetic(tip=2, surcharge=1, total_money=20.52)

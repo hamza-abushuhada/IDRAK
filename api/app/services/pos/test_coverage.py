@@ -41,8 +41,12 @@ class StateTests(unittest.TestCase):
         quiet = conn(last_success_at=NOW - dt.timedelta(hours=coverage.FRESHNESS_HOURS - 1))
         self.assertEqual(coverage.state(quiet, now=NOW), coverage.CONNECTED)
 
-    def test_records_that_could_not_be_imported_make_it_delayed(self):
-        self.assertEqual(coverage.state(conn(), open_errors=3, now=NOW), coverage.DELAYED)
+    def test_records_waiting_for_an_answer_are_not_a_late_sync(self):
+        """The shop's connection works; three of its records need a decision. Saying
+        "update delayed" sent the owner to look for a fault that did not exist."""
+        self.assertEqual(coverage.state(conn(), open_errors=3, now=NOW), coverage.REVIEW)
+        self.assertEqual(coverage.state(conn(last_error='source_unreachable'), open_errors=3, now=NOW),
+                         coverage.DELAYED, 'a stopped sync is still the more urgent news')
 
     def test_a_revoked_consent_asks_for_reconnection_not_patience(self):
         self.assertEqual(coverage.state(conn(last_error='reconnect_required'), now=NOW),

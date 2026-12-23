@@ -19,7 +19,7 @@ from ..auth import Ctx, require
 from ..services.pos import jobs, pipeline, registry
 from ..services.pos import pairing
 from ..services.pos import autosync
-from ..services.pos import coverage
+from ..services.pos import coverage, review
 from ..services.pos import loyverse_oauth, woocommerce_auth
 from ..services.pos import store_key
 
@@ -70,7 +70,7 @@ async def loyverse_connect(body: LoyverseConnectIn, background: BackgroundTasks,
     """Finish OAuth: server-to-server code exchange; tokens are stored encrypted and never returned."""
     result = await loyverse_oauth.connect(body.code, body.intent, body.state, ctx,
                                           import_months=body.import_months, import_since=body.import_since)
-    background.add_task(jobs.run_one, ctx.org_id, result["connection_id"])
+    background.add_task(jobs.refresh, ctx.org_id, result["connection_id"])
     return JSONResponse(result, headers={'Cache-Control': 'no-store'})
 
 
@@ -139,8 +139,7 @@ async def woocommerce_connect(body: WooFinishIn, background: BackgroundTasks,
                                            import_since=body.import_since)
     conn_id = result.get('connection_id')
     if conn_id:
-        background.add_task(jobs.run_maintenance, 2, 60, jobs.STREAM_KINDS, ctx.org_id, conn_id)
-        background.add_task(jobs.run_one, ctx.org_id, conn_id)
+        background.add_task(jobs.refresh, ctx.org_id, conn_id)
     return JSONResponse(result, headers={'Cache-Control': 'no-store'})
 
 
@@ -567,17 +566,21 @@ async def get_connection(conn_id: str, ctx: Ctx = Depends(require("view_dashboar
 
 @router.post("/connections/{conn_id}/sync")
 async def sync_now(conn_id: str, background: BackgroundTasks, ctx: Ctx = Depends(require("manage_integrations"))):
+    """Internal recovery: read this connection again now. Merchants are not asked
+    to press anything; support and QA reach it here and from ?internal=1."""
     conn = await db.fetchrow(f"select {_CONN_COLS} from pos_connections c where c.id=$1 and c.org_id=$2", conn_id, ctx.org_id)
     if not conn:
         raise HTTPException(404, "Connection not found")
     if conn["status"] == "disconnected":
         raise HTTPException(409, "Connection is disconnected")
-    if conn["provider_code"] == "loyverse":
+    if conn["provider_code"] in jobs.QUEUED_PROVIDERS:
         job_id = await jobs.enqueue(ctx.org_id, conn_id, user_id=ctx.user.id)
         if not job_id:
             raise HTTPException(409, "Connection is inactive or needs reconnection")
         await db.audit(ctx.org_id, ctx.user.id, "pos.sync_requested", "pos_connection", conn_id, {"job": job_id})
-        background.add_task(jobs.run_one, ctx.org_id, conn_id)
+        for stream in jobs.STREAM_KINDS:
+            await jobs.enqueue_stream(ctx.org_id, conn_id, stream)
+        background.add_task(jobs.refresh, ctx.org_id, conn_id)
         return JSONResponse({"connection": _public(conn, ctx), "sync": {"status": "queued", "job_id": job_id}},
                             status_code=202)
     try:
@@ -639,46 +642,7 @@ async def list_conflicts(status: str = "open", limit: int = 100,
     """
     if status not in ("open", "resolved", "dismissed"):
         raise HTTPException(400, "Unknown status")
-    rows = await db.fetch(
-        """select k.id, k.connection_id, p.display_name, p.provider_code, k.event_type,
-                  k.external_id, k.kind, k.reference_id, k.reason, k.details, k.status,
-                  k.created_at, k.resolved_at, e.payload as _payload
-           from pos_conflicts k join pos_connections p on p.id = k.connection_id
-           left join pos_sync_errors e on e.id = k.sync_error_id
-           where k.org_id=$1 and k.status=$2
-           order by k.created_at desc limit $3""",
-        ctx.org_id, status, max(1, min(int(limit), 500)))
-    return [_reviewable(r) for r in rows]
-
-
-def _reviewable(row) -> dict:
-    """A conflict with the two facts a person needs to act on it.
-
-    The record itself only ever carried a code and the hour IDRAK read it, so
-    the screen asked an owner to resolve a refund without telling them how much
-    it was or when it happened. Both are in the refused event, which is kept
-    beside the conflict; this takes just those two and leaves the rest of the
-    source's payload where it is.
-    """
-    out = {k: v for k, v in dict(row).items() if k != "_payload"}
-    body = (row["_payload"] or {}).get("payload") or {}
-    out["source_reference"] = body.get("invoice_number") or None
-    out["occurred_at"] = body.get("occurred_at") or None
-    amount = None
-    if body.get("adjustment") not in (None, ""):
-        amount = body["adjustment"]
-    elif body.get("lines") or body.get("tax") not in (None, ""):
-        from decimal import Decimal
-
-        def _d(v):
-            try:
-                return Decimal(str(v or 0))
-            except Exception:
-                return Decimal(0)
-        lines = sum((_d(l.get("line_total")) for l in (body.get("lines") or [])), Decimal(0))
-        amount = str(lines - _d(body.get("discount")) + _d(body.get("tax")))
-    out["amount"] = str(amount) if amount is not None else None
-    return out
+    return await review.questions(ctx.org_id, status, limit)
 
 
 @router.get("/conflicts/summary")
@@ -688,7 +652,7 @@ async def conflicts_summary(ctx: Ctx = Depends(require("view_dashboard"))):
         """select kind, reason, count(*) n from pos_conflicts
            where org_id=$1 and status='open' group by kind, reason order by n desc""",
         ctx.org_id)
-    return {"open": sum(r["n"] for r in rows), "by_kind": rows}
+    return {"open": await review.waiting(ctx.org_id), "by_kind": rows}
 
 
 @router.post("/conflicts/{conflict_id}")
@@ -703,16 +667,41 @@ async def decide_conflict(conflict_id: str, body: ConflictDecision,
     """
     if body.action not in ("resolve", "dismiss"):
         raise HTTPException(400, "Unknown action")
-    status = "resolved" if body.action == "resolve" else "dismissed"
+    if body.action == "dismiss":
+        if not await review.set_aside(ctx.org_id, ctx.user.id, conflict_id, body.note or ""):
+            raise HTTPException(404, "Conflict not found or already decided")
+        return {"ok": True, "status": "dismissed"}
     row = await db.fetchrow(
-        """update pos_conflicts set status=$3, resolved_at=now()
+        """update pos_conflicts set status='resolved', resolved_at=now()
            where id=$1 and org_id=$2 and status='open'
-           returning id, kind, reason, connection_id""", conflict_id, ctx.org_id, status)
+           returning id, kind, reason, connection_id""", conflict_id, ctx.org_id)
     if not row:
         raise HTTPException(404, "Conflict not found or already decided")
-    await db.audit(ctx.org_id, ctx.user.id, f"pos.conflict_{status}", "pos_conflict", conflict_id,
+    await db.audit(ctx.org_id, ctx.user.id, "pos.conflict_resolved", "pos_conflict", conflict_id,
                    {"kind": row["kind"], "reason": row["reason"], "note": (body.note or "")[:200]})
-    return {"ok": True, "status": status}
+    return {"ok": True, "status": "resolved"}
+
+
+class ProductMatchIn(BaseModel):
+    product_id: str | None = None      # the shop's own product this item is
+    create: bool = False               # or: it is a new one, add it
+
+
+@router.post("/conflicts/{conflict_id}/product")
+async def match_product(conflict_id: str, body: ProductMatchIn, background: BackgroundTasks,
+                        ctx: Ctx = Depends(require("manage_integrations"))):
+    """Say which product an unrecognised item is, and let what it held back in."""
+    try:
+        out = await review.match(ctx.org_id, ctx.user.id, conflict_id,
+                                 product_id=body.product_id, create=body.create)
+    except LookupError:
+        raise HTTPException(404, "Conflict or product not found") from None
+    except review.NotPossible as exc:
+        raise HTTPException(400, str(exc)) from None
+    await jobs.enqueue(ctx.org_id, out["connection_id"], trigger="product_matched", user_id=ctx.user.id)
+    await jobs.enqueue_stream(ctx.org_id, out["connection_id"], "inventory")
+    background.add_task(jobs.refresh, ctx.org_id, out["connection_id"])
+    return out
 
 
 @router.get("/connections/{conn_id}/stores")
@@ -756,7 +745,7 @@ async def list_stores(conn_id: str, ctx: Ctx = Depends(require("view_dashboard")
 
 
 @router.post("/connections/{conn_id}/stores")
-async def map_store(conn_id: str, body: StoreMapIn,
+async def map_store(conn_id: str, body: StoreMapIn, background: BackgroundTasks,
                     ctx: Ctx = Depends(require("manage_integrations"))):
     """Say which branch a store's sales belong to, and let the held ones in.
 
@@ -787,7 +776,10 @@ async def map_store(conn_id: str, body: StoreMapIn,
     if not branch:
         raise HTTPException(404, "Branch not found")
     current = (config.get("branch_map") or {}).get(body.store_id)
-    if current and str(current) != str(body.branch_id):
+    # A branch that has since been deleted holds nothing to split, and refusing
+    # here would leave its store with no way back.
+    if current and str(current) != str(body.branch_id) and await db.fetchval(
+            "select 1 from branches where org_id=$1 and id::text=$2", ctx.org_id, str(current)):
         raise HTTPException(409, "That store is already mapped. Remapping would split its history "
                                  "across two branches; disconnect and reconnect to start it afresh.")
     async with db.transaction() as c:
@@ -812,7 +804,7 @@ async def map_store(conn_id: str, body: StoreMapIn,
         closed = await c.fetchval(
             """with done as (
                  update pos_conflicts set status='resolved', resolved_at=now()
-                  where org_id=$1 and connection_id=$2 and reason='unmapped_store'
+                  where org_id=$1 and connection_id=$2 and reason in ('unmapped_store','invalid_branch')
                     and status='open' and reference_id=$3
                  returning 1)
                select count(*) from done""", ctx.org_id, conn_id, body.store_id)
@@ -820,6 +812,7 @@ async def map_store(conn_id: str, body: StoreMapIn,
                    {"store_id": body.store_id, "branch_id": str(body.branch_id),
                     "conflicts_closed": closed})
     job_id = await jobs.enqueue(ctx.org_id, conn_id, trigger="store_mapped", user_id=ctx.user.id)
+    background.add_task(jobs.refresh, ctx.org_id, conn_id)
     return {"ok": True, "store_id": body.store_id, "branch_id": str(body.branch_id),
             "branch": branch["name"], "conflicts_closed": closed, "job_id": job_id}
 
@@ -1004,13 +997,12 @@ async def cron_connect_sync(request: Request):
     # that came back on the air would wait for a merchant to notice.
     readmitted = await jobs.schedule_readmissions()
     scheduled = await jobs.schedule_due()
-    # Drain, do not sip. The sales queue first: a shop's orders are what it came
-    # for. Then the catalogue and stock streams with what budget is left, because
-    # a shop that has just connected has those queued too and they would
-    # otherwise wait for the daily maintenance pass — up to a day of a new shop
-    # reading "never synchronised" with its own products still missing.
-    result = await jobs.run_due()
-    streams = await jobs.run_maintenance(limit=4, budget_seconds=60, kinds=jobs.STREAM_KINDS)
+    # The catalogue and the stock on every tick too, not once a day: a price or a
+    # balance changed in the shop is as much news as a sale is.
+    for kind in jobs.STREAM_KINDS:
+        await jobs.schedule_streams_due(kind, every=jobs.DUE_AFTER)
+    # Drain, do not sip, and in the order the records depend on each other.
+    result = await jobs.drain()
     # A heartbeat, so that "did the scheduler actually run?" is answerable from
     # the logs of any host. Counts and a status only, never connection details.
     # The caller is named because two schedulers may be configured at once, and
@@ -1023,11 +1015,11 @@ async def cron_connect_sync(request: Request):
         """insert into pos_scheduler_heartbeat(id, observed_at, caller) values(true, now(), $1)
            on conflict (id) do update set observed_at=now(), caller=excluded.caller""", caller)
     print(f"connect-sync ran: readmitted={readmitted} scheduled={scheduled} "
-          f"synced={result['processed']} streams={streams['processed']} "
+          f"synced={result['processed']} streams={result['streams']} "
           f"status={result['status']} caller={caller}", flush=True)
     return JSONResponse({"readmitted": readmitted, "scheduled": scheduled,
                          "synced": result["processed"],
-                         "streams": streams["processed"], "status": result["status"]},
+                         "streams": result["streams"], "status": result["status"]},
                         headers={"Cache-Control": "no-store"})
 
 
@@ -1056,9 +1048,17 @@ async def cron_store_catch_up(request: Request):
 
 
 @router.post("/catch-up")
-async def catch_up(ctx: Ctx = Depends(require("view_dashboard"))):
-    """Pull stores linked by API key that haven't synced recently (missed notifications)."""
-    return await store_key.catch_up(ctx.org_id)
+async def catch_up(background: BackgroundTasks, ctx: Ctx = Depends(require("view_dashboard"))):
+    """Bring this business's own connections up to date while somebody is looking.
+
+    Asked for quietly by an open app every few minutes. The platform's scheduler
+    keeps every shop current whether or not anyone is; this only shortens the wait
+    for the person in front of the screen. Nothing is read that was read lately.
+    """
+    due = await jobs.enqueue_stale(ctx.org_id)
+    for conn_id in due:
+        background.add_task(jobs.refresh, ctx.org_id, conn_id)
+    return {**await store_key.catch_up(ctx.org_id), "started": len(due)}
 
 
 @router.post("/connections/{conn_id}/test")

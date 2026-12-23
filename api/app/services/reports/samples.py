@@ -95,11 +95,12 @@ def _branch_rows(scale: float = 1.0) -> list[dict]:
         profit = round((gross - returns) * r.uniform(0.17, 0.3), 3)
         out.append({"id": f"b{i}", "name": en, "name_ar": ar, "city": city,
                     "revenue": round(gross - returns, 3), "profit": profit, "tx": tx,
+                    "costed": round(gross - returns, 3),
                     "returns_value": returns, "returns": int(tx * 0.01),
                     "discounts": round(gross * 0.02, 3), "gross_sales": gross})
     # One branch opened this period and has sold nothing yet: a real zero.
     out.append({"id": "b9", "name": "Zarqa (new)", "name_ar": "الزرقاء (جديد)", "city": "Zarqa",
-                "revenue": 0, "profit": 0, "tx": 0, "returns_value": 0, "returns": 0,
+                "revenue": 0, "profit": 0, "costed": 0, "tx": 0, "returns_value": 0, "returns": 0,
                 "discounts": 0, "gross_sales": 0})
     out.sort(key=lambda x: -x["revenue"])
     return out
@@ -124,6 +125,9 @@ def _headline(scale: float = 1.0) -> dict:
         "basket": round(gross / tx, 3) if tx else 0,
         "margin": round(100 * profit / rev, 2) if rev else 0,
         "gross_margin_before_returns": round(100 * gross_profit / gross, 2) if gross else 0,
+        "tax": round(rev * 0.16, 3), "shipping": 0.0, "fees": 0.0, "collected": round(rev * 1.16, 3),
+        "costed_revenue": round(rev, 3), "lines_without_cost": 0, "cost_lines": tx * 3,
+        "revenue_without_cost": 0.0, "cost_coverage_pct": 100.0, "profit_incomplete": False,
         "units_per_tx": 3.4,
     }
 
@@ -259,7 +263,7 @@ def _split(head: dict, key: str, shares: list[tuple[str, float]],
         used_tx += n
         used_profit += pf
         used_rets += rt
-        row = {key: name, "tx": n, "revenue": r, "profit": pf, "returns": rt}
+        row = {key: name, "tx": n, "revenue": r, "profit": pf, "costed": r, "returns": rt}
         if providers is not None:
             row["provider"] = providers.get(name, "")
         out.append(row)
@@ -356,11 +360,9 @@ def synthetic_business():
              "qty": 310, "avg_price": 3.85, "avg_cost": 4.1, "loss": 77.5},
             {"id": "p11", "name": "Instant coffee 200g", "name_ar": "قهوة سريعة التحضير 200 غ",
              "qty": 88, "avg_price": 5.2, "avg_cost": 5.35, "loss": 13.2}])),
-        mock.patch.object(Q, "missing_cost", lambda o, s, e, b=None: a({
-            "lines_without_cost": 412, "total_lines": 9204, "revenue_without_cost": 2810.5})),
         mock.patch.object(Q, "inventory_summary", lambda o, b=None: a({
             "units": 18420.0, "value": 42180.75, "lines_in_stock": 806, "lines_out": 37,
-            "lines_low": 64, "products": 843})),
+            "lines_low": 64, "products": 843, "uncosted_units": 0})),
         mock.patch.object(Q, "inventory_lines", lambda o, b=None, kind="all", limit=100, offset=0: a([
             {"id": p["id"], "name": p["name"], "name_ar": p["name_ar"], "sku": f"SKU-{i:04d}",
              "category": p["category"], "category_ar": p["category_ar"],

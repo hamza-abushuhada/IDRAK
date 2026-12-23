@@ -63,8 +63,8 @@ export default function ProductsTab() {
       ),
     },
     { key: "sold30", label: tx("Sold 30d", "مبيع 30 يوم"), align: "end", render: (p) => <N v={p.sold30} /> },
-    { key: "revenue30", label: tx("Revenue 30d", "إيراد 30 يوم"), align: "end", render: (p) => <Money v={p.revenue30} /> },
-    { key: "price", label: tx("Price / cost", "السعر / الكلفة"), align: "end", render: (p) => <span className="whitespace-nowrap"><Money v={p.price} /><span className="block text-[11.5px] text-ink-3"><Money v={p.cost} /></span></span> },
+    { key: "revenue30", label: tx("Net sales 30d", "صافي مبيعات 30 يوم"), align: "end", render: (p) => <Money v={p.revenue30} /> },
+    { key: "price", label: tx("Price / cost", "السعر / الكلفة"), align: "end", render: (p) => <span className="whitespace-nowrap"><Money v={p.price} /><span className="block text-[11.5px] text-ink-3">{p.cost ? <Money v={p.cost} /> : tx("no cost", "بلا تكلفة")}</span></span> },
     {
       key: "margin", label: tx("Margin", "الهامش"), align: "end", render: (p) => productFlags(p).suspectCost ? (
         <span className="whitespace-nowrap text-[12px] font-medium text-[#8a5d0e]"
@@ -74,7 +74,7 @@ export default function ProductsTab() {
         </span>
       ) : (
         <span className={`num ${p.margin === null ? "text-ink-3" : p.margin < 0 ? "font-medium text-danger" : p.margin < 10 ? "text-[#8a5d0e]" : "text-olive"}`}
-          title={p.margin === null ? undefined : p.margin_realised === false
+          title={p.margin === null ? tx("No cost is recorded for this product, so its margin isn't known.", "ما في تكلفة مسجّلة لهالصنف، فهامشه مش معروف.") : p.margin_realised === false
             ? tx("From the price list: this product didn't sell in the last 30 days, so there is no earned margin yet.",
                  "من قائمة الأسعار: هالصنف ما باع آخر 30 يوم، فما في هامش محقّق بعد.")
             : tx("Earned in the last 30 days: this product's own profit over its own revenue.",
@@ -132,7 +132,7 @@ export default function ProductsTab() {
       {error ? <ErrorBox error={error} retry={refetch} /> : (
         <Section
           title={active ? tx(active.en, active.ar) : tx("All products", "كل الأصناف")}
-          subtitle={data ? tx(`${num(data.items.length)} products · sorted by revenue in the last 30 days`, `${num(data.items.length)} صنف · مرتّبة حسب إيراد آخر 30 يوم`) : " "}
+          subtitle={data ? tx(`${num(data.items.length)} products · sorted by net sales in the last 30 days`, `${num(data.items.length)} صنف · مرتّبة حسب صافي مبيعات آخر 30 يوم`) : " "}
           action={isFetching && data ? <span className="text-[12px] text-ink-3">{tx("Updating…", "عم نحدّث…")}</span> : undefined}
           bodyClass="p-0"
         >

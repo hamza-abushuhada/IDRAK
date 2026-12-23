@@ -13,19 +13,25 @@ import { toast } from "@/components/ui/toast";
 import { BackLink, DetailSkeleton, RoleNote, useHref } from "@/components/workspace/common";
 import { daysUntil } from "@/components/workspace/products";
 import Simulator from "@/components/insights/Simulator";
+import type { ForecastBasis } from "@/components/insights/types";
+import { forecastGap } from "@/components/insights/common";
 
 type Product = {
+  // The 30 days the product list counts too, so both pages say the same.
+  sold30: number; revenue30: number; profit30: number | null; margin30: number | null; cost_known: boolean;
+  window: { start: string; end: string; days: number };
   id: string; sku: string | null; barcode: string | null; name: string; name_ar: string | null; brand: string | null; unit: string | null; size: string | null;
   cost: number; price: number; tax_rate: number; reorder_level: number; is_perishable: boolean; shelf_life_days: number | null; is_active: boolean;
   category: string | null; category_ar: string | null; supplier: string | null; supplier_id: string | null;
   stock: { branch: string; branch_ar: string | null; quantity: number }[];
   batches: { branch: string; quantity: number; expiry_date: string }[];
-  weekly: { w: string; q: number; rev: number; cost: number; price: number }[];
+  weekly: { w: string; q: number; rev: number | null; cost: number | null; price: number | null }[];
   aliases: { alias: string; source: string }[];
   forecast: {
     actual: { d: string; q: number }[];
     forecast: { d: string; q: number; low: number; high: number; ramadan: boolean }[];
-    avg_daily: number; next30_qty: number; next30_revenue: number; uplift_ramadan: number | null; ramadan_in_days: number | null;
+    sufficient: boolean; basis: ForecastBasis;
+    avg_daily: number | null; next30_qty: number | null; next30_revenue: number | null; uplift_ramadan: number | null; ramadan_in_days: number | null;
   } | null;
 };
 
@@ -58,18 +64,18 @@ export default function ProductDetail() {
   const pNum = Number(price), cNum = Number(cost), rNum = Number(reorder);
   const valid = price !== "" && cost !== "" && reorder !== "" && pNum >= 0 && cNum >= 0 && Number.isInteger(rNum) && rNum >= 0;
   const dirty = !!p && (pNum !== p.price || cNum !== p.cost || rNum !== p.reorder_level);
-  const newMargin = pNum > 0 ? ((pNum - cNum) / pNum) * 100 : null;
-  const oldMargin = p && p.price > 0 ? ((p.price - p.cost) / p.price) * 100 : null;
+  // A cost of zero means nobody entered one, so there is no margin to show.
+  const newMargin = pNum > 0 && cNum > 0 ? ((pNum - cNum) / pNum) * 100 : null;
+  const oldMargin = p && p.price > 0 && p.cost > 0 ? ((p.price - p.cost) / p.price) * 100 : null;
 
   const totalStock = p?.stock.reduce((a, s) => a + s.quantity, 0) ?? 0;
-  const sold30 = useMemo(() => (p?.forecast?.actual || []).slice(-30).reduce((a, x) => a + x.q, 0), [p]);
   const daysCover = p?.forecast?.avg_daily ? totalStock / p.forecast.avg_daily : null;
 
   const weeklyOpt = useMemo<EChartsCoreOption | null>(() => {
     if (!p?.weekly.length) return null;
     const x = p.weekly.map((w) => date(w.w, locale, { day: "numeric", month: "short" }));
     return {
-      legend: { top: 0, data: [tx("Revenue", "الإيراد"), tx("Unit price", "سعر الوحدة"), tx("Unit cost", "كلفة الوحدة")] },
+      legend: { top: 0, data: [tx("Net sales", "صافي المبيعات"), tx("Unit price", "سعر الوحدة"), tx("Unit cost", "كلفة الوحدة")] },
       grid: { left: 8, right: 8, top: 36, bottom: 8, containLabel: true },
       xAxis: { type: "category", data: x, ...axisStyle },
       yAxis: [
@@ -77,9 +83,9 @@ export default function ProductDetail() {
         { type: "value", ...axisStyle, splitLine: { show: false }, name: tx("JD / unit", "د.أ / وحدة"), nameTextStyle: { color: "#8A786A", fontSize: 11 } },
       ],
       series: [
-        { name: tx("Revenue", "الإيراد"), type: "bar", data: p.weekly.map((w) => +w.rev.toFixed(2)), itemStyle: { color: "#E4D8C5", borderRadius: [3, 3, 0, 0] }, barMaxWidth: 14 },
-        { name: tx("Unit price", "سعر الوحدة"), type: "line", yAxisIndex: 1, step: "end", symbol: "none", data: p.weekly.map((w) => +w.price.toFixed(3)), lineStyle: { width: 2, color: PALETTE[1] }, itemStyle: { color: PALETTE[1] } },
-        { name: tx("Unit cost", "كلفة الوحدة"), type: "line", yAxisIndex: 1, step: "end", symbol: "none", data: p.weekly.map((w) => +w.cost.toFixed(3)), lineStyle: { width: 2, color: PALETTE[0] }, itemStyle: { color: PALETTE[0] } },
+        { name: tx("Net sales", "صافي المبيعات"), type: "bar", data: p.weekly.map((w) => +(w.rev ?? 0).toFixed(2)), itemStyle: { color: "#E4D8C5", borderRadius: [3, 3, 0, 0] }, barMaxWidth: 14 },
+        { name: tx("Unit price", "سعر الوحدة"), type: "line", yAxisIndex: 1, step: "end", symbol: "none", data: p.weekly.map((w) => w.price === null ? null : +w.price.toFixed(3)), lineStyle: { width: 2, color: PALETTE[1] }, itemStyle: { color: PALETTE[1] } },
+        { name: tx("Unit cost", "كلفة الوحدة"), type: "line", yAxisIndex: 1, step: "end", symbol: "none", data: p.weekly.map((w) => w.cost === null ? null : +w.cost.toFixed(3)), lineStyle: { width: 2, color: PALETTE[0] }, itemStyle: { color: PALETTE[0] } },
       ],
     };
   }, [p, locale, tx]);
@@ -142,9 +148,11 @@ export default function ProductDetail() {
 
       <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Stat label={tx("In stock (all branches)", "المخزون (كل الفروع)")} value={<N v={totalStock} />} hint={daysCover !== null ? tx(`≈ ${num(daysCover)} days of sales`, `بيكفي تقريباً ${num(daysCover)} يوم`) : undefined} tone={totalStock <= p.reorder_level ? "terra" : undefined} />
-        <Stat label={tx("Sold, last 30 days", "انباع آخر 30 يوم")} value={<N v={sold30} />} hint={p.forecast ? tx(`${num(p.forecast.avg_daily, 1)} a day on average`, `معدّل ${num(p.forecast.avg_daily, 1)} باليوم`) : undefined} />
-        <Stat label={tx("Expected next 30 days", "المتوقّع لـ 30 يوم الجاية")} value={<N v={p.forecast?.next30_qty} />} hint={p.forecast ? <Money v={p.forecast.next30_revenue} /> : undefined} tone="olive" />
-        <Stat label={tx("Margin", "الهامش")} value={oldMargin === null ? "—" : <span className="num">{oldMargin.toFixed(1)}%</span>} hint={<><Money v={p.price - p.cost} /> {tx("per unit", "بالحبة")}</>} tone={oldMargin !== null && oldMargin < 0 ? "terra" : undefined} />
+        <Stat label={tx("Sold, last 30 days", "انباع آخر 30 يوم")} value={<N v={p.sold30} />} hint={<><Money v={p.revenue30} /> {tx("net sales", "صافي مبيعات")}</>} />
+        <Stat label={tx("Expected next 30 days", "المتوقّع لـ 30 يوم الجاية")} value={<N v={p.forecast?.next30_qty} />} hint={p.forecast?.sufficient ? <Money v={p.forecast.next30_revenue} /> : tx("Not enough sales history yet", "تاريخ المبيعات مش كافي لسّا")} tone="olive" />
+        <Stat label={tx("Margin", "الهامش")} value={(p.margin30 ?? oldMargin) === null ? "—" : <span className="num">{(p.margin30 ?? oldMargin)!.toFixed(1)}%</span>}
+          hint={p.margin30 !== null ? tx("earned in the last 30 days", "محقّق آخر 30 يوم") : oldMargin !== null ? tx("from the price list", "من قائمة الأسعار") : tx("Add the unit cost to see it", "أضف كلفة الحبة لتشوفه")}
+          tone={(p.margin30 ?? oldMargin ?? 0) < 0 ? "terra" : undefined} />
       </div>
 
       <div className="grid gap-5 lg:grid-cols-3">
@@ -188,7 +196,7 @@ export default function ProductDetail() {
           </form>
         </Section>
 
-        <Section id="sales-history" className="lg:col-span-2" title={tx("Weekly sales", "المبيعات الأسبوعية")} subtitle={tx("Revenue per week, with the unit price and unit cost you actually sold at.", "الإيراد كل أسبوع، مع سعر البيع والكلفة الفعلية للحبة.")}>
+        <Section id="sales-history" className="lg:col-span-2" title={tx("Weekly sales", "المبيعات الأسبوعية")} subtitle={tx("Net sales per week, with the unit price and unit cost you actually sold at.", "صافي المبيعات كل أسبوع، مع سعر البيع والكلفة الفعلية للحبة.")}>
           {weeklyOpt ? <Chart option={weeklyOpt} height={290} /> : <Empty title={tx("No sales recorded yet", "لسا ما في مبيعات مسجّلة")} />}
         </Section>
 
@@ -210,7 +218,7 @@ export default function ProductDetail() {
             ? p.forecast.ramadan_in_days === 0 ? tx("Ramadan is on now", "إحنا برمضان هلأ") : tx(`Ramadan starts in ${p.forecast.ramadan_in_days} days${p.forecast.uplift_ramadan ? ` · usually ×${p.forecast.uplift_ramadan.toFixed(2)} demand` : ""}`,
               `رمضان بعد ${p.forecast.ramadan_in_days} يوم${p.forecast.uplift_ramadan ? ` · الطلب عادة ×${p.forecast.uplift_ramadan.toFixed(2)}` : ""}`)
             : tx("Shaded band = likely range.", "المنطقة المظلّلة = المدى المتوقّع.")}>
-          {forecastOpt ? <Chart option={forecastOpt} height={270} /> : <Empty title={tx("Not enough history to forecast", "التاريخ مش كافي للتوقّع")} body={tx("We need a few weeks of sales for this product.", "بدنا كم أسبوع مبيعات لهالصنف.")} />}
+          {forecastOpt ? <Chart option={forecastOpt} height={270} /> : <Empty title={tx("Not enough history to forecast", "التاريخ مش كافي للتوقّع")} body={forecastGap(p.forecast?.basis, tx)} />}
         </Section>
 
         <Section id="expiry-batches" title={tx("Expiry batches", "دفعات الصلاحية")} bodyClass="p-0">

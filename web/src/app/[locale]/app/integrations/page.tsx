@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import clsx from "clsx";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -13,7 +14,7 @@ import { timeAgo } from "@/lib/format";
 import { toast } from "@/components/ui/toast";
 import { PageHeader, Section, ErrorBox } from "@/components/app/kit";
 import { Badge, Button, Card, Empty, Input, Skeleton } from "@/components/ui";
-import { Drawer } from "@/components/workspace/common";
+import { Drawer, useHref } from "@/components/workspace/common";
 import { useSession } from "@/components/app/session";
 import ConnectWizard, { type Choice } from "@/components/app/connect/ConnectWizard";
 import { VendorLogo } from "@/components/app/connect/vendors";
@@ -31,6 +32,7 @@ import {
 const STATE_UI: Record<ConnState, { tone: "olive" | "saffron" | "neutral" | "danger" | "sky"; en: string; ar: string; icon: React.ComponentType<{ size?: number }> }> = {
   connected: { tone: "olive", en: "Connected", ar: "متصل", icon: CheckCircle2 },
   syncing: { tone: "sky", en: "Syncing", ar: "جاري المزامنة", icon: RefreshCw },
+  needs_review: { tone: "saffron", en: "Question for you", ar: "سؤال إلك", icon: AlertTriangle },
   update_delayed: { tone: "saffron", en: "Update delayed", ar: "تأخر التحديث", icon: Clock },
   needs_reconnection: { tone: "danger", en: "Needs reconnection", ar: "يتطلب إعادة الاتصال", icon: AlertTriangle },
   disconnected: { tone: "neutral", en: "Not connected", ar: "غير متصل", icon: CircleOff },
@@ -78,13 +80,7 @@ export default function IntegrationsPage() {
   const conflictsQ = useApiQuery<{ open: number }>("/integrations/conflicts/summary", { refetchInterval: 60000 });
   const [wizard, setWizard] = useState<{ open: boolean; choice: Choice | null }>({ open: false, choice: null });
   const storeKeys = !!statusQ.data?.store_key_available;
-  // Safety net for missed store notifications: pull stores linked by API key that haven't synced lately.
-  useEffect(() => {
-    if (!storeKeys) return;
-    void api<{ imported: number }>("/integrations/catch-up", { method: "POST" })
-      .then((r) => { if (r.imported) void qc.invalidateQueries({ predicate: (q) => /^\/integrations\/connections/.test(String(q.queryKey[1] || "")) }); })
-      .catch(() => {});
-  }, [storeKeys, qc]);
+  const reviewHref = useHref()("/app/integrations/review");
   const [manageKey, setManageKey] = useState<string | null>(null);
   // Success message after returning from the POS approval (set by the callback page).
   const [flash, setFlash] = useState<Flash | null>(null);
@@ -148,11 +144,11 @@ export default function IntegrationsPage() {
         <Card className="mb-5 flex flex-wrap items-center justify-between gap-3 p-4">
           <span className="flex items-start gap-2 text-[13.5px] text-ink-2">
             <AlertTriangle size={17} className="mt-0.5 shrink-0 text-saffron" />
-            {tx(`${conflictsQ.data.open} thing(s) your systems reported need a decision — an item we could not match, a store with no branch, or a sale that looks like another system's.`,
-              `${conflictsQ.data.open} أمر سجّلته أنظمتك بحاجة لقرار — صنف ما قدرنا نطابقه، أو متجر بلا فرع، أو بيعة شكلها مكرّرة من نظام ثاني.`)}
+            {tx(`${conflictsQ.data.open} question(s) for you, for example which of your products an item is. Everything else from your systems is already in.`,
+              `${conflictsQ.data.open} سؤال إلك، مثلاً أي صنف من أصنافك هو صنف معيّن. كل الباقي من أنظمتك وصل.`)}
           </span>
-          <Button size="sm" variant="secondary" href="/app/integrations/review">
-            {tx("Open review", "افتح المراجعة")}
+          <Button size="sm" variant="secondary" href={reviewHref}>
+            {tx("Answer them", "جاوب عليهم")}
           </Button>
         </Card>
       )}
@@ -239,6 +235,8 @@ function SystemCard({ system, canManage, autoSync, onManage, onChanged }: {
   const conns = system.channels.map((c) => c.conn);
   const missing = unavailableKinds(conns);
   const updates = updatesBy(conns);
+  const delayed = conns.map((c) => syncReason(c.status_detail?.sync)).find(Boolean) ?? null;
+  const href = useHref();
 
   async function sync() {
     setSyncing(true); setError("");
@@ -273,7 +271,7 @@ function SystemCard({ system, canManage, autoSync, onManage, onChanged }: {
                 {system.lastSuccess ? tx(`Last sync ${timeAgo(system.lastSuccess, tx.locale)}`, `آخر مزامنة ${timeAgo(system.lastSuccess, tx.locale)}`) : tx("Not synced yet", "لم تتم المزامنة بعد")}
               </span>
               <span>{updates === "webhook" ? tx("Updates arrive on their own", "التحديثات تصل لحالها")
-                : updates === "polling" || autoSync ? tx("Checked for updates regularly", "يُفحص للتحديثات بانتظام")
+                : updates === "polling" || autoSync ? tx("Updates by itself every few minutes", "بيتحدّث لحاله كل كم دقيقة")
                 : tx("Manual sync", "مزامنة يدوية")}</span>
             </div>
             {missing.length > 0 && (
@@ -289,8 +287,14 @@ function SystemCard({ system, canManage, autoSync, onManage, onChanged }: {
             )}
             {system.state === "update_delayed" && !error && (
               <p className="mt-2 text-[12.5px] text-[#8a5d0e]">{system.openErrors
-                ? tx(`${system.openErrors} records couldn't be imported. Open “Manage connection” for details.`, `تعذّر استيراد ${system.openErrors} سجلّ. افتح «إدارة الاتصال» للتفاصيل.`)
-                : tx("The last sync didn't complete. Try “Sync now” again.", "لم تكتمل آخر مزامنة. جرّب «مزامنة الآن» مجددًا.")}</p>
+                && !delayed ? tx("Some records haven't come in yet. IDRAK keeps trying by itself.", "في سجلات لسّا ما وصلت. إدراك عم يجرّب لحاله.")
+                : tx(delayed?.en ?? "The latest updates haven't arrived yet. IDRAK keeps trying by itself.", delayed?.ar ?? "آخر التحديثات لسّا ما وصلت. إدراك عم يجرّب لحاله.")}</p>
+            )}
+            {system.state === "needs_review" && !error && (
+              <p className="mt-2 text-[12.5px] text-[#8a5d0e]">
+                {tx("Sales and stock are arriving. A few records wait for your answer.", "المبيعات والمخزون عم يوصلوا. في كم سجل مستني جوابك.")}{" "}
+                <Link href={href("/app/integrations/review")} className="font-medium text-terra underline underline-offset-2">{tx("See the questions", "شوف الأسئلة")}</Link>
+              </p>
             )}
           </div>
         </div>
@@ -461,7 +465,7 @@ function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onCl
         })}
       </ul>
       {system.status !== "disconnected" && (
-        <p className="mt-3 text-[12px] text-ink-3">{autoSync ? tx("New sales sync automatically.", "تتم مزامنة المبيعات الجديدة تلقائيًا.") : tx("Syncing is manual: use “Sync now” to bring in new sales.", "المزامنة يدوية: استخدم «مزامنة الآن» لجلب المبيعات الجديدة.")}</p>
+        <p className="mt-3 text-[12px] text-ink-3">{autoSync ? tx("New sales, refunds, products and stock changes arrive by themselves.", "المبيعات والمرتجعات والأصناف وتغييرات المخزون الجديدة بتوصل لحالها.") : tx("Syncing is manual: use “Sync now” to bring in new sales.", "المزامنة يدوية: استخدم «مزامنة الآن» لجلب المبيعات الجديدة.")}</p>
       )}
       {system.status === "disconnected" && (
         <p className="mt-3 text-[12px] text-ink-3">{tx("Syncing is stopped. Sales imported earlier are still in IDRAK.", "المزامنة متوقفة. المبيعات المستوردة سابقًا ما زالت في إدراك.")}</p>

@@ -38,6 +38,9 @@ class AdapterContext:
     org_id: str
     config: dict = field(default_factory=dict)
     cursor: dict = field(default_factory=dict)
+    # Records of this source that failed before and may succeed now. The normal
+    # window has moved past them, so without being named they are never read again.
+    retry: list = field(default_factory=list)
 
 
 class POSAdapter:

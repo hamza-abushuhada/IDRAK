@@ -34,20 +34,19 @@ Accounting decisions, each tested both ways:
   `refunded` becomes `returned`. Which statuses count is a business decision the
   owner still has to confirm against a real store (T0.2); widening the set later
   is additive, because nothing ineligible was written in the meantime.
-- **Tax.** `prices_include_tax` is honoured. When it is true the shopper's price
-  is gross, so the line price carries the tax and the sale's tax field stays 0.
-  When it is false the line price is net and the sale's tax is the sum of the
-  line taxes. Either way the money the customer owed is identical; only where
-  the tax sits differs, which is the WooCommerce analogue of Loyverse's
-  INCLUDED / ADDED.
-- **Discounts.** A line's discount is `subtotal - total` (in the same gross or
-  net terms as the price), which is where WooCommerce puts a coupon. The order's
+- **Tax.** Lines are kept before tax and the sale's tax is the sum of the line
+  taxes, for every store. `prices_include_tax` only says how the shop displays
+  its prices; WooCommerce states the amounts apart either way, so the same order
+  is booked the same way whichever setting the merchant chose, and sales tax is
+  never counted as the shop's own revenue.
+- **Discounts.** A line's discount is `subtotal - total`, before tax, which is
+  where WooCommerce puts a coupon. The order's
   `discount_total` is the sum of exactly those line discounts, so the sale-level
   discount stays 0 and no discount is deducted twice.
 - **Shipping and fees** are not products. They stay out of `sale_items`, so
   product revenue and product margin are never inflated by postage, and they are
-  still accounted for in the reconciliation below, so nothing is discarded
-  unnoticed.
+  kept on the sale as `shipping`, `fees` and `charges_tax`, so what the customer
+  paid can always be shown in full.
 - **Reconciliation gate.** Lines + shipping + fees, each with its own tax, must
   equal `order.total` within a rounding tolerance. An order that does not add up
   is **not imported**: it is raised as ReconciliationError and reported for
@@ -69,6 +68,8 @@ import binascii
 import datetime as dt
 import hashlib
 import hmac
+import html
+import time
 from decimal import Decimal
 
 import httpx
@@ -90,6 +91,8 @@ TOLERANCE = Decimal('0.011')        # rounding tolerance, as for Loyverse
 OVERLAP = dt.timedelta(minutes=5)
 INITIAL_WINDOW = dt.timedelta(days=7)
 MAX_WINDOWS = 30
+MAX_EVENTS = 1000                   # what one transaction should carry at most
+FULL_READ_EVERY = dt.timedelta(hours=24)
 # The only order topics the reference lists. There is no refund topic, so a refund
 # is discovered through order.updated and through reconciliation, never waited for.
 WEBHOOK_TOPICS = ('order.created', 'order.updated', 'order.deleted')
@@ -214,8 +217,14 @@ def eligibility(order: dict) -> str:
     return 'not_realised'
 
 
-def _line(li: dict, inclusive: bool, *, as_return: bool = False) -> "model.SaleLine | None":
-    """One order line. `inclusive` says whether the shopper's price carried tax.
+def _line(li: dict, *, as_return: bool = False) -> "model.SaleLine | None":
+    """One order line, before tax, whichever way the store displays its prices.
+
+    WooCommerce states every line amount without tax and the tax beside it, for
+    tax-inclusive and tax-exclusive stores alike. Both are kept apart here too.
+    Folding the tax back into the price of a tax-inclusive store made its VAT
+    look like the shop's own revenue: order 44 in production, JD 21.552 of goods
+    and JD 3.448 of tax, was booked as JD 25.000 of sales and no tax at all.
 
     `as_return` is for a refund's lines, which WooCommerce states as negatives.
     A return document in this platform carries POSITIVE amounts and is subtracted
@@ -227,8 +236,7 @@ def _line(li: dict, inclusive: bool, *, as_return: bool = False) -> "model.SaleL
     qty = _d(li.get('quantity'))
     if qty == 0:
         return None
-    subtotal = _d(li.get('subtotal')) + (_d(li.get('subtotal_tax')) if inclusive else Decimal('0'))
-    total = _d(li.get('total')) + (_d(li.get('total_tax')) if inclusive else Decimal('0'))
+    subtotal, total = _d(li.get('subtotal')), _d(li.get('total'))
     if as_return:
         subtotal, total = abs(subtotal), abs(total)
     name = str(li.get('name') or '').strip() or li.get('sku') or 'Item'
@@ -238,21 +246,44 @@ def _line(li: dict, inclusive: bool, *, as_return: bool = False) -> "model.SaleL
     return model.SaleLine(
         product=model.ProductRef(name=name, sku=str(li.get('sku') or '').strip() or None,
                                  barcode=str(gtin).strip() if isinstance(gtin, str) and gtin.strip() else None,
-                                 external_id=str(external) if external else None),
+                                 # A product deleted from the store leaves its sales behind
+                                 # with no id. Its name is all that is left to know it by, so
+                                 # an owner can say once what it was.
+                                 external_id=(str(external) if external else
+                                              'name:' + ' '.join(name.lower().split())[:100])),
         quantity=abs(qty), unit_price=(subtotal / abs(qty)),
         # No cost of goods exists in WooCommerce core: stated, not invented.
         unit_cost=Decimal('0'), cost_known=False,
         discount=model.q3(subtotal - total))
 
 
-def _extras(order: dict) -> Decimal:
-    """Shipping and fees with their own tax: not products, still accounted for."""
-    out = Decimal('0')
-    for key in ('shipping_lines', 'fee_lines'):
-        for row in order.get(key) or []:
+def _charges(doc: dict, *, as_return: bool = False) -> dict:
+    """Delivery and fees, and the tax on them: not products, still money taken.
+
+    A refund states them as negatives, like its lines, and is normalised the same
+    way. The sign is flipped rather than dropped, because a fee may itself be
+    negative (a store-side discount) and must stay on its own side.
+    """
+    sign = Decimal('-1') if as_return else Decimal('1')
+    out = {'shipping': Decimal('0'), 'fees': Decimal('0'), 'charges_tax': Decimal('0')}
+    for key, field in (('shipping_lines', 'shipping'), ('fee_lines', 'fees')):
+        for row in doc.get(key) or []:
             if isinstance(row, dict):
-                out += _d(row.get('total')) + _d(row.get('total_tax'))
-    return model.q3(out)
+                out[field] += sign * _d(row.get('total'))
+                out['charges_tax'] += sign * _d(row.get('total_tax'))
+    return {k: model.q3(v) for k, v in out.items()}
+
+
+def _line_tax(doc: dict) -> Decimal:
+    """The tax the store states on the document's product lines, as a positive."""
+    return model.q3(sum((abs(_d(li.get('total_tax'))) for li in doc.get('line_items') or []
+                         if isinstance(li, dict)), Decimal('0')))
+
+
+def _tolerance(doc: dict) -> Decimal:
+    """Rounding allowance. The store rounds each line and each tax on its own and
+    the total once, so the gap that rounding alone can open grows with the lines."""
+    return max(TOLERANCE, Decimal('0.005') * len(doc.get('line_items') or []))
 
 
 def map_order(order: dict, *, branch: str | None = None, store_id: str | None = None) -> "model.Event | None":
@@ -272,10 +303,9 @@ def map_order(order: dict, *, branch: str | None = None, store_id: str | None = 
     state = eligibility(order)
     if state == 'not_realised':
         return None
-    inclusive = bool(order.get('prices_include_tax'))
     when = _gmt(order.get('date_paid_gmt') or order.get('date_created_gmt'))
     version = str(order.get('date_modified_gmt') or order.get('date_created_gmt') or '')
-    lines = [l for l in (_line(li, inclusive) for li in order.get('line_items') or []) if l is not None]
+    lines = [l for l in (_line(li) for li in order.get('line_items') or []) if l is not None]
     if state == 'void':
         void = model.Sale(external_id=str(oid), invoice_number=number, occurred_at=when,
                           lines=lines or [model.SaleLine(product=model.ProductRef(name='Cancelled order'),
@@ -290,22 +320,20 @@ def map_order(order: dict, *, branch: str | None = None, store_id: str | None = 
     # 'returned' here means fully refunded. The sale is the sale; the refunds
     # are read separately and subtract themselves.
     booked = 'completed'
-    tax = Decimal('0') if inclusive else model.q3(
-        sum((_d(li.get('total_tax')) for li in order.get('line_items') or []), Decimal('0')))
     sale = model.Sale(external_id=str(oid), invoice_number=number, occurred_at=when, lines=lines,
                       branch=branch, store_id=store_id,
                       customer_external_id=(str(order['customer_id']) if order.get('customer_id') else None),
                       customer_email=str(((order.get('billing') or {}).get('email') or '')).strip() or None,
                       customer_phone=str(((order.get('billing') or {}).get('phone') or '')).strip() or None,
                       payment_method=payment_method_for(order.get('payment_method')),
-                      discount=Decimal('0'), tax=tax, status=booked,
-                      payments=payment_breakdown(order))
+                      discount=Decimal('0'), tax=_line_tax(order), status=booked,
+                      payments=payment_breakdown(order), **_charges(order))
     # The gate: what the store says the order came to, against what the parts add
     # up to. Shipping and fees are outside the sale but inside this sum, so an
     # order is never accepted by quietly dropping a charge.
-    mapped = model.q3(sale.total() + _extras(order))
+    mapped = model.q3(sale.total() + sale.charges())
     stated = _d(order.get('total'))
-    if abs(mapped - stated) > TOLERANCE:
+    if abs(mapped - stated) > _tolerance(order):
         raise ReconciliationError(
             f'order {number}: parts come to {mapped} but the store states {stated}')
     return model.Event(type=model.EVENT_SALE, external_id=str(oid),
@@ -335,10 +363,10 @@ def map_refund(refund: dict, order: dict, *, branch: str | None = None,
     rid, oid = refund.get('id'), order.get('id')
     if not isinstance(rid, int) or not isinstance(oid, int):
         raise model.InvalidEvent('refund has no id')
-    inclusive = bool(order.get('prices_include_tax'))
     number = str(order.get('number') or oid).strip()
-    lines = [l for l in (_line(li, inclusive, as_return=True) for li in refund.get('line_items') or [])
-             if l is not None]
+    rows = [li for li in refund.get('line_items') or [] if isinstance(li, dict)]
+    lines = [l for l in (_line(li, as_return=True) for li in rows) if l is not None]
+    charges = _charges(refund, as_return=True)
     when = _gmt(refund.get('date_created_gmt'))
     # The store's own words for how much came back. `amount` is the documented
     # figure and wins; `total` is the same sum signed negative.
@@ -347,8 +375,13 @@ def map_refund(refund: dict, order: dict, *, branch: str | None = None,
     # A refund's tax is whatever tax the store itself put on the refund. An
     # amount-only refund carries none, and WooCommerce's own reports show that
     # same asymmetry against the order's tax: mirroring the store is the point.
-    tax = Decimal('0') if inclusive else model.q3(
-        sum((abs(_d(li.get('total_tax'))) for li in refund.get('line_items') or []), Decimal('0')))
+    tax = _line_tax(refund)
+    # A line refunded by amount but not by quantity: the money came back, the
+    # goods did not, so it is an adjustment and moves no stock.
+    by_amount = model.q3(sum((abs(_d(li.get('total'))) for li in rows if _d(li.get('quantity')) == 0),
+                             Decimal('0')))
+    if not lines and not by_amount:
+        by_amount = max(Decimal('0'), model.q3(returned - tax - sum(charges.values())))
     if not lines and returned <= 0:
         # Neither products nor an amount: nothing here can be put in the books.
         raise NoRefundLines(
@@ -356,15 +389,15 @@ def map_refund(refund: dict, order: dict, *, branch: str | None = None,
     sale = model.Sale(external_id=f'{oid}-r{rid}', invoice_number=f'{number}-R{rid}',
                       occurred_at=when, lines=lines, branch=branch, store_id=store_id,
                       payment_method=payment_method_for(order.get('payment_method')),
-                      discount=Decimal('0'), tax=tax if lines else Decimal('0'),
-                      adjustment=Decimal('0') if lines else returned,
-                      status='returned')
-    if lines and stated not in (None, ''):
+                      discount=Decimal('0'), tax=tax, adjustment=by_amount,
+                      status='returned', **charges)
+    if stated not in (None, ''):
         # The reference says `amount` wins over the line totals even when they
         # disagree, so a disagreement is exactly what must not be imported quietly.
-        if abs(sale.total() - returned) > TOLERANCE:
+        mapped = model.q3(sale.total() + sale.charges())
+        if abs(mapped - returned) > _tolerance(refund):
             raise ReconciliationError(
-                f'refund {rid} on order {number}: lines come to {sale.total()} '
+                f'refund {rid} on order {number}: parts come to {mapped} '
                 f'but the store states {returned}')
     return model.Event(type=model.EVENT_REFUND, external_id=f'{oid}-r{rid}', occurred_at=when,
                        payload=sale, version=str(refund.get('date_created_gmt') or ''))
@@ -626,6 +659,43 @@ class Client:
         value = (data or {}).get('value') if isinstance(data, dict) else None
         return str(value or '').strip().upper()
 
+    def identity(self) -> dict:
+        """Who this store is, whatever address it is reached at today.
+
+        WooCommerce gives each installation an id of its own and keeps it when the
+        site moves to another domain; `home_url` is the address the store believes
+        it has. Read through the documented system status report, asking for these
+        two fields alone. A store too old to have one, or a key not allowed to read
+        it, answers with nothing, and the caller falls back to the address.
+        """
+        data, _ = self.get(f'{API_PATH}/system_status',
+                           {'_fields': 'environment.store_id,environment.home_url'})
+        env = (data or {}).get('environment') if isinstance(data, dict) else None
+        env = env if isinstance(env, dict) else {}
+        uid = str(env.get('store_id') or '').strip().lower()
+        return {'store_uuid': uid if 8 <= len(uid) <= 64 else None,
+                'home_url': str(env.get('home_url') or '').strip().rstrip('/').lower() or None}
+
+    def site_title(self) -> str:
+        """The name the merchant gave the site, from WordPress's open index."""
+        data, _ = self.get('/wp-json/', {'_fields': 'name'})
+        name = (data or {}).get('name') if isinstance(data, dict) else None
+        return ' '.join(html.unescape(str(name or '')).split())[:60]
+
+    def orders_by_id(self, ids) -> list[dict]:
+        ids = [int(i) for i in ids if str(i).isdigit()][:PER_PAGE]
+        if not ids:
+            return []
+        return self._paged(f'{API_PATH}/orders', {'include': ','.join(map(str, ids)), 'status': 'any',
+                                                 'orderby': 'id', 'order': 'asc'})
+
+    def products_by_id(self, ids) -> list[dict]:
+        ids = sorted({int(i) for i in ids if str(i).isdigit()})[:PER_PAGE]
+        if not ids:
+            return []
+        return self._paged(f'{API_PATH}/products', {'include': ','.join(map(str, ids)), 'status': 'any',
+                                                   'orderby': 'id', 'order': 'asc'})
+
     def orders(self, *, modified_after: str | None = None, statuses=REALISED_STATUSES) -> list[dict]:
         params = {'orderby': 'modified', 'order': 'asc', 'dates_are_gmt': 'true',
                   'status': ','.join(statuses)}
@@ -689,12 +759,19 @@ class WooCommerceAdapter(adapter.POSAdapter):
                                         webhook=True, inventory=True)
 
     def __init__(self, origin: str, consumer_key: str, consumer_secret: str, config: dict | None = None,
-                 transport=None, *, before_request=None, single_window: bool = False, now=None):
+                 transport=None, *, before_request=None, single_window: bool = False, now=None,
+                 store_id: str | None = None, budget_seconds: float | None = None):
         self.client = Client(origin, consumer_key, consumer_secret, transport=transport,
                              before_request=before_request)
         self.config = config or {}
         self.branch = self.config.get('branch_name')
-        self.store_id = net_guard.normalise_origin(origin)['account_ref']
+        # The identity the connection was made under, which outlives the address:
+        # a store that moved to a new domain keeps its orders, balances and branch.
+        self.store_id = store_id or net_guard.normalise_origin(origin)['account_ref']
+        # How long one pass may spend reading before it hands its checkpoint back.
+        # A year of a busy shop's orders does not fit one worker lease; without a
+        # stop the pass timed out, kept nothing, and started again from the top.
+        self.budget_seconds = budget_seconds
         # One window per claim when the worker holds a lease, so a long history
         # cannot outlive its fence: the checkpoint is committed and requeued.
         self.single_window = single_window
@@ -751,17 +828,63 @@ class WooCommerceAdapter(adapter.POSAdapter):
         window = dt.timedelta(seconds=int(cur.get('window_seconds') or INITIAL_WINDOW.total_seconds()))
         events: list = []
         seen_refunds: set[str] = set()
+        seen_orders: set[int] = set()
+        sold: dict[int, bool] = {}
+        began = time.monotonic()
+        # Orders that could not be filed earlier — usually because they named a
+        # product IDRAK had not read yet — are asked for by number, since the
+        # window has moved on and would never offer them again.
+        for order in self.client.orders_by_id({str(r).split('-r')[0] for r in ctx.retry or []}):
+            seen_orders.add(order.get('id'))
+            events.extend(self._order_events(order, seen_refunds))
         for _ in range(MAX_WINDOWS):
             if start >= now:
                 break
             end = min(now, start + window)
-            for order in self.client.orders_window(_fmt(start), _fmt(end)):
+            try:
+                window_orders = self.client.orders_window(_fmt(start), _fmt(end))
+            except SourceTemporaryError:
+                if start <= origin:
+                    raise
+                break          # keep what was read; the next pass resumes here
+            for order in window_orders:
+                if order.get('id') in seen_orders:
+                    continue
+                seen_orders.add(order.get('id'))
                 events.extend(self._order_events(order, seen_refunds))
+                for li in order.get('line_items') or []:
+                    if isinstance(li, dict) and li.get('product_id'):
+                        sold[li['product_id']] = sold.get(li['product_id'], False) or bool(li.get('variation_id'))
             start = end
-            if self.single_window:
+            if self.single_window or len(events) >= MAX_EVENTS:
+                break
+            if self.budget_seconds is not None and time.monotonic() - began >= self.budget_seconds:
                 break
         self.has_more = start < now
+        if sold and not self.has_more and len(sold) <= PER_PAGE:
+            # The sale and the stock it left behind arrive together, so a shop
+            # never sees an order in IDRAK beside the balance from before it.
+            events.extend(self._balances_of(sold))
         return events, {'updated_at_min': _fmt(start), 'window_seconds': int(window.total_seconds())}
+
+    def _balances_of(self, sold: dict) -> list:
+        """Current balances of the products just sold. A convenience on top of the
+        stock pass, so a store that will not answer it does not lose the sales."""
+        checked = self._now()
+        out = []
+        try:
+            for product in self.client.products_by_id(sold):
+                rows = [(product, None)]
+                if str(product.get('type') or '') == 'variable':
+                    rows = [(v, product) for v in self.client.variations(product.get('id') or 0)]
+                for row, parent in rows:
+                    ev = stock_event(row, parent=parent, branch=self.branch,
+                                     store_id=self.store_id, checked_at=checked)
+                    if ev is not None:
+                        out.append(ev)
+        except (SourceTemporaryError, SourceAuthError, model.InvalidEvent):
+            return []
+        return out
 
     def _order_events(self, order: dict, seen_refunds: set) -> list:
         """One order -> its sale (or void/return) plus any refunds recorded against it.
@@ -826,7 +949,8 @@ class WooCommerceAdapter(adapter.POSAdapter):
         cur = ctx.cursor or {}
         started = self._now()
         events = []
-        for row, parent in self._catalogue_rows(cur.get('catalog_updated_at_min')):
+        since, full = self._since(cur, 'catalog')
+        for row, parent in self._catalogue_rows(since):
             try:
                 ev = product_event(row, parent=parent)
             except model.InvalidEvent as exc:
@@ -834,25 +958,46 @@ class WooCommerceAdapter(adapter.POSAdapter):
             if ev is not None:
                 events.append(ev)
         return events, {'catalog_updated_at_min': _fmt(started),
-                        'catalog_checked_at': _fmt(self._now())}
+                        'catalog_checked_at': _fmt(self._now()), **full}
+
+    def _since(self, cur: dict, stream: str) -> tuple:
+        """(changed since, cursor patch): the whole shop once a day, changes between.
+
+        Reading every product of a large shop on every cycle would cost its server
+        hundreds of requests an hour. A change moves `date_modified_gmt` in all but
+        a few cases, and the daily full read settles those.
+        """
+        since, full_at = cur.get(f'{stream}_updated_at_min'), cur.get(f'{stream}_full_at')
+        now = self._now()
+        if since and full_at and now - _gmt(full_at) < FULL_READ_EVERY:
+            return _fmt(_gmt(since) - OVERLAP), {}
+        return None, {f'{stream}_full_at': _fmt(now)}
 
     def fetch_inventory(self, ctx):
         """Balances for everything whose stock the store actually manages.
 
         A product with `manage_stock` false yields nothing at all: the store keeps
         no number for it, and writing one — zero least of all — would invent
-        stock IDRAK was never told. The balance is read for the whole catalogue,
-        not only what changed, because `stock_quantity` moves with every sale
-        while `date_modified_gmt` does not always follow.
+        stock IDRAK was never told. A shop small enough to read in one page is
+        read whole every time; a larger one is read whole once a day and by what
+        changed in between, on top of the balances that travel with each order.
         """
         started = self._now()
         events = []
-        for row, parent in self._catalogue_rows(None):
+        cur = ctx.cursor or {}
+        since, full = self._since(cur, 'inventory')
+        if since and int(cur.get('inventory_size') or 0) <= PER_PAGE:
+            since, full = None, {'inventory_full_at': _fmt(started)}
+        seen = 0
+        for row, parent in self._catalogue_rows(since):
+            seen += 1
             ev = stock_event(row, parent=parent, branch=self.branch,
                              store_id=self.store_id, checked_at=started)
             if ev is not None:
                 events.append(ev)
-        return events, {'inventory_checked_at': _fmt(self._now())}
+        return events, {'inventory_updated_at_min': _fmt(started),
+                        'inventory_checked_at': _fmt(self._now()), **full,
+                        **({'inventory_size': seen} if since is None else {})}
 
     def verify_webhook(self, headers: dict, body: bytes, secret: str) -> bool:
         """Verify a delivery IDRAK did not ask for.

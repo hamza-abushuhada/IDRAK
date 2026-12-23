@@ -144,6 +144,17 @@ class Sale:
     # while it is zero, so every fingerprint written before this field existed
     # hashes exactly as it did.
     adjustment: Decimal = Decimal("0")
+    # What the shopper also paid that is not the goods: delivery, and any fee the
+    # source lists on its own (gift wrap, a service charge), each before tax, with
+    # the tax on them beside it. They are money the shop took, so they are kept
+    # and shown, but they are not sales of products, so total() — the figure every
+    # product, margin and net-sales report is built on — leaves them out.
+    shipping: Decimal = Decimal("0")
+    fees: Decimal = Decimal("0")
+    charges_tax: Decimal = Decimal("0")
+
+    def charges(self) -> Decimal:
+        return q3(self.shipping + self.fees + self.charges_tax)
 
     def subtotal(self) -> Decimal:
         return q3(sum((l.line_total() for l in self.lines), Decimal("0")) + self.adjustment)
@@ -165,6 +176,10 @@ class Sale:
                 # none hashes exactly as it did before this field existed.
                 **({"payments": [_payment_canonical(p) for p in self.payments]} if self.payments else {}),
                 **({"adjustment": str(q3(self.adjustment))} if self.adjustment else {}),
+                # Likewise only when there are any, so an order without delivery or
+                # fees keeps the fingerprint it already has.
+                **({"charges": [str(q3(self.shipping)), str(q3(self.fees)), str(q3(self.charges_tax))]}
+                   if self.shipping or self.fees or self.charges_tax else {}),
                 "discount": str(q3(self.discount)), "tax": str(q3(self.tax)),
                 "lines": [l.canonical() for l in self.lines]}
 
@@ -177,7 +192,7 @@ class Sale:
             raise InvalidEvent(f"unknown payment method: {self.payment_method!r}")
         if self.status not in ("completed", "returned", "void"):
             raise InvalidEvent(f"bad sale status: {self.status!r}")
-        if not self.lines and not self.adjustment:
+        if not self.lines and not (self.adjustment or self.shipping or self.fees or self.tax):
             # A document with neither lines nor an amount moves nothing and
             # says nothing; an amount on its own is a lawful order-level entry.
             raise InvalidEvent("sale has no line items")

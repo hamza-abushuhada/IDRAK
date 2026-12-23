@@ -25,7 +25,7 @@ export type Connection = {
  *  "what changed since" cannot honestly be rendered as a percentage. */
 export type CoverageKind = "sales" | "catalog" | "inventory" | "cost" | "customers" | "employees" | "expenses";
 export type CoverageValue = "yes" | "partial" | "no";
-export type ConnState = "connected" | "syncing" | "update_delayed" | "needs_reconnection" | "disconnected";
+export type ConnState = "connected" | "syncing" | "update_delayed" | "needs_review" | "needs_reconnection" | "disconnected";
 export type StatusDetail = {
   state: ConnState;
   coverage: Partial<Record<CoverageKind, CoverageValue>>;
@@ -71,8 +71,9 @@ export type Provider = {
 };
 
 export type SystemKind = "lab" | "demo" | "other";
-/** The four client-facing states, plus disconnected, as the plan names them. */
-export const CONN_STATES = ["needs_reconnection", "update_delayed", "syncing", "connected", "disconnected"] as const;
+/** The client-facing states, the most actionable first. "needs_review" is not a
+ *  late sync: everything is arriving, and a record or two waits for an answer. */
+export const CONN_STATES = ["needs_reconnection", "update_delayed", "needs_review", "syncing", "connected", "disconnected"] as const;
 export type SystemStatus = "connected" | "attention" | "disconnected";
 export type Channel = "in_store" | "online" | "other";
 export type ConnectedSystem = {
@@ -136,7 +137,8 @@ export function systemState(conns: Connection[]): ConnState {
 function fallbackState(c: Connection): ConnState {
   if (c.status === "disconnected") return "disconnected";
   if (c.last_error === "reconnect_required") return "needs_reconnection";
-  if (c.last_error || c.open_errors > 0 || !c.last_success_at) return "update_delayed";
+  if (c.last_error || !c.last_success_at) return "update_delayed";
+  if (c.open_errors > 0) return "needs_review";
   return "connected";
 }
 

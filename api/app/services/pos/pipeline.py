@@ -30,6 +30,9 @@ from ...cleaning.arabic import match_key
 from . import adapter, dedup, identity, model, sync_logic, registry
 
 AMMAN = model.AMMAN
+# Seconds a queued pass may spend reading before it hands back a checkpoint. Well
+# inside the worker's lease, with the rest left for writing what was read.
+READ_BUDGET = 45
 
 # قناة البيع الافتراضية لكل مزوّد (تُكتب في sales.channel للتحليلات الموحّدة).
 _DEFAULT_CHANNEL = {"demo": "in_store", "lab_pos": "in_store", "lab_web": "online"}
@@ -111,13 +114,16 @@ async def _adapter_for(connection, org_id):
         token = await loyverse_oauth.access_token(connection, org_id)
         return loyverse.LoyverseAdapter(token, connection.get('config') or {},
                                         before_request=reserve_request,
-                                        single_window=bool(connection.get('_queue_lease')))
+                                        budget_seconds=READ_BUDGET if connection.get('_queue_lease') else None)
     if connection['provider_code'] == 'woocommerce':
         from . import woocommerce, woocommerce_auth
         creds = await woocommerce_auth.credentials(connection, org_id)
         cfg = connection.get('config') or {}
+        # The address is where the store is today; account_ref is who it is.
         return woocommerce.WooCommerceAdapter(cfg.get('origin') or creds['origin'],
-                                             creds['consumer_key'], creds['consumer_secret'], cfg)
+                                             creds['consumer_key'], creds['consumer_secret'], cfg,
+                                             store_id=connection['account_ref'],
+                                             budget_seconds=READ_BUDGET if connection.get('_queue_lease') else None)
     if connection['provider_code'] == 'lab_web' and (connection.get('config') or {}).get('store_api_key'):
         from . import store_key
         from .adapter import SourceTemporaryError
@@ -333,10 +339,12 @@ async def _apply_sale(c, org_id: str, connection_id: str, ev: "model.Event",
     sid = uuid.uuid4()
     await c.execute(
         """insert into sales(id,org_id,branch_id,employee_id,customer_id,invoice_number,sold_at,
-                             subtotal,discount,tax,total,payment_method,status,pos_connection_id,channel)
-           values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)""",
+                             subtotal,discount,tax,total,payment_method,status,pos_connection_id,channel,
+                             shipping,fees,charges_tax)
+           values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)""",
         sid, org_id, branch_id, emp_id, cust_id, sale.invoice_number, sold_at,
-        sale.subtotal(), sale.discount, sale.tax, sale.total(), sale.payment_method, status, connection_id, channel)
+        sale.subtotal(), sale.discount, sale.tax, sale.total(), sale.payment_method, status, connection_id, channel,
+        model.q3(sale.shipping), model.q3(sale.fees), model.q3(sale.charges_tax))
     item_recs, inv_lines = [], []
     for line in sale.lines:
         # A source that states no cost states none for the catalogue either: passing
@@ -449,8 +457,16 @@ async def _process_event(c, p: dict, ev: "model.Event", counts, job_id) -> None:
         counts.record(action)
     except Exception as exc:
         p["resolver"].cache.clear()
-        counts.failed += 1
         message = str(exc) if isinstance(exc, (identity.Conflict, model.InvalidEvent)) else "event apply failed"
+        if await _already_answered(c, p, ev, message):
+            counts.record(sync_logic.SKIP_DUPLICATE)
+            return
+        if await _already_reported(c, p, ev, message):
+            # Tried again and still waiting for the same answer. The shop has been
+            # told once; the pass that asked again did not fail because of it.
+            counts.record(sync_logic.SKIP_DUPLICATE)
+        else:
+            counts.failed += 1
         error_id = await _record_error(c, org_id, connection_id, job_id, ev, message)
         if isinstance(exc, identity.Conflict):
             await c.execute(
@@ -460,6 +476,25 @@ async def _process_event(c, p: dict, ev: "model.Event", counts, job_id) -> None:
                    do update set kind=excluded.kind, reference_id=excluded.reference_id,
                                  reason=excluded.reason, sync_error_id=excluded.sync_error_id""",
                 org_id, connection_id, ev.type, ev.external_id, exc.kind, exc.reference_id, message, error_id)
+
+
+async def _already_reported(c, p: dict, ev: "model.Event", message: str) -> bool:
+    return bool(await c.fetchval(
+        """select 1 from pos_sync_errors where org_id=$1 and connection_id=$2 and event_type=$3
+             and external_id=$4 and error=$5 and status='open' limit 1""",
+        p["org_id"], p["connection_id"], ev.type, ev.external_id, message))
+
+
+async def _already_answered(c, p: dict, ev: "model.Event", reason: str) -> bool:
+    """Did the owner already look at this very question and set it aside?
+
+    The last few minutes are re-read on every pass, so without this a record the
+    owner chose to leave out came back as a fresh question minutes later.
+    """
+    return bool(await c.fetchval(
+        """select 1 from pos_conflicts where org_id=$1 and connection_id=$2 and event_type=$3
+             and external_id=$4 and reason=$5 and status='dismissed' limit 1""",
+        p["org_id"], p["connection_id"], ev.type, ev.external_id, reason))
 
 
 # --------------------------------------------------------------------------
@@ -710,6 +745,25 @@ def _proc_ctx(connection: dict, org_id: str, *, catalogue: bool = False) -> dict
 # --------------------------------------------------------------------------
 # المنسّق: تشغيل مزامنة كاملة لاتصال واحد.
 # --------------------------------------------------------------------------
+async def _retryable(org_id: str, connection: dict) -> list[str]:
+    """The sales of this connection that failed and that nobody has set aside.
+
+    A record that fails is reported and the checkpoint moves on, so a sale naming
+    a product IDRAK had not read yet stayed out for good once the product arrived.
+    """
+    if connection["provider_code"] not in ("woocommerce", "loyverse"):
+        return []
+    rows = await db.fetch(
+        """select e.external_id, max(e.created_at) latest from pos_sync_errors e
+           where e.org_id=$1 and e.connection_id=$2 and e.status='open'
+             and e.event_type in ('sale','refund') and e.external_id is not null
+             and not exists (select 1 from pos_conflicts k where k.connection_id=e.connection_id
+                               and k.external_id=e.external_id and k.event_type=e.event_type
+                               and k.status='dismissed')
+           group by 1 order by 2 desc limit 50""", org_id, connection["id"])
+    return [r["external_id"] for r in rows]
+
+
 async def run_sync(org_id: str, user_id: str | None, connection: dict,
                    trigger: str = "manual", initial: bool = False) -> dict:
     connection_id = str(connection["id"])
@@ -731,7 +785,8 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
             events = list(await anyio.to_thread.run_sync(adp.initial_events))
             next_cursor = {"initial_done": True, "round": 0}
         else:
-            ac = AdapterContext(org_id=org_id, config=connection.get("config") or {}, cursor=ctx_cursor)
+            ac = AdapterContext(org_id=org_id, config=connection.get("config") or {}, cursor=ctx_cursor,
+                                retry=await _retryable(org_id, connection))
             events, next_cursor = await anyio.to_thread.run_sync(lambda: adp.fetch_changes(ac))
     except (SourceAuthError, SourceTemporaryError) as exc:
         # Source refused or was unavailable: nothing imported, cursor NOT advanced.
@@ -770,6 +825,8 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
             connection_id, next_cursor, org_id)
         return {"job_id": None, "status": "success", "imported": 0, "updated": 0, "skipped": 0, "failed": 0}
 
+    if connection["provider_code"] == "woocommerce":
+        events = await _changed_balances(org_id, connection, events)
     counts = sync_logic.SyncCounts()
     # A window, its attempt history and its checkpoint commit or roll back together.
     async with db.transaction() as c:
@@ -823,6 +880,16 @@ async def apply_events(org_id: str, connection: dict, events: list, *,
     if not events and not cursor_patch:
         return {"job_id": None, "status": "success", **counts.as_dict()}
     from . import jobs
+    if not events and trigger == "scheduled":
+        # Looked, and nothing had changed. Note when, without filling the shop's
+        # history with a line that says so every few minutes.
+        async with db.transaction() as c:
+            await jobs.check_lease(c, connection)
+            await c.execute(
+                """update pos_connections set cursor = coalesce(cursor,'{}'::jsonb) || $2::jsonb, updated_at=now()
+                   where id=$1 and org_id=$3 and status<>'disconnected'""",
+                connection_id, cursor_patch, org_id)
+        return {"job_id": None, "status": "success", **counts.as_dict()}
     pctx = _proc_ctx(connection, org_id, catalogue=catalogue)
     cursor = connection.get("cursor") or {}
     async with db.transaction() as c:
@@ -839,7 +906,7 @@ async def apply_events(org_id: str, connection: dict, events: list, *,
             # Only this stream's keys move; the receipt checkpoint is untouched.
             await c.execute(
                 """update pos_connections set cursor = coalesce(cursor,'{}'::jsonb) || $2::jsonb,
-                          last_sync_at=now(), updated_at=now()
+                          updated_at=now()
                    where id=$1 and org_id=$3 and status<>'disconnected'""",
                 connection_id, cursor_patch, org_id)
         await c.execute(
@@ -957,6 +1024,18 @@ async def _record_error(c, org_id, connection_id, job_id, ev: "model.Event", mes
                    "payload": ev.payload.canonical() if hasattr(ev.payload, "canonical") else None}
     except Exception:
         payload = {"type": getattr(ev, "type", None), "external_id": getattr(ev, "external_id", None)}
+    # One record, one open error: a retry that fails again is the same problem
+    # seen again, and counting it twice told the shop it had more than it does.
+    again = await c.fetchval(
+        """update pos_sync_errors set payload=$5, error=$6, job_id=$7
+           where id = (select id from pos_sync_errors
+                        where org_id=$1 and connection_id=$2 and event_type is not distinct from $3
+                          and external_id is not distinct from $4 and status='open'
+                        order by created_at limit 1)
+           returning id""",
+        org_id, connection_id, getattr(ev, "type", None), getattr(ev, "external_id", None), payload, message, job_id)
+    if again:
+        return again
     return await c.fetchval(
         """insert into pos_sync_errors(org_id,connection_id,job_id,event_type,external_id,payload,error)
            values($1,$2,$3,$4,$5,$6,$7) returning id""",
@@ -1022,10 +1101,15 @@ async def run_stream(org_id: str, connection: dict, stream: str,
                                      cursor=connection.get("cursor") or {})
         fetch = adp.fetch_catalog if stream == "catalog" else adp.fetch_inventory
         events, cursor_patch = await anyio.to_thread.run_sync(lambda: fetch(ctx))
+        fetched = len(events)
+        if stream == "inventory":
+            events = await _changed_balances(org_id, connection, events)
+        else:
+            await _remember_store(org_id, connection, adp)
         result = await apply_events(org_id, connection, list(events), cursor_patch=cursor_patch,
                                     trigger=trigger,
                                     catalogue=(stream == "catalog"), audit=f"pos.{stream}_sync")
-        return {**result, "fetched": len(events)}
+        return {**result, "fetched": fetched}
     if connection["provider_code"] != "loyverse":
         return {"status": "skipped", "error": "unsupported_provider"}
     granted = await loyverse_oauth.granted_for(connection["account_ref"], str(connection["org_id"]))
@@ -1033,8 +1117,12 @@ async def run_stream(org_id: str, connection: dict, stream: str,
     if missing:
         return {"status": "skipped", "error": "reconsent_required", "missing": list(missing)}
     adp = await _adapter_for(connection, org_id)
-    ctx = adapter.AdapterContext(org_id=org_id, config=connection.get("config") or {},
-                                 cursor=connection.get("cursor") or {})
+    cursor = dict(connection.get("cursor") or {})
+    if stream == "inventory" and await _balances_now_known(org_id, connection):
+        # Loyverse serves only balances that changed since the checkpoint, so one
+        # that failed is never offered again. Read them all once.
+        cursor.pop("inventory_updated_at_min", None)
+    ctx = adapter.AdapterContext(org_id=org_id, config=connection.get("config") or {}, cursor=cursor)
     fetch = adp.fetch_catalog if stream == "catalog" else adp.fetch_inventory
     events, cursor_patch = await anyio.to_thread.run_sync(lambda: fetch(ctx))
     if stream == "catalog":
@@ -1046,6 +1134,56 @@ async def run_stream(org_id: str, connection: dict, stream: str,
                                 trigger=trigger,
                                 catalogue=(stream == "catalog"), audit=f"pos.{stream}_sync")
     return {**result, "fetched": len(events)}
+
+
+async def _balances_now_known(org_id: str, connection: dict) -> bool:
+    """Is there a balance that failed for want of a product IDRAK now has?"""
+    return bool(await db.fetchval(
+        """select 1 from pos_sync_errors e
+           join pos_entity_map m on m.org_id=e.org_id and m.connection_id=e.connection_id
+                and m.kind='product' and m.external_id=split_part(e.external_id, ':', 1)
+           where e.org_id=$1 and e.connection_id=$2 and e.event_type='inventory' and e.status='open'
+           limit 1""", org_id, connection["id"]))
+
+
+async def _changed_balances(org_id: str, connection: dict, events: list) -> list:
+    """Only the balances that differ from what IDRAK shows for that product.
+
+    A store states every balance on every pass, stamped with the moment it was
+    read, so each one looked new and was written again. Comparing with the level
+    itself costs one query, writes nothing when nothing moved, and puts right a
+    level that drifted, which comparing with the last message would not.
+    """
+    if not events:
+        return []
+    rows = await db.fetch(
+        """select r.external_id, il.quantity::text quantity from pos_source_records r
+           join inventory_levels il on il.org_id=r.org_id and il.id=nullif(r.internal_id::text,'')::uuid
+           where r.org_id=$1 and r.provider_code=$2 and r.account_ref=$3 and r.entity='inventory_levels'
+             and r.connection_id=$4
+             and not exists (select 1 from pos_sync_errors e where e.connection_id=$4
+                               and e.external_id=r.external_id and e.status='open')""",
+        org_id, connection["provider_code"], connection["account_ref"], connection["id"])
+    held = {r["external_id"]: Decimal(r["quantity"]) for r in rows}
+    return [ev for ev in events
+            if ev.type != model.EVENT_INVENTORY or held.get(ev.external_id) != model.q3(ev.payload.delta)]
+
+
+async def _remember_store(org_id: str, connection: dict, adp) -> None:
+    """Note who the store is, for connections made before IDRAK asked."""
+    if (connection.get("config") or {}).get("store_uuid"):
+        return
+    import anyio
+    from .adapter import SourceAuthError, SourceTemporaryError
+    try:
+        who = await anyio.to_thread.run_sync(adp.client.identity)
+    except (SourceAuthError, SourceTemporaryError):
+        return
+    if who.get("store_uuid"):
+        await db.execute(
+            """update pos_connections set config = coalesce(config,'{}'::jsonb) || $3::jsonb
+               where id=$1 and org_id=$2""", connection["id"], org_id,
+            {k: v for k, v in who.items() if v})
 
 
 async def refresh_stores(org_id: str, connection: dict, adp) -> dict:

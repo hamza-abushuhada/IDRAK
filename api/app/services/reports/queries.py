@@ -3,8 +3,8 @@
 Nothing here invents a formula. Every sum goes through `services.salesnet`:
 `SIGN` to make a return document subtract, `COUNTED` to keep voids out,
 `NET_LINE` / `LINE_PROFIT` to allocate a sale's net revenue across its lines
-exactly once whichever writer produced them, `SALE_PROFIT` where the query
-walks sales. Read services/salesnet.py before changing a line of this file.
+exactly once whichever writer produced them, `SALE_MONEY` with `GROUP_PROFIT`
+where the query walks sales. Read services/salesnet.py before changing a line of this file.
 
 Every function takes the organisation first and splices nothing but whitelisted
 fragments into SQL; ids and dates are always bound parameters.
@@ -26,12 +26,12 @@ async def daily_series(org_id: str, start: dt.date, end: dt.date, branch_id: str
     bf, ba = _bf(branch_id, 4)
     return await db.fetch(f"""
         select amman_date(s.sold_at) d,
-               sum(s.total*{N.SIGN}) revenue,
+               sum({N.NET_SALE}*{N.SIGN}) revenue,
                count(*) filter (where s.status='completed') tx,
-               sum({N.SIGN}*{N.SALE_PROFIT}) profit,
-               coalesce(sum(s.total) filter (where s.status='returned'),0) returns_value,
-               coalesce(sum(s.discount) filter (where s.status='completed'),0) discounts
-        from sales s
+               {N.GROUP_PROFIT} profit,
+               coalesce(sum({N.NET_SALE}) filter (where s.status='returned'),0) returns_value,
+               coalesce(sum(sm.discount) filter (where s.status='completed'),0) discounts
+        from sales s cross join lateral {N.SALE_MONEY}
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
         group by 1 order by 1""", org_id, start, end, *ba)
 
@@ -41,12 +41,12 @@ async def monthly_series(org_id: str, start: dt.date, end: dt.date, branch_id: s
     bf, ba = _bf(branch_id, 4)
     return await db.fetch(f"""
         select to_char(date_trunc('month', amman_date(s.sold_at)), 'YYYY-MM') d,
-               sum(s.total*{N.SIGN}) revenue,
+               sum({N.NET_SALE}*{N.SIGN}) revenue,
                count(*) filter (where s.status='completed') tx,
-               sum({N.SIGN}*{N.SALE_PROFIT}) profit,
-               coalesce(sum(s.total) filter (where s.status='returned'),0) returns_value,
-               coalesce(sum(s.discount) filter (where s.status='completed'),0) discounts
-        from sales s
+               {N.GROUP_PROFIT} profit,
+               coalesce(sum({N.NET_SALE}) filter (where s.status='returned'),0) returns_value,
+               coalesce(sum(sm.discount) filter (where s.status='completed'),0) discounts
+        from sales s cross join lateral {N.SALE_MONEY}
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
         group by 1 order by 1""", org_id, start, end, *ba)
 
@@ -54,7 +54,7 @@ async def monthly_series(org_id: str, start: dt.date, end: dt.date, branch_id: s
 async def products(org_id: str, start: dt.date, end: dt.date, branch_id: str | None = None,
                    limit: int = 100, offset: int = 0, order: str = "revenue") -> list[dict]:
     """Per-product money for the window. `order` is whitelisted, never user text."""
-    col = {"revenue": "revenue desc", "profit": "profit desc", "qty": "qty desc",
+    col = {"revenue": "revenue desc", "profit": "profit desc nulls last", "qty": "qty desc",
            "margin": "margin asc nulls last", "name": "name asc"}[order]
     bf, ba = _bf(branch_id, 4)
     n = 4 + len(ba)
@@ -62,10 +62,9 @@ async def products(org_id: str, start: dt.date, end: dt.date, branch_id: str | N
         select p.id, p.name, p.name_ar, c.name category, c.name_ar category_ar,
                sum(si.quantity*{N.SIGN}) qty,
                sum({N.NET_LINE}*{N.SIGN}) revenue,
-               sum(si.unit_cost*si.quantity*{N.SIGN}) cogs,
+               sum(si.unit_cost*si.quantity*{N.SIGN}) filter (where {N.KNOWN_COST}) cogs,
                sum({N.LINE_PROFIT}*{N.SIGN}) profit,
-               case when sum({N.NET_LINE}*{N.SIGN}) > 0
-                    then 100*sum({N.LINE_PROFIT}*{N.SIGN})/sum({N.NET_LINE}*{N.SIGN}) end margin,
+               {N.LINE_MARGIN} margin,
                count(*) filter (where si.unit_cost > si.unit_price and s.status='completed') below_cost_lines
         from sale_items si
         join sales s on s.id=si.sale_id
@@ -91,31 +90,39 @@ async def categories(org_id: str, start: dt.date, end: dt.date, branch_id: str |
         select coalesce(c.name,'(uncategorised)') name, c.name_ar,
                sum(si.quantity*{N.SIGN}) qty,
                sum({N.NET_LINE}*{N.SIGN}) revenue,
-               sum(si.unit_cost*si.quantity*{N.SIGN}) cogs,
+               sum(si.unit_cost*si.quantity*{N.SIGN}) filter (where {N.KNOWN_COST}) cogs,
                sum({N.LINE_PROFIT}*{N.SIGN}) profit,
-               case when sum({N.NET_LINE}*{N.SIGN}) > 0
-                    then 100*sum({N.LINE_PROFIT}*{N.SIGN})/sum({N.NET_LINE}*{N.SIGN}) end margin
+               {N.LINE_MARGIN} margin
         from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id
         left join categories c on c.id=p.category_id
         join {N.line_gross()} lg on lg.sale_id=si.sale_id
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
-        group by 1,2 order by revenue desc""", org_id, start, end, *ba)
+        group by 1,2
+        union all
+        -- a refund given as an amount names no product: its own line, so the
+        -- categories still add up to net sales
+        select 'Refunds without a product', 'مرتجعات بمبلغ بلا صنف', null, sum({N.NET_SALE}*{N.SIGN}), null, null, null
+        from sales s where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
+          and not exists (select 1 from sale_items si where si.sale_id=s.id) having sum({N.NET_SALE}*{N.SIGN}) <> 0
+        order by revenue desc""", org_id, start, end, *ba)
 
 
 async def branches(org_id: str, start: dt.date, end: dt.date) -> list[dict]:
     """Every branch of the business, including one that sold nothing."""
     return await db.fetch(f"""
         select b.id, b.name, b.name_ar, b.city,
-               coalesce(sum(s.total*{N.SIGN}),0) revenue,
-               coalesce(sum({N.SIGN}*{N.SALE_PROFIT}),0) profit,
+               coalesce(sum({N.NET_SALE}*{N.SIGN}),0) revenue,
+               {N.GROUP_PROFIT} profit,
+               {N.GROUP_COSTED} costed,
                count(*) filter (where s.status='completed') tx,
-               coalesce(sum(s.total) filter (where s.status='returned'),0) returns_value,
+               coalesce(sum({N.NET_SALE}) filter (where s.status='returned'),0) returns_value,
                count(*) filter (where s.status='returned') returns,
-               coalesce(sum(s.discount) filter (where s.status='completed'),0) discounts,
-               coalesce(sum(s.total) filter (where s.status='completed'),0) gross_sales
+               coalesce(sum(sm.discount) filter (where s.status='completed'),0) discounts,
+               coalesce(sum({N.NET_SALE}) filter (where s.status='completed'),0) gross_sales
         from branches b
         left join sales s on s.branch_id=b.id and s.org_id=b.org_id and {N.COUNTED}
               and amman_date(s.sold_at) between $2 and $3
+        left join lateral {N.SALE_MONEY} on s.id is not null
         where b.org_id=$1 group by 1,2,3,4 order by revenue desc""", org_id, start, end)
 
 
@@ -127,11 +134,11 @@ async def employees(org_id: str, start: dt.date, end: dt.date, branch_id: str | 
         select e.id, e.full_name name, e.full_name_ar name_ar, e.job_title,
                b.name branch, b.name_ar branch_ar,
                count(*) filter (where s.status='completed') tx,
-               coalesce(sum(s.total*{N.SIGN}),0) revenue,
-               coalesce(sum(s.total) filter (where s.status='completed'),0) gross_sales,
-               coalesce(sum(s.discount) filter (where s.status='completed'),0) discounts,
+               coalesce(sum({N.NET_SALE}*{N.SIGN}),0) revenue,
+               coalesce(sum({N.NET_SALE}) filter (where s.status='completed'),0) gross_sales,
+               coalesce(sum({N.SALE_DISCOUNT}) filter (where s.status='completed'),0) discounts,
                count(*) filter (where s.status='returned') returns,
-               coalesce(sum(s.total) filter (where s.status='returned'),0) returns_value,
+               coalesce(sum({N.NET_SALE}) filter (where s.status='returned'),0) returns_value,
                count(*) filter (where s.status='void') voids
         from sales s join employees e on e.id=s.employee_id
         left join branches b on b.id=e.branch_id
@@ -144,7 +151,7 @@ async def unattributed_sales(org_id: str, start: dt.date, end: dt.date, branch_i
     bf, ba = _bf(branch_id, 4)
     return await db.fetchrow(f"""
         select count(*) filter (where s.status='completed') tx,
-               coalesce(sum(s.total*{N.SIGN}),0) revenue
+               coalesce(sum({N.NET_SALE}*{N.SIGN}),0) revenue
         from sales s where s.org_id=$1 and {N.COUNTED}
           and amman_date(s.sold_at) between $2 and $3 and s.employee_id is null {bf}""",
         org_id, start, end, *ba)
@@ -157,11 +164,13 @@ async def customers(org_id: str, start: dt.date, end: dt.date, branch_id: str | 
     return await db.fetch(f"""
         select c.id, c.full_name name, c.full_name_ar name_ar, c.city, c.first_seen,
                count(*) filter (where s.status='completed') orders,
-               coalesce(sum(s.total*{N.SIGN}),0) spend,
-               coalesce(sum({N.SIGN}*{N.SALE_PROFIT}),0) profit,
+               coalesce(sum({N.NET_SALE}*{N.SIGN}),0) spend,
+               {N.GROUP_PROFIT} profit,
+               {N.GROUP_COSTED} costed,
                min(amman_date(s.sold_at)) first_in_period,
                max(amman_date(s.sold_at)) last_in_period
         from sales s join customers c on c.id=s.customer_id
+        cross join lateral {N.SALE_MONEY}
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
         group by 1,2,3,4,5 order by spend desc limit ${n}""", org_id, start, end, *ba, limit)
 
@@ -174,9 +183,9 @@ async def customer_totals(org_id: str, start: dt.date, end: dt.date, branch_id: 
                    where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf})
         select (select count(distinct customer_id) from s where customer_id is not null and status='completed') known,
                (select count(*) from s where customer_id is not null and status='completed') known_tx,
-               (select coalesce(sum(total*sg),0) from s where customer_id is not null) known_revenue,
+               (select coalesce(sum((total-tax)*sg),0) from s where customer_id is not null) known_revenue,
                (select count(*) from s where customer_id is null and status='completed') anon_tx,
-               (select coalesce(sum(total*sg),0) from s where customer_id is null) anon_revenue,
+               (select coalesce(sum((total-tax)*sg),0) from s where customer_id is null) anon_revenue,
                (select count(distinct c.id) from customers c
                  where c.org_id=$1 and exists (select 1 from s where s.customer_id=c.id)
                    and c.first_seen is not null and c.first_seen between $2 and $3) new_customers,
@@ -226,10 +235,11 @@ async def channels(org_id: str, start: dt.date, end: dt.date, branch_id: str | N
     return await db.fetch(f"""
         select coalesce(s.channel,'unknown') channel,
                count(*) filter (where s.status='completed') tx,
-               coalesce(sum(s.total*{N.SIGN}),0) revenue,
-               coalesce(sum({N.SIGN}*{N.SALE_PROFIT}),0) profit,
+               coalesce(sum({N.NET_SALE}*{N.SIGN}),0) revenue,
+               {N.GROUP_PROFIT} profit,
+               {N.GROUP_COSTED} costed,
                count(*) filter (where s.status='returned') returns
-        from sales s where s.org_id=$1 and {N.COUNTED}
+        from sales s cross join lateral {N.SALE_MONEY} where s.org_id=$1 and {N.COUNTED}
           and amman_date(s.sold_at) between $2 and $3 {bf}
         group by 1 order by revenue desc""", org_id, start, end, *ba)
 
@@ -244,10 +254,12 @@ async def sources(org_id: str, start: dt.date, end: dt.date, branch_id: str | No
                     else 'manual' end source,
                coalesce(pc.provider_code, '') provider,
                count(*) filter (where s.status='completed') tx,
-               coalesce(sum(s.total*{N.SIGN}),0) revenue,
-               coalesce(sum({N.SIGN}*{N.SALE_PROFIT}),0) profit
+               coalesce(sum({N.NET_SALE}*{N.SIGN}),0) revenue,
+               {N.GROUP_PROFIT} profit,
+               {N.GROUP_COSTED} costed
         from sales s
         left join pos_connections pc on pc.id=s.pos_connection_id
+        cross join lateral {N.SALE_MONEY}
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
         group by 1,2 order by revenue desc""", org_id, start, end, *ba)
 
@@ -257,7 +269,7 @@ async def payment_methods(org_id: str, start: dt.date, end: dt.date, branch_id: 
     return await db.fetch(f"""
         select coalesce(s.payment_method,'other') method,
                count(*) filter (where s.status='completed') tx,
-               coalesce(sum(s.total*{N.SIGN}),0) revenue
+               coalesce(sum({N.NET_SALE}*{N.SIGN}),0) revenue
         from sales s where s.org_id=$1 and {N.COUNTED}
           and amman_date(s.sold_at) between $2 and $3 {bf}
         group by 1 order by revenue desc""", org_id, start, end, *ba)
@@ -270,8 +282,9 @@ async def returns_by_product(org_id: str, start: dt.date, end: dt.date,
     return await db.fetch(f"""
         select p.id, p.name, p.name_ar,
                sum(si.quantity) qty,
-               sum(si.line_total) value
+               sum({N.NET_LINE}) value
         from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id
+        join {N.line_gross()} lg on lg.sale_id=si.sale_id
         where s.org_id=$1 and s.status='returned' and amman_date(s.sold_at) between $2 and $3 {bf}
         group by 1,2,3 order by value desc limit ${n}""", org_id, start, end, *ba, limit)
 
@@ -306,9 +319,9 @@ async def missing_cost(org_id: str, start: dt.date, end: dt.date, branch_id: str
     anywhere is computed from it."""
     bf, ba = _bf(branch_id, 4)
     return await db.fetchrow(f"""
-        select count(*) filter (where si.unit_cost = 0 or not si.cost_known) lines_without_cost,
+        select count(*) filter (where not {N.KNOWN_COST}) lines_without_cost,
                count(*) total_lines,
-               coalesce(sum({N.NET_LINE}) filter (where si.unit_cost = 0 or not si.cost_known),0) revenue_without_cost
+               coalesce(sum({N.NET_LINE}) filter (where not {N.KNOWN_COST}),0) revenue_without_cost
         from sale_items si join sales s on s.id=si.sale_id
         join {N.line_gross()} lg on lg.sale_id=si.sale_id
         where s.org_id=$1 and s.status='completed'
@@ -323,6 +336,7 @@ async def inventory_summary(org_id: str, branch_id: str | None = None) -> dict:
     return await db.fetchrow(f"""
         select coalesce(sum(il.quantity),0) units,
                coalesce(sum(il.quantity*p.cost),0) value,
+               coalesce(sum(il.quantity) filter (where il.quantity > 0 and coalesce(p.cost,0) = 0),0) uncosted_units,
                count(*) filter (where il.quantity > 0) lines_in_stock,
                count(*) filter (where il.quantity <= 0) lines_out,
                count(*) filter (where il.quantity > 0 and il.quantity <= p.reorder_level) lines_low,
@@ -345,8 +359,8 @@ async def inventory_lines(org_id: str, branch_id: str | None = None, kind: str =
     return await db.fetch(f"""
         select p.id, p.name, p.name_ar, p.sku, c.name category, c.name_ar category_ar,
                b.name branch, b.name_ar branch_ar,
-               il.quantity, p.cost, p.price, p.reorder_level,
-               il.quantity*p.cost value
+               il.quantity, nullif(p.cost,0) cost, p.price, p.reorder_level,
+               il.quantity*nullif(p.cost,0) value
         from inventory_levels il
         join products p on p.id=il.product_id
         join branches b on b.id=il.branch_id

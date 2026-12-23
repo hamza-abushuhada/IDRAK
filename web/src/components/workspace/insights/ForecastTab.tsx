@@ -8,7 +8,7 @@ import { date, num } from "@/lib/format";
 import { AskIdrak, ErrorBox, Money, N, Section, Stat, StatSkeleton, Table, useName } from "@/components/app/kit";
 import Chart, { INK, PALETTE, axisStyle } from "@/components/app/Chart";
 import { Badge, Card, Empty, Select, Skeleton, Tabs } from "@/components/ui";
-import { ChartSkeleton, PageSkeleton, oneOf, useParamState, useSetParams } from "@/components/insights/common";
+import { ChartSkeleton, PageSkeleton, forecastGap, oneOf, useParamState, useSetParams } from "@/components/insights/common";
 import type { Forecast } from "@/components/insights/types";
 
 const HORIZONS = ["30", "90", "180"] as const;
@@ -83,14 +83,19 @@ function ForecastScreen() {
           <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
             {!d ? [0, 1, 2, 3].map((i) => <StatSkeleton key={i} />) : (<>
               <RamadanCard d={d} />
-              <Stat label={tx("Expected next 30 days", "المتوقع بالـ 30 يوم الجاية")} value={<N v={d.next30_qty} />} hint={tx("units", "قطعة")} tone="terra" />
-              <Stat label={tx("Revenue next 30 days", "مبيعات الـ 30 يوم الجاية")} value={<Money v={d.next30_revenue} compact />} hint={tx(`at ~${num(d.unit_price, 3)} JD / unit`, `على متوسط ${num(d.unit_price, 3)} د.أ للقطعة`)} />
+              <Stat label={tx("Expected next 30 days", "المتوقع بالـ 30 يوم الجاية")} value={<N v={d.next30_qty} />} hint={d.sufficient ? tx("units", "قطعة") : tx("not enough history yet", "التاريخ مش كافي لسّا")} tone="terra" />
+              <Stat label={tx("Net sales next 30 days", "صافي مبيعات الـ 30 يوم الجاية")} value={<Money v={d.next30_revenue} compact />} hint={d.sufficient ? tx(`before tax, at ~${num(d.unit_price, 3)} JD / unit`, `قبل الضريبة، على متوسط ${num(d.unit_price, 3)} د.أ للقطعة`) : tx("not enough history yet", "التاريخ مش كافي لسّا")} />
               <Stat label={tx("Normal day today", "اليوم العادي هلأ")} value={<N v={d.avg_daily} d={1} />} hint={tx("units / day (last 4 weeks of your data)", "قطعة باليوم (آخر 4 أسابيع من بياناتك)")} />
             </>)}
           </div>
 
           <Section id="forecast-chart" className="mt-5" title={tx(`Daily units — ${scopeName}`, `الكمية اليومية — ${scopeName}`)}
             subtitle={tx("Solid: what you sold · dashed: forecast · band: likely range · shaded: Ramadan", "الخط المتصل: اللي انباع · المتقطع: المتوقع · الظل: المدى المحتمل · المظلل: رمضان")}>
+            {d && !d.sufficient && !!d.actual.length && (
+              <p className="mb-4 rounded-lg bg-saffron-soft/60 px-4 py-2.5 text-[13px] text-ink-2" role="note">
+                <span className="font-medium text-ink">{tx("Not enough sales history to forecast yet.", "تاريخ المبيعات مش كافي للتوقع لسّا.")}</span> {forecastGap(d.basis, tx)}
+              </p>
+            )}
             {d ? (d.actual.length ? <ForecastChart d={d} /> : <Empty title={tx("Not enough sales history yet", "ما في تاريخ مبيعات كافي لسّا")} body={tx("We need a few weeks of sales to forecast this.", "بنحتاج كم أسبوع مبيعات عشان نتوقع.")} />) : <ChartSkeleton height={320} />}
           </Section>
 
@@ -137,7 +142,7 @@ const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - D
 function RamadanCard({ d }: { d: Forecast }) {
   const tx = useTx();
   const n = d.ramadan_in_days;
-  const up = Math.round((d.uplift_ramadan - 1) * 100);
+  const up = Math.round(((d.uplift_ramadan ?? 1) - 1) * 100);
   return (
     <Card className="relative overflow-hidden px-5 py-4">
       <span className="absolute inset-y-0 start-0 w-1 bg-saffron" />

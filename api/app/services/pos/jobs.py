@@ -79,6 +79,13 @@ BACKGROUND_KINDS = MAINTENANCE_KINDS + STREAM_KINDS
 # A parked connection is re-admitted by maintenance at most this often. Bounded by
 # the daily schedule as well, so a faulting worker cannot spin.
 READMIT_AFTER = "6 hours"
+# How stale a connection must be before a scheduler tick queues it again. It has
+# to be clearly shorter than the time between ticks: at fifteen minutes, equal to
+# the tick itself, a shop synced ten seconds after one tick was "not due yet" at
+# the next, and every shop was in fact read only every second tick.
+DUE_AFTER = "4 minutes"
+# While somebody is looking at the app, how old the data may be before it asks.
+OPEN_APP_AFTER = "2 minutes"
 
 # What a spent retry budget leaves on the connection, by cause. Neither value is
 # a reconnect reason: the credentials are still good, so the merchant is told
@@ -261,7 +268,7 @@ async def schedule_due() -> int:
                ) latest on true
                where p.provider_code = any($1::text[]) and p.status='connected'
                  and p.config @> '{"auto_sync":true}'::jsonb
-                 and (p.last_sync_at is null or p.last_sync_at < now()-interval '15 minutes')
+                 and (p.last_sync_at is null or p.last_sync_at < now()-$2::text::interval)
                  and coalesce(latest.state,'') not in ('queued','leased')
                  and (latest.state='failed' and latest.last_error in ('lease_expired','worker_error')) is not true
                order by p.last_sync_at nulls first, p.id
@@ -271,7 +278,82 @@ async def schedule_due() -> int:
                select org_id, id, 'incremental', '{"trigger":"scheduled"}'::jsonb from due
                on conflict do nothing returning id
            )
-           select count(*) from inserted""", list(QUEUED_PROVIDERS))
+           select count(*) from inserted""", list(QUEUED_PROVIDERS), DUE_AFTER)
+
+
+async def enqueue_stale(org_id, *, older_than=OPEN_APP_AFTER) -> list[str]:
+    """Queue this business's own connections that have not been read lately.
+
+    Asked for by an open app, so a merchant looking at the dashboard is not
+    waiting for the platform's next tick. A connection already queued, running,
+    backing off or waiting for its owner is left exactly as it is.
+    """
+    rows = await db.fetch(
+        """with due as (
+               select p.org_id, p.id from pos_connections p
+               where p.org_id=$1 and p.provider_code = any($2::text[]) and p.status='connected'
+                 and p.config @> '{"auto_sync":true}'::jsonb
+                 and (p.last_sync_at is null or p.last_sync_at < now()-$3::text::interval)
+                 and not exists (
+                     select 1 from pos_jobs j where j.org_id=p.org_id and j.connection_id=p.id
+                       and j.kind in ('initial_import','incremental')
+                       and (j.state in ('queued','leased')
+                            or (j.state='failed' and j.updated_at > now()-interval '10 minutes')))
+               order by p.last_sync_at nulls first
+               for update of p skip locked limit 5
+           ), streams as (
+               insert into pos_jobs(org_id, connection_id, kind, payload)
+               select org_id, id, k, '{"trigger":"scheduled"}'::jsonb
+                 from due cross join unnest(array['catalog','inventory']) k
+               on conflict do nothing
+           )
+           insert into pos_jobs(org_id, connection_id, kind, payload)
+           select org_id, id, 'incremental', '{"trigger":"scheduled"}'::jsonb from due
+           on conflict do nothing returning connection_id""", org_id, list(QUEUED_PROVIDERS), older_than)
+    return [r["connection_id"] for r in rows]
+
+
+async def refresh(org_id, connection_id, *, budget_seconds: float = 170) -> dict:
+    """Work everything queued for one connection now, in the order it depends on.
+
+    The catalogue first, because a sale can only be filed under a product that
+    exists. Then the sales, window after window, until the history the owner asked
+    for is in: a first import used to stop at one window and leave the rest to the
+    scheduler, a few weeks of history every quarter of an hour. The stock last,
+    so what is shown is the balance after those sales.
+    """
+    started = time.monotonic()
+    await run_maintenance(1, 60, ("catalog",), org_id, connection_id)
+    windows, outcome = 0, {"status": "idle"}
+    while time.monotonic() - started < budget_seconds:
+        outcome = await run_one(org_id, connection_id)
+        if outcome["status"] != "queued":
+            break
+        windows += 1
+    await run_maintenance(1, 60, ("inventory",), org_id, connection_id)
+    return {"windows": windows, "status": outcome["status"]}
+
+
+async def drain(budget_seconds: float = 200, workers: int = 3) -> dict:
+    """Work the whole queue in one scheduler tick, several connections at a time.
+
+    Almost all of a pass is waiting for a merchant's own server, so taking the
+    connections one after another made each shop's freshness depend on how slow
+    the others were. The claims are fenced, so two workers never share a job.
+    """
+    async def together(run):
+        return await asyncio.gather(*(run() for _ in range(workers)))
+
+    started = time.monotonic()
+    left = lambda: max(0.0, budget_seconds - (time.monotonic() - started))  # noqa: E731
+    before = await together(lambda: run_maintenance(20, min(60, left()), ("catalog",)))
+    sales = await together(lambda: run_due(20, min(120, left())))
+    after = await together(lambda: run_maintenance(20, min(60, left()), ("inventory",)))
+    failed = sum(r["failed"] for r in sales)
+    states = {r["status"] for r in sales}
+    status = next((s for s in ("failed", "success", "retry") if s in states), "idle")
+    return {"processed": sum(r["processed"] for r in sales), "failed": failed, "status": status,
+            "streams": sum(r["processed"] for r in before + after)}
 
 
 async def cancel(c, org_id, connection_id):

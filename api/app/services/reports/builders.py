@@ -15,6 +15,7 @@ import datetime as dt
 
 from ... import db
 from .. import insights as I
+from .. import salesnet as N
 from . import queries as Q
 from .document import Chart, Col, Document, Kpi, Section, Table, t
 from .filters import Filters, delta_pct
@@ -30,6 +31,13 @@ GROSS_PROFIT_NOTE = t(
     "الربح هنا ربح إجمالي: صافي المبيعات ناقص تكلفة البضاعة المباعة. إدراك لا "
     "يحتفظ ببيانات الإيجار والرواتب والمصاريف والضرائب، فهذا ليس صافي ربح محاسبي.")
 
+# One definition of net sales, printed on every report that shows the figure.
+NET_SALES_NOTE = t(
+    "Net sales are after discounts and returns and BEFORE sales tax. Tax is collected for "
+    "the state, and delivery charges are shown apart, so neither is counted as sales.",
+    "صافي المبيعات بعد الخصومات والمرتجعات وقبل ضريبة المبيعات. الضريبة تُحصَّل لصالح "
+    "الدولة، ورسوم التوصيل تظهر وحدها، فلا تُحسب أي منهما ضمن المبيعات.")
+
 RETURNS_NOTE = t(
     "Net figures are after returns. A return is recorded as its own document, "
     "so it is subtracted once and never twice.",
@@ -40,9 +48,8 @@ def _cost_coverage_note(cur: dict) -> dict | None:
 
     A link to a platform that keeps no cost of goods — WooCommerce core keeps
     none — brings sales whose profit equals their revenue because nobody
-    recorded the cost, not because the sale was pure margin. The headline
-    already counts those lines, so this costs no extra query: it turns the count
-    into the sentence a merchant needs beside the number.
+    recorded the cost, not because the sale was pure margin. Those lines are left
+    out of profit and margin; this says how much of the business that is.
     """
     without = cur.get("lines_without_cost") or 0
     lines = cur.get("cost_lines") or 0
@@ -50,12 +57,16 @@ def _cost_coverage_note(cur: dict) -> dict | None:
         return None
     pct = 100 * without / lines
     revenue = float(cur.get("revenue_without_cost") or 0)
-    return t(f"Profit here is incomplete: {without:,} of {lines:,} sale lines ({pct:.1f}%) carry no "
-             f"recorded cost, covering JD {revenue:,.0f} of revenue. Profit and margin on those "
-             f"lines are overstated by whatever the goods actually cost. Sales and revenue are exact.",
-             f"الربح هنا ناقص: {without:,} من {lines:,} سطر بيع ({pct:.1f}%) بلا تكلفة مسجّلة، "
-             f"تغطي {revenue:,.0f} د.أ من الإيرادات. الربح والهامش على هذه السطور أعلى من الحقيقة "
-             f"بمقدار التكلفة غير المسجّلة. المبيعات والإيرادات دقيقة.")
+    if without >= lines:
+        return t(f"No cost is recorded for anything sold in this period, so profit and margin cannot be "
+                 f"worked out and are left blank. Add product costs to see them. Net sales are exact.",
+                 f"لا توجد تكلفة مسجّلة لأي صنف بيع في هذه الفترة، لذلك لا يمكن حساب الربح والهامش "
+                 f"وتُركا فارغين. أضف تكلفة الأصناف لتظهر. صافي المبيعات دقيق.")
+    return t(f"Profit and margin cover only the sales whose cost is recorded. {without:,} of {lines:,} sale "
+             f"lines ({pct:.1f}%, JD {revenue:,.0f} of sales) carry no cost and are left out of both. "
+             f"Net sales are exact.",
+             f"الربح والهامش يغطيان فقط المبيعات التي لها تكلفة مسجّلة. {without:,} من {lines:,} سطر بيع "
+             f"({pct:.1f}%، بقيمة {revenue:,.0f} د.أ) بلا تكلفة ولم تدخل في الحساب. صافي المبيعات دقيق.")
 
 
 HISTORICAL_COST_NOTE = t(
@@ -210,7 +221,7 @@ async def business_overview(org_id: str, f: Filters, **_) -> Document:
 
     best = brs[0] if brs else None
     d.summary = _overview_summary(cur, prev, f, best, monthly)
-    d.notes = [GROSS_PROFIT_NOTE, RETURNS_NOTE, HISTORICAL_COST_NOTE]
+    d.notes = [NET_SALES_NOTE, GROSS_PROFIT_NOTE, RETURNS_NOTE, HISTORICAL_COST_NOTE]
     nocost = _cost_coverage_note(cur)
     if nocost:
         d.notes.append(nocost)
@@ -250,12 +261,16 @@ def _no_sales_line(f: Filters) -> dict:
 
 def _overview_summary(cur, prev, f: Filters, best, monthly_leaks) -> list[dict]:
     rev = cur.get("revenue") or 0
-    pf = cur.get("profit") or 0
+    pf, mg = cur.get("profit"), cur.get("margin")
     dr = delta_pct(cur.get("revenue"), prev.get("revenue"))
-    out = [t(f"Net sales were JD {rev:,.0f} with a gross profit of JD {pf:,.0f} "
-             f"({(cur.get('margin') or 0):.1f}% margin) across {int(cur.get('tx') or 0):,} receipts.",
-             f"صافي المبيعات {rev:,.0f} د.أ بربح إجمالي {pf:,.0f} د.أ "
-             f"(هامش {(cur.get('margin') or 0):.1f}%) على {int(cur.get('tx') or 0):,} فاتورة.")]
+    if pf is None or mg is None:
+        out = [t(f"Net sales were JD {rev:,.0f} across {int(cur.get('tx') or 0):,} receipts.",
+                 f"صافي المبيعات {rev:,.0f} د.أ على {int(cur.get('tx') or 0):,} فاتورة.")]
+    else:
+        out = [t(f"Net sales were JD {rev:,.0f} with a gross profit of JD {pf:,.0f} "
+                 f"({mg:.1f}% margin) across {int(cur.get('tx') or 0):,} receipts.",
+                 f"صافي المبيعات {rev:,.0f} د.أ بربح إجمالي {pf:,.0f} د.أ "
+                 f"(هامش {mg:.1f}%) على {int(cur.get('tx') or 0):,} فاتورة.")]
     if dr is not None:
         word_en = "up" if dr >= 0 else "down"
         word_ar = "أعلى" if dr >= 0 else "أقل"
@@ -303,7 +318,11 @@ async def sales_performance(org_id: str, f: Filters, granularity: str = "day",
     d.kpis = [
         _kpi("gross_sales", t("Gross sales", "المبيعات الإجمالية"), cur["gross_sales"], prev.get("gross_sales")),
         _kpi("returns_value", t("Returns", "المرتجعات"), cur["returns_value"], prev.get("returns_value"), inverse=True),
-        _kpi("net_sales", t("Net sales", "صافي المبيعات"), cur["revenue"], prev.get("revenue")),
+        _kpi("net_sales", t("Net sales", "صافي المبيعات"), cur["revenue"], prev.get("revenue"),
+             note=t("Before tax, after discounts and returns", "قبل الضريبة وبعد الخصومات والمرتجعات")),
+        _kpi("tax", t("Sales tax collected", "ضريبة المبيعات المحصّلة"), cur["tax"], prev.get("tax")),
+        _kpi("collected", t("Total collected", "إجمالي المقبوض"), cur["collected"], prev.get("collected"),
+             note=t("Net sales plus tax, delivery and fees", "صافي المبيعات مع الضريبة والتوصيل والرسوم")),
         _kpi("discounts", t("Discounts", "الخصومات"), cur["discounts"], prev.get("discounts"), inverse=True),
         _kpi("tx", t("Receipts", "عدد الفواتير"), cur["tx"], prev.get("tx"), fmt="int"),
         _kpi("basket", t("Average basket", "متوسط السلة"), cur["basket"], prev.get("basket"), fmt="money3"),
@@ -373,7 +392,10 @@ async def sales_performance(org_id: str, f: Filters, granularity: str = "day",
           f"gives net sales of JD {_n(cur['revenue']):,.0f} over {f.period.days} days.",
           f"مبيعات إجمالية {_n(cur['gross_sales']):,.0f} د.أ ناقص مرتجعات {_n(cur['returns_value']):,.0f} د.أ "
           f"= صافي مبيعات {_n(cur['revenue']):,.0f} د.أ خلال {f.period.days} يوماً.")]
-    d.notes = [RETURNS_NOTE, GROSS_PROFIT_NOTE]
+    d.notes = [NET_SALES_NOTE, RETURNS_NOTE, GROSS_PROFIT_NOTE]
+    nocost = _cost_coverage_note(cur)
+    if nocost:
+        d.notes.append(nocost)
     return d.prune()
 
 
@@ -382,6 +404,8 @@ def _comparison_section(cur: dict, prev: dict, f: Filters) -> Section:
             ("gross_sales", t("Gross sales", "المبيعات الإجمالية"), "money"),
             ("returns_value", t("Returns", "المرتجعات"), "money"),
             ("discounts", t("Discounts", "الخصومات"), "money"),
+            ("tax", t("Sales tax collected", "ضريبة المبيعات المحصّلة"), "money"),
+            ("collected", t("Total collected", "إجمالي المقبوض"), "money"),
             ("profit", t("Gross profit", "الربح الإجمالي"), "money"),
             ("tx", t("Receipts", "الفواتير"), "int"),
             ("basket", t("Average basket", "متوسط السلة"), "money3")]
@@ -419,7 +443,7 @@ async def profitability(org_id: str, f: Filters, page: int = 1, **_) -> Document
     d.data_range = await _data_range(org_id)
     off = max(0, (page - 1) * PAGE_SIZE)
 
-    cur, prev, prods, n_prods, cats, brs, under, nocost = await asyncio.gather(
+    cur, prev, prods, n_prods, cats, brs, under = await asyncio.gather(
         I.headline(org_id, f.period.start, f.period.end, f.branch_id),
         I.headline(org_id, f.prev.start, f.prev.end, f.branch_id) if f.prev else _none_headline(),
         Q.products(org_id, f.period.start, f.period.end, f.branch_id, limit=PAGE_SIZE, offset=off, order="profit"),
@@ -427,13 +451,15 @@ async def profitability(org_id: str, f: Filters, page: int = 1, **_) -> Document
         Q.categories(org_id, f.period.start, f.period.end, f.branch_id),
         Q.branches(org_id, f.period.start, f.period.end),
         Q.below_cost(org_id, f.period.start, f.period.end, f.branch_id),
-        Q.missing_cost(org_id, f.period.start, f.period.end, f.branch_id),
     )
-    cogs = (cur["revenue"] or 0) - (cur["profit"] or 0)
-    prev_cogs = (prev.get("revenue") or 0) - (prev.get("profit") or 0) if prev else None
+    # Cost and profit are both of the sales that carry a cost, so the two add up to
+    # the revenue they came from; nothing costed means neither can be stated.
+    def _cogs(h):
+        return None if h.get("profit") is None else (h.get("costed_revenue") or 0) - h["profit"]
+    cogs, prev_cogs = _cogs(cur), _cogs(prev)
 
     d.kpis = [
-        _kpi("revenue", t("Net revenue", "صافي الإيرادات"), cur["revenue"], prev.get("revenue")),
+        _kpi("revenue", t("Net sales", "صافي المبيعات"), cur["revenue"], prev.get("revenue")),
         _kpi("cogs", t("Cost of goods sold", "تكلفة البضاعة المباعة"), cogs, prev_cogs, inverse=True),
         _kpi("gross_profit", t("Gross profit", "إجمالي الربح"), cur["profit"], prev.get("profit")),
         _kpi("margin", t("Gross margin", "هامش الربح"), cur["margin"], prev.get("margin"), fmt="pct"),
@@ -448,7 +474,7 @@ async def profitability(org_id: str, f: Filters, page: int = 1, **_) -> Document
         table=Table(
             columns=[Col("label", t("Product", "الصنف"), "text"),
                      Col("qty", t("Units", "الكمية"), "qty"),
-                     Col("revenue", t("Net revenue", "صافي الإيراد"), "money"),
+                     Col("revenue", t("Net sales", "صافي المبيعات"), "money"),
                      Col("cogs", t("Cost of goods", "تكلفة البضاعة"), "money"),
                      Col("profit", t("Gross profit", "إجمالي الربح"), "money"),
                      Col("margin", t("Margin", "الهامش"), "pct")],
@@ -461,7 +487,7 @@ async def profitability(org_id: str, f: Filters, page: int = 1, **_) -> Document
                         series=[{"name": t("Gross profit", "إجمالي الربح"),
                                  "data": [c["profit"] for c in cats[:12]], "format": "money"}]),
             table=Table(columns=[Col("label", t("Category", "الفئة"), "text"),
-                                 Col("revenue", t("Net revenue", "صافي الإيراد"), "money"),
+                                 Col("revenue", t("Net sales", "صافي المبيعات"), "money"),
                                  Col("cogs", t("Cost of goods", "تكلفة البضاعة"), "money"),
                                  Col("profit", t("Gross profit", "إجمالي الربح"), "money"),
                                  Col("margin", t("Margin", "الهامش"), "pct")],
@@ -469,11 +495,11 @@ async def profitability(org_id: str, f: Filters, page: int = 1, **_) -> Document
 
     if brs and not f.branch_id:
         for b in brs:
-            b["margin"] = (100 * b["profit"] / b["revenue"]) if b["revenue"] else None
+            b["margin"] = N.margin_pct(b["profit"], b["costed"])
         d.sections.append(Section(
             "by_branch", t("Profit by branch", "ربحية الفروع"),
             table=Table(columns=[Col("label", t("Branch", "الفرع"), "text"),
-                                 Col("revenue", t("Net revenue", "صافي الإيراد"), "money"),
+                                 Col("revenue", t("Net sales", "صافي المبيعات"), "money"),
                                  Col("profit", t("Gross profit", "إجمالي الربح"), "money"),
                                  Col("margin", t("Margin", "الهامش"), "pct")],
                         rows=_bilingual_rows(brs))))
@@ -492,21 +518,25 @@ async def profitability(org_id: str, f: Filters, page: int = 1, **_) -> Document
                                  Col("loss", t("Shortfall", "الفارق"), "money")],
                         rows=_bilingual_rows(under))))
 
-    d.summary = [_no_sales_line(f)] if _nothing_sold(cur) else [
-        t(f"Net revenue JD {_n(cur['revenue']):,.0f} less cost of goods JD {_n(cogs):,.0f} "
-          f"leaves a gross profit of JD {_n(cur['profit']):,.0f}, a {_n(cur['margin']):.1f}% margin.",
-          f"صافي الإيرادات {_n(cur['revenue']):,.0f} د.أ ناقص تكلفة البضاعة {_n(cogs):,.0f} د.أ "
-          f"= إجمالي ربح {_n(cur['profit']):,.0f} د.أ بهامش {_n(cur['margin']):.1f}%.")]
+    incomplete = _cost_coverage_note(cur)
+    if _nothing_sold(cur):
+        d.summary = [_no_sales_line(f)]
+    elif cogs is None or cur["margin"] is None:
+        d.summary = [incomplete or t("Profit cannot be worked out for this period.",
+                                     "لا يمكن حساب الربح لهذه الفترة.")]
+    else:
+        base = cur["costed_revenue"]
+        part_en = " with a recorded cost" if incomplete else ""
+        part_ar = " التي لها تكلفة مسجّلة" if incomplete else ""
+        d.summary = [
+            t(f"Net sales of JD {base:,.0f}{part_en} less cost of goods JD {cogs:,.0f} "
+              f"leave a gross profit of JD {cur['profit']:,.0f}, a {cur['margin']:.1f}% margin.",
+              f"صافي المبيعات{part_ar} {base:,.0f} د.أ ناقص تكلفة البضاعة {cogs:,.0f} د.أ "
+              f"= إجمالي ربح {cur['profit']:,.0f} د.أ بهامش {cur['margin']:.1f}%.")]
 
-    d.notes = [GROSS_PROFIT_NOTE, HISTORICAL_COST_NOTE, RETURNS_NOTE]
-    if nocost and nocost.get("lines_without_cost"):
-        n, total = nocost["lines_without_cost"], nocost["total_lines"] or 1
-        d.notes.append(t(f"{n:,} of {total:,} sale lines carry no cost ({100 * n / total:.1f}%), "
-                         f"covering JD {nocost['revenue_without_cost']:,.0f} of revenue. Profit on those "
-                         f"lines is overstated by whatever the goods actually cost.",
-                         f"{n:,} من {total:,} سطر بيع بلا تكلفة مسجّلة ({100 * n / total:.1f}%)، "
-                         f"تغطي {nocost['revenue_without_cost']:,.0f} د.أ من الإيرادات. الربح على هذه "
-                         f"السطور أعلى من الحقيقة بمقدار التكلفة غير المسجّلة."))
+    d.notes = [NET_SALES_NOTE, GROSS_PROFIT_NOTE, HISTORICAL_COST_NOTE, RETURNS_NOTE]
+    if incomplete:
+        d.notes.append(incomplete)
     d.add_unavailable(t("Operating expenses and net profit", "المصاريف التشغيلية وصافي الربح"),
                       t("Rent, wages, utilities and tax are not recorded in IDRAK, so a net "
                         "accounting profit cannot be produced from this data.",
@@ -540,8 +570,10 @@ async def inventory(org_id: str, f: Filters, stock_view: str = "all", page: int 
     d.kpis = [
         Kpi("units", t("Units on hand", "الكميات المتوفرة"), summary["units"], "qty"),
         Kpi("value", t("Stock value at cost", "قيمة المخزون بالتكلفة"), summary["value"], "money",
-            note=t("Quantity on hand × the product's current cost",
-                   "الكمية المتوفرة × تكلفة الصنف الحالية")),
+            note=(t("Quantity on hand × the product's current cost",
+                    "الكمية المتوفرة × تكلفة الصنف الحالية") if not summary.get("uncosted_units") else
+                  t(f"{summary['uncosted_units']:,.0f} units have no recorded cost and are not in this value",
+                    f"{summary['uncosted_units']:,.0f} قطعة بلا تكلفة مسجّلة وغير داخلة في هذه القيمة"))),
         Kpi("lines_out", t("Out of stock", "أصناف نافدة"), summary["lines_out"], "int", inverse=True),
         Kpi("lines_low", t("Low stock", "أصناف منخفضة"), summary["lines_low"], "int", inverse=True),
         Kpi("dead_value", t("Tied up in slow movers", "رأس مال في مخزون راكد"), round(dead_value, 3), "money",
@@ -597,8 +629,12 @@ async def inventory(org_id: str, f: Filters, stock_view: str = "all", page: int 
                 for g in reo["groups"][:25]]
         d.sections.append(Section(
             "reorder", t("Reorder suggestions", "توصيات إعادة الطلب"),
-            note=t("Based on the last 28 days of sales and 14 days of cover.",
-                   "محسوبة على مبيعات آخر 28 يوماً وتغطية 14 يوماً."),
+            note=(t("Based on the last 28 days of sales and 14 days of cover.",
+                    "محسوبة على مبيعات آخر 28 يوماً وتغطية 14 يوماً.") if reo.get("sufficient", True) else
+                  t(f"An early estimate: only {reo['history_days']} days of sales are on record, and the "
+                    f"pace is normally read from {reo['min_history_days']}.",
+                    f"تقدير أولي: المسجّل مبيعات {reo['history_days']} يوماً فقط، والمعدّل يُقرأ عادة من "
+                    f"{reo['min_history_days']} يوماً.")),
             table=Table(columns=[Col("label", t("Supplier", "المورد"), "text"),
                                  Col("lines", t("Items", "الأصناف"), "int"),
                                  Col("critical", t("Critical", "عاجلة"), "int"),
@@ -742,7 +778,7 @@ async def branch_performance(org_id: str, f: Filters, **_) -> Document:
     for b in brs:
         p = prev_by.get(str(b["id"]))
         b["basket"] = (b["gross_sales"] / b["tx"]) if b["tx"] else None
-        b["margin"] = (100 * b["profit"] / b["revenue"]) if b["revenue"] else None
+        b["margin"] = N.margin_pct(b["profit"], b["costed"])
         b["change"] = delta_pct(b["revenue"], p["revenue"]) if p else None
 
     d.kpis = [
@@ -791,7 +827,7 @@ async def branch_performance(org_id: str, f: Filters, **_) -> Document:
                          f"which is a real count of zero receipts, not missing data.",
                          f"{len(idle)} فرعاً لم تسجّل أي مبيعات في هذه الفترة وتظهر بصفر، وهو عدد فواتير "
                          f"صفري حقيقي وليس بيانات ناقصة."))
-    d.notes += [RETURNS_NOTE, GROSS_PROFIT_NOTE, HISTORICAL_COST_NOTE]
+    d.notes += [NET_SALES_NOTE, RETURNS_NOTE, GROSS_PROFIT_NOTE, HISTORICAL_COST_NOTE]
     nocost = _cost_coverage_note(cur)
     if nocost:
         d.notes.append(nocost)
@@ -1096,7 +1132,7 @@ async def sales_channels(org_id: str, f: Filters, **_) -> Document:
     _share(chans)
     for c in chans:
         c["label"] = CHANNEL_LABELS.get(c["channel"], t(c["channel"], c["channel"]))
-        c["margin"] = (100 * c["profit"] / c["revenue"]) if c["revenue"] else None
+        c["margin"] = N.margin_pct(c["profit"], c["costed"])
         p = prev_by.get(c["channel"])
         c["change"] = delta_pct(c["revenue"], p["revenue"]) if p else None
     _share(srcs)

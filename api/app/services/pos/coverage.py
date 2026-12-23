@@ -29,11 +29,12 @@ KINDS = ('sales', 'catalog', 'inventory', 'cost', 'customers', 'employees', 'exp
 # 'no' (the platform does not provide it at all — never rendered as zero).
 YES, PARTIAL, NO = 'yes', 'partial', 'no'
 
-# The four client-facing states (TECHNICAL_DESIGN §9), in the order they are
+# The client-facing states (TECHNICAL_DESIGN §9), in the order they are
 # checked: the most actionable wins, because a merchant can only act on one thing.
 RECONNECT = 'needs_reconnection'
 SYNCING = 'syncing'
 DELAYED = 'update_delayed'
+REVIEW = 'needs_review'
 CONNECTED = 'connected'
 DISCONNECTED = 'disconnected'
 
@@ -212,7 +213,7 @@ def state(conn: dict, *, running: bool = False, open_errors: int = 0,
         return RECONNECT
     if running:
         return SYNCING
-    if error or open_errors:
+    if error:
         return DELAYED
     if sync_health(conn, job, permissions)['health'] == SYNC_STOPPED:
         # The column may not carry it -- a window that died before this was
@@ -231,6 +232,11 @@ def state(conn: dict, *, running: bool = False, open_errors: int = 0,
             last = last.replace(tzinfo=dt.timezone.utc)
         if (moment - last) > dt.timedelta(hours=FRESHNESS_HOURS):
             return DELAYED
+    if open_errors:
+        # Everything is arriving on time and some of it is waiting for an answer.
+        # That is not a late sync, and calling it one sent the shop to check a
+        # connection that had nothing wrong with it.
+        return REVIEW
     return CONNECTED
 
 

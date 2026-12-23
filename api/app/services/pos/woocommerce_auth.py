@@ -320,6 +320,104 @@ async def store_currency(client) -> str:
     return ''
 
 
+def _same_site(a, b) -> bool:
+    return bool(a) and bool(b) and a.split('://')[-1] == b.split('://')[-1]
+
+
+async def _still_there(connection: dict, org_id: str, transport=None) -> dict | None:
+    """Who answers today at the address an existing connection uses, or None."""
+    import anyio
+    client = None
+    try:
+        creds = await credentials(connection, org_id)
+        client = woocommerce.Client((connection.get('config') or {}).get('origin') or creds['origin'],
+                                    creds['consumer_key'], creds['consumer_secret'], transport=transport)
+        return await anyio.to_thread.run_sync(client.identity)
+    except (woocommerce.SourceAuthError, woocommerce.SourceTemporaryError,
+            net_guard.UnsafeDestination, ValueError):
+        return None
+    finally:
+        if client:
+            client.close()
+
+
+async def _same_orders(client, connection: dict, org_id: str) -> bool:
+    """Does this store hold the very orders an older connection imported?
+
+    For connections made before IDRAK recorded a store's own id. An order number
+    alone proves nothing, since every shop has an order 25; its number, the second
+    it was paid and what it came to, all three, for several orders, do.
+    """
+    import anyio
+    rows = await db.fetch(
+        '''select r.external_id, s.sold_at, (s.total + s.shipping + s.fees + s.charges_tax) paid
+           from pos_source_records r join sales s on s.id = r.internal_id and s.org_id = r.org_id
+           where r.org_id=$1 and r.provider_code=$2 and r.account_ref=$3 and r.entity='sales'
+             and s.status='completed' and r.external_id ~ '^[0-9]+$'
+           order by s.sold_at desc limit 5''', org_id, PROVIDER, connection['account_ref'])
+    if len(rows) < 2:
+        return False
+    try:
+        orders = await anyio.to_thread.run_sync(
+            lambda: client.orders_by_id([r['external_id'] for r in rows]))
+    except (woocommerce.SourceAuthError, woocommerce.SourceTemporaryError):
+        return False
+    theirs = {}
+    for o in orders:
+        try:
+            theirs[str(o.get('id'))] = (woocommerce._gmt(o.get('date_paid_gmt')), woocommerce._d(o.get('total')))
+        except Exception:
+            continue
+    # All of them, not most: one that differs means a shop with its own history.
+    return all(theirs.get(r['external_id']) and
+               theirs[r['external_id']][0] == dt.datetime.fromisoformat(r['sold_at']) and
+               abs(theirs[r['external_id']][1] - woocommerce._d(r['paid'])) <= woocommerce.TOLERANCE * 2
+               for r in rows)
+
+
+async def find_existing(client, who: dict, origin: str, account_ref: str, org_id: str,
+                        transport=None) -> tuple[dict | None, bool]:
+    """(the connection this store already has here, whether its address now belongs to another store).
+
+    An address is where a store lives, not who it is. Moving to a new domain used
+    to look like a second shop: another branch, the whole history imported again,
+    and the same stock counted twice. So the store's own id decides, and where an
+    older connection has none, the orders themselves do.
+
+    Two installations can carry one id, because a staging copy inherits it. They
+    are told apart by asking the old address: if it still answers, as a site of
+    its own, both are real and each keeps its own connection.
+    """
+    uid = who.get('store_uuid')
+    rows = await db.fetch(
+        '''select id, org_id, account_ref, status, config, created_at from pos_connections
+           where org_id=$1 and provider_code=$2
+             and coalesce(config->>'superseded_by','') = ''
+           order by (status='connected') desc, created_at''', org_id, PROVIDER)
+    here = next((r for r in rows if r['account_ref'] == account_ref
+                 or _same_site((r['config'] or {}).get('origin'), origin)), None)
+    if here:
+        known = (here['config'] or {}).get('store_uuid')
+        if not (uid and known and uid != known):
+            return here, False
+    for r in rows:
+        if r is here:
+            continue
+        known = (r['config'] or {}).get('store_uuid')
+        if uid and known:
+            if known != uid:
+                continue
+        elif not await _same_orders(client, r, org_id):
+            continue
+        if r['status'] != 'disconnected':
+            there = await _still_there(r, org_id, transport)
+            if there and (there.get('store_uuid') or uid) == uid \
+                    and there.get('home_url') and not _same_site(there['home_url'], who.get('home_url')):
+                continue
+        return r, bool(here)
+    return None, bool(here)
+
+
 async def finish(token, ctx, transport=None, *, import_months=None, import_since=None) -> dict:
     """The owner is back from their store: verify, check currency, bind, connect."""
     config()
@@ -342,7 +440,17 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
     client = woocommerce.Client(origin, creds['consumer_key'], creds['consumer_secret'],
                                 transport=transport)
     try:
+        import anyio
         currency = await store_currency(client)
+        try:
+            who = await anyio.to_thread.run_sync(client.identity)
+        except (woocommerce.SourceAuthError, woocommerce.SourceTemporaryError):
+            who = {}
+        try:
+            title = await anyio.to_thread.run_sync(client.site_title)
+        except (woocommerce.SourceAuthError, woocommerce.SourceTemporaryError):
+            title = ''
+        found, address_taken_over = await find_existing(client, who, origin, account_ref, ctx.org_id, transport)
     except net_guard.UnsafeDestination as exc:
         raise HTTPException(400, f'This store address cannot be used: {exc}') from None
     finally:
@@ -352,17 +460,58 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
         raise HTTPException(502, 'The store did not report its currency; try again')
     if currency != (org_currency or '').upper():
         raise HTTPException(409, f'This store uses {currency}, but this business uses {org_currency}')
+    store_uuid = who.get('store_uuid')
+    if store_uuid and await db.fetchval(
+            '''select 1 from pos_connections where provider_code=$1 and org_id<>$2
+                 and status<>'disconnected' and config->>'store_uuid'=$3
+                 and config->>'home_url' is not distinct from $4 limit 1''',
+            PROVIDER, ctx.org_id, store_uuid, who.get('home_url')):
+        raise HTTPException(409, 'This store is already linked to another business')
+    host_ref = account_ref
+    if found:
+        # The connection keeps the identity its orders and balances were filed
+        # under, whatever address the store answers at today.
+        account_ref = found['account_ref']
+    elif address_taken_over:
+        account_ref = f'{host_ref}~{store_uuid[:8]}'
+    name = title or host_ref[:60]
     async with db.transaction() as c:
-        await c.execute('select pg_advisory_xact_lock(hashtext($1))', 'woocommerce:' + account_ref)
+        for key in sorted({host_ref, account_ref, store_uuid or host_ref}):
+            await c.execute('select pg_advisory_xact_lock(hashtext($1))', 'woocommerce:' + key)
         existing = await c.fetchrow(
-            '''select id, config from pos_connections
+            '''select id, config, display_name, account_ref from pos_connections
                where org_id=$1 and provider_code=$2 and account_ref=$3
                order by created_at limit 1 for update''', ctx.org_id, PROVIDER, account_ref)
+        if account_ref != host_ref:
+            # The key arrived under the address; it belongs with the store. The
+            # address stays bound to this business, holding no key of its own.
+            await c.execute(
+                '''insert into pos_wc_credentials(provider_code, account_ref, org_id, credentials_encrypted,
+                                                  key_id, key_permissions, created_by)
+                   select provider_code, $3, org_id, credentials_encrypted, key_id, key_permissions, created_by
+                     from pos_wc_credentials where provider_code=$1 and account_ref=$2 and org_id=$4
+                   on conflict (provider_code, account_ref) do update
+                     set credentials_encrypted=excluded.credentials_encrypted, key_id=excluded.key_id,
+                         key_permissions=excluded.key_permissions, updated_at=now()
+                     where pos_wc_credentials.org_id=excluded.org_id''',
+                PROVIDER, host_ref, account_ref, ctx.org_id)
+            await c.execute(
+                '''update pos_wc_credentials set credentials_encrypted=null, updated_at=now()
+                   where provider_code=$1 and account_ref=$2 and org_id=$3''', PROVIDER, host_ref, ctx.org_id)
+        if address_taken_over:
+            # Another store answers here now, so the one that used to cannot be
+            # read through this address again. Its history stays as it is.
+            gone = await c.fetch(
+                '''update pos_connections set status='disconnected', updated_at=now()
+                   where org_id=$1 and provider_code=$2 and account_ref=$3 and account_ref<>$4
+                     and status<>'disconnected' returning id''', ctx.org_id, PROVIDER, host_ref, account_ref)
+            for old in gone:
+                await jobs.cancel(c, ctx.org_id, old['id'])
         branch_id = (existing['config'] or {}).get('branch_id') if existing else None
         if not branch_id:
             branch_id = str(await c.fetchval(
                 'insert into branches(org_id,name,name_ar) values($1,$2,$2) returning id',
-                ctx.org_id, account_ref[:60]))
+                ctx.org_id, name))
         previous = (existing['config'] or {}) if existing else {}
         # The floor the connection ends up with: reconnecting never narrows the
         # history already imported, and the client is told the effective one, not
@@ -372,7 +521,9 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
                 # Polling, and said so plainly: a read-only key cannot create a
                 # webhook, so there is no near-real-time path to claim.
                 'autosync': 'polling', 'currency': currency,
-                'origin': origin, 'branch_id': branch_id, 'branch_name': account_ref[:60],
+                'origin': origin, 'branch_id': branch_id,
+                'branch_name': previous.get('branch_name') or name,
+                **{k: v for k, v in who.items() if v},
                 # The store keeps its own stock and the inventory pass reads it as the
                 # balance of record. Letting imported sales move it as well would count
                 # every order twice and invent a position for the products the store
@@ -390,7 +541,7 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
             cid = existing['id']
             await c.execute(
                 """update pos_connections set status='connected', config=$3, last_error=null,
-                   updated_at=now() where id=$1 and org_id=$2""",
+                   removed_at=null, updated_at=now() where id=$1 and org_id=$2""",
                 cid, ctx.org_id, {k: v for k, v in {**previous, **conf,
                                   'import_since': effective_since,
                                   # The cost question was answered: an unknown cost is
@@ -404,7 +555,7 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
             cid = await c.fetchval(
                 '''insert into pos_connections(org_id,provider_code,account_ref,display_name,status,config,created_by)
                    values($1,$2,$3,$4,'connected',$5,$6) returning id''',
-                ctx.org_id, PROVIDER, account_ref, account_ref[:60], conf, ctx.user.id)
+                ctx.org_id, PROVIDER, account_ref, name, conf, ctx.user.id)
         # The history the owner asked for is read by the ordinary worker, through the
         # same durable queue, lease fencing and rate budget as every other source.
         # Always `incremental`, even the first time. A WooCommerce store has no
@@ -429,7 +580,8 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
                    do nothing""", ctx.org_id, cid, stream)
     await db.audit(ctx.org_id, ctx.user.id, 'pos.woocommerce_connected', 'pos_connection', str(cid),
                    {'store': account_ref, 'currency': currency, 'scope': SCOPE})
-    return {'connection_id': str(cid), 'name': account_ref[:60], 'currency': currency,
+    return {'connection_id': str(cid), 'name': (existing['display_name'] if existing else None) or name,
+            'currency': currency, 'reconnected': bool(existing),
             'automatic_updates': True, 'import_since': effective_since}
 
 

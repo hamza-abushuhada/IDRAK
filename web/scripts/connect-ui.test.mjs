@@ -65,10 +65,10 @@ test('every merchant-facing string ships in both languages', () => {
   }
 });
 
-test('the four states are the ones the plan approved, and nothing more', () => {
+test('the states are the ones the plan approved, and nothing more', () => {
   const states = [...page.matchAll(/^\s{2}(\w+): \{ tone:/gm)].map((m) => m[1]);
   assert.deepEqual(new Set(states),
-    new Set(['connected', 'syncing', 'update_delayed', 'needs_reconnection', 'disconnected']));
+    new Set(['connected', 'syncing', 'update_delayed', 'needs_review', 'needs_reconnection', 'disconnected']));
 });
 
 test('no screen invents a synchronisation percentage', () => {
@@ -104,15 +104,25 @@ test('an unmapped store is asked the one question that resolves it', () => {
   // "Handled" closed the question without answering it: the mapping was never
   // written, the held sales stayed out, and the next sync failed the same way.
   // Production ran in that state on both Loyverse connections.
-  assert.match(code(review), /unmapped_store[\s\S]{0,1200}Link to a branch/);
-  assert.match(code(review), /connections\/\$\{c\.connection_id\}\/stores/);
+  assert.match(code(review), /STORE_REASONS = new Set\(\["unmapped_store"/);
+  assert.match(code(review), /STORE_REASONS\.has\(q\.reason\)[\s\S]{0,1200}Choose the branch/);
+  assert.match(code(review), /connections\/\$\{g\.first\.connection_id\}\/stores/);
   // The branches come from the org, so the owner picks one rather than typing an id.
   assert.match(code(review), /branches\.map\(/);
+});
+
+test('an unrecognised item is answered with a product, a new one, or left out', () => {
+  // Two buttons that answered nothing left the record out for good.
+  assert.match(code(review), /conflicts\/\$\{g\.first\.id\}\/product/);
+  assert.match(code(review), /Add as a new product/);
+  assert.match(code(review), /Leave it out/);
+  // The source's own identifiers mean nothing to a shopkeeper.
+  assert.doesNotMatch(code(review), /\{[^}]*(external_id|reference_id|event_type)\}\s*</);
 });
 
 test('linking a store does not claim the sales have already arrived', () => {
   // A sync is queued; the sales are not in yet. Saying "imported" would be a
   // number the merchant would go looking for and not find.
-  assert.match(code(review), /on their way|جاية/);
+  assert.match(code(review), /comes in by itself in a moment/);
   assert.doesNotMatch(code(review), /sales imported|تم استيراد/i);
 });

@@ -165,8 +165,9 @@ def expected() -> dict:
     This is deliberately not the adapter's arithmetic and not salesnet's. A sale
     counts when the store took money for it: completed or processing AND paid,
     or refunded, which can only happen to money already taken. Its revenue is
-    what the lines came to after discount, plus the tax when the shopper's price
-    carried it, because then the price IS the revenue line. Shipping and fees are
+    what the lines came to after discount and before tax, whether or not the shop
+    displays its prices with the tax inside: it is the state's money either way.
+    Shipping and fees are
     charges, not goods, and sit outside the sale on both sides of this comparison.
 
     A refund's revenue is the amount the store states less the tax the store
@@ -177,12 +178,9 @@ def expected() -> dict:
         paid = bool(o['date_paid_gmt'])
         if not ((o['status'] in ('completed', 'processing') and paid) or o['status'] == 'refunded'):
             continue
-        inclusive = o['prices_include_tax']
         for li in o['line_items']:
-            gross += _q3(Decimal(li['total'])
-                         + (Decimal(li['total_tax']) if inclusive else Decimal('0')))
-            if not inclusive:
-                tax += _q3(Decimal(li['total_tax']))
+            gross += _q3(Decimal(li['total']))
+            tax += _q3(Decimal(li['total_tax']))
     returns = returns_tax = Decimal('0')
     for rs in REFUNDS.values():
         for r in rs:
@@ -241,9 +239,9 @@ class EngineCase(SyncCase):
               coalesce(sum(case when s.status='returned'  then {salesnet.NET_SALE} end),0) returns,
               coalesce(sum({salesnet.SIGN} * {salesnet.NET_SALE}),0) net,
               coalesce(sum({salesnet.SIGN} * s.tax),0) tax,
-              coalesce(sum({salesnet.SIGN} * {salesnet.SALE_PROFIT}),0) profit,
+              {salesnet.GROUP_PROFIT} profit,
               count(*) filter (where {salesnet.COUNTED}) counted
-            from sales s where s.org_id=$1""", self.org)
+            from sales s cross join lateral {salesnet.SALE_MONEY} where s.org_id=$1""", self.org)
         return dict(row)
 
 
@@ -257,8 +255,8 @@ class TheStoresBooksAndIdraksAgree(EngineCase):
 
     async def test_the_figures_are_the_ones_production_was_reconciled_against(self):
         """A second, fixed expectation: if the fixture drifts, this says so."""
-        self.assertEqual(expected(), {'gross': Decimal('189.600'), 'returns': Decimal('22.220'),
-                                      'net': Decimal('167.380'), 'tax': Decimal('19.376')})
+        self.assertEqual(expected(), {'gross': Decimal('181.876'), 'returns': Decimal('22.220'),
+                                      'net': Decimal('159.656'), 'tax': Decimal('27.100')})
 
     async def test_every_order_the_store_never_took_money_for_is_absent(self):
         booked = {r['invoice_number'] for r in await self.pool.fetch(
@@ -427,10 +425,10 @@ class WhatARefundMustNotDisturb(EngineCase):
             'select coalesce(sum(cost),0) from products where org_id=$1', self.org), 0)
 
     async def test_profit_is_not_claimed_where_cost_is_unknown(self):
-        """Every line's cost is unstated, so profit equals revenue and must be
-        read as such — not as margin the merchant earned."""
-        money = await self.money()
-        self.assertEqual(money['profit'], money['net'])
+        """Every line's cost is unstated, so there is no profit to state: not the
+        revenue, which read as a 100% margin, and not zero either. The refunds
+        given as a bare amount do not make one appear."""
+        self.assertIsNone((await self.money())['profit'])
 
     async def test_importing_twice_changes_no_figure(self):
         before = await self.money()

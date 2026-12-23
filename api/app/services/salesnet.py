@@ -57,11 +57,19 @@ COUNTED = "s.status in ('completed','returned')"
 # summed or subtracted in analytics: on a file import with amount discounts it
 # would be taken once per line, and on a POS sale it would be taken twice.
 #
-# What holds in every source and every tax mode is the sale-level identity:
+# Tax is stored in two conventions as well. A file import and a POS sale keep it
+# beside the price (total = subtotal - discount + tax); older rows keep it inside
+# (total = subtotal - discount, with tax stating how much of that is tax). What
+# holds in every source and every tax mode is the sale-level identity:
 #
-#       net revenue of a sale, before tax  =  sales.subtotal - sales.discount
+#       net revenue of a sale, before tax  =  sales.total - sales.tax
 #
-# (file import and POS both also set sales.total = subtotal - discount + tax.)
+# Sales tax is collected for the state, so it is never revenue, never part of a
+# margin, and never part of a basket. It is reported on its own, and so is what
+# the shopper also paid for delivery and fees (sales.shipping, fees, charges_tax),
+# which sits outside sales.total. Everything the shop collected is:
+#
+#       collected  =  sales.total + shipping + fees + charges_tax
 #
 # That identity is the contract. A line's revenue is an allocation of it, in
 # proportion to the line's stored line_total, so the discount comes off exactly
@@ -69,18 +77,60 @@ COUNTED = "s.status in ('completed','returned')"
 # POS sale the allocation is a no-op: the line discounts are already inside
 # line_total and sales.discount is 0, so the ratio is 1.
 #
-# Use SALE_PROFIT where the query walks `sales s` and can reach its lines by a
-# subquery; use NET_LINE / LINE_PROFIT where the query groups lines by product,
+# Join SALE_MONEY and use GROUP_PROFIT where the query walks `sales s`; use NET_LINE / LINE_PROFIT where the query groups lines by product,
 # category or branch, and join line_gross() as `lg`.
 
 # Net revenue of one sale, before tax. The same in every source.
-NET_SALE = "(s.subtotal - s.discount)"
+NET_SALE = "(s.total - s.tax)"
+
+# Everything the shopper handed over: goods, delivery and fees, and all the tax.
+COLLECTED = "(s.total + s.shipping + s.fees + s.charges_tax)"
+
+# Every discount given on a sale. A POS source keeps them on the lines and leaves
+# the header at zero; a file import repeats the header's discount on its lines, so
+# there only the header counts. Reading the header alone showed a connected shop
+# that it had never given a discount.
+SALE_DISCOUNT = """(s.discount + case when s.pos_connection_id is null then 0 else
+  (select coalesce(sum(si.discount),0) from sale_items si where si.sale_id=s.id) end)"""
+
+# Did anybody record what this line's goods cost? A cost of zero is how a source
+# that keeps none has always looked, so it is unknown, not free.
+KNOWN_COST = "(si.cost_known and si.unit_cost <> 0)"
 
 # Cost of the goods on one sale's lines.
 SALE_COGS = "(select coalesce(sum(si.unit_cost*si.quantity),0) from sale_items si where si.sale_id=s.id)"
 
-# Gross profit of one sale. No allocation needed: nothing here is per-line.
-SALE_PROFIT = f"({NET_SALE} - {SALE_COGS})"
+# --- profit is only ever stated for sales whose cost is known ----------------
+# Subtracting a cost nobody recorded from a sale leaves the whole sale, and that
+# was shown as a 100% margin. Such a line now has no profit at all: NULL, which
+# sum() passes over, so a total is the profit of what can be costed and a group
+# with nothing costed says "unknown". A margin divides by the revenue of those
+# same lines (`costed`), never by all of it. Where every line has a cost these are
+# the figures they always were.
+
+# The share of a sale's goods whose cost is known. A refund stated only as an
+# amount has no goods: the money went back all the same, so all of it counts. A
+# sale with no lines has no known cost.
+_COSTED_SHARE = f"""(case when count(*)=0 then (case when s.status='returned' then 1 else 0 end)
+  when sum(si.line_total)=0 then (case when bool_or({KNOWN_COST}) then 1 else 0 end)
+  else coalesce(sum(si.line_total) filter (where {KNOWN_COST}),0)/sum(si.line_total) end)"""
+
+# Everything a query over `sales s` needs from the lines, read once per sale. Join
+# it with `cross join lateral` (or `left join lateral ... on true`) as `sm`.
+SALE_MONEY = f"""(select coalesce(sum(si.quantity),0) units,
+  case when count(*)=0 and s.status<>'returned' then 1 else count(*) end lines,
+  case when count(*)=0 and s.status<>'returned' then 1 else count(*) filter (where not {KNOWN_COST}) end uncosted_lines,
+  coalesce(bool_or({KNOWN_COST}),false) known,
+  s.discount + case when s.pos_connection_id is null then 0 else coalesce(sum(si.discount),0) end discount,
+  {NET_SALE}*{_COSTED_SHARE} costed,
+  case when bool_or({KNOWN_COST}) or (count(*)=0 and s.status='returned')
+       then {NET_SALE}*{_COSTED_SHARE} - coalesce(sum(si.unit_cost*si.quantity) filter (where {KNOWN_COST}),0) end profit
+  from sale_items si where si.sale_id=s.id) sm"""
+
+# Gross profit of a group of sales, and the net revenue it was made on. NULL when
+# the group holds no costed goods, however many amount-only refunds it has.
+GROUP_PROFIT = f"(case when bool_or(sm.known) then sum({SIGN}*sm.profit) end)"
+GROUP_COSTED = f"coalesce(sum({SIGN}*sm.costed),0)"
 
 
 def line_gross(org: str = "$1") -> str:
@@ -96,7 +146,14 @@ def line_gross(org: str = "$1") -> str:
 NET_LINE = f"(si.line_total * {NET_SALE} / nullif(lg.g,0))"
 
 # One line's gross profit, on the same basis.
-LINE_PROFIT = f"({NET_LINE} - si.unit_cost*si.quantity)"
+LINE_PROFIT = f"(case when {KNOWN_COST} then {NET_LINE} - si.unit_cost*si.quantity end)"
+
+# The same line's revenue when its cost is known: what LINE_PROFIT's margin is of.
+LINE_COSTED = f"(case when {KNOWN_COST} then {NET_LINE} end)"
+
+# Margin of a group of lines, or NULL when none of what it sold can be costed.
+LINE_MARGIN = f"""(case when sum({LINE_COSTED}*{SIGN}) > 0
+  then 100*sum({LINE_PROFIT}*{SIGN})/sum({LINE_COSTED}*{SIGN}) end)"""
 
 
 # --- the same contract in Python, for tests and for anything not in SQL ------
@@ -124,6 +181,13 @@ def line_net_revenue(line_total, subtotal, discount, sale_line_gross, places: in
     net = Decimal(str(subtotal)) - Decimal(str(discount))
     share = Decimal(str(line_total)) * net / g
     return _q3(share) if places == 3 else share
+
+
+def margin_pct(profit, costed_revenue):
+    """Gross margin over what can be costed, or None. Never 0, never 100 by default."""
+    if profit is None or not costed_revenue or costed_revenue <= 0:
+        return None
+    return 100 * profit / costed_revenue
 
 
 def realised_margin_pct(profit, revenue):

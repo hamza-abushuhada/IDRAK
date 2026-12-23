@@ -87,7 +87,8 @@ class ReturnsAreDetectedWithoutCallingThemATotalLoss(unittest.TestCase):
     def test_the_headline_is_profit_not_the_refund(self):
         """amount_jod drives severity and sorting. Refunded revenue there would
         rank a recoverable return above a genuine loss of the same size."""
-        self.assertIn("profit_lost = r[\"refunded\"] - r[\"recovered\"]", self.block)
+        self.assertIn("profit_lost = r[\"profit_lost\"]", self.block)
+        self.assertIn("sum(sm.profit)", self.block)
         self.assertIn("monthly = profit_lost / 3", self.block)
         self.assertIn('_finding("returns", "high" if monthly > 300 else "medium", monthly', self.block)
 

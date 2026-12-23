@@ -120,7 +120,9 @@ class TheContractFragmentsAreValidOnTheirOwn(unittest.TestCase):
 
     def test_net_sale_and_sale_profit(self):
         from app.services import salesnet as N
-        self._ok(f"select {N.NET_SALE}, {N.SALE_PROFIT} from sales s", "NET_SALE / SALE_PROFIT")
+        self._ok(f"select {N.NET_SALE}, {N.COLLECTED}, {N.SALE_DISCOUNT} from sales s", "NET_SALE / COLLECTED")
+        self._ok(f"select {N.GROUP_PROFIT}, {N.GROUP_COSTED} from sales s cross join lateral {N.SALE_MONEY}",
+                 "SALE_MONEY / GROUP_PROFIT")
 
     def test_line_allocation_with_its_denominator(self):
         from app.services import salesnet as N

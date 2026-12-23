@@ -1,0 +1,252 @@
+"""What a merchant is told they earned, against a real PostgreSQL.
+
+Production showed a shop JD 28.250 of "net sales" that included JD 3.573 of sales
+tax, a 100% margin on goods nobody had recorded a cost for, 14 and 12 units sold
+of one product in the same 30 days, and a forecast of 360 units on the strength
+of two busy afternoons. Each of those is a sentence about somebody's money, so
+each is pinned here with sales whose answer is worked out by hand.
+"""
+
+import datetime as dt
+from decimal import Decimal as D
+
+from app import db
+from app.routers import workspace as W
+from app.services import insights as I
+from app.services.pos.test_woocommerce_pg import SyncCase
+from app.services.reports import builders as B
+from app.services.reports import filters as F
+
+
+class MoneyCase(SyncCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        db.cache_clear()
+        self.today = I.today()
+        self.branch = await self.pool.fetchval(
+            "insert into branches(org_id,name) values($1,'Till') returning id", self.org)
+        self.conn = await self.pool.fetchval(
+            "select id from pos_connections where org_id=$1 limit 1", self.org)
+
+    async def product(self, name, cost='0', price='10'):
+        return await self.pool.fetchval(
+            "insert into products(org_id,name,cost,price) values($1,$2,$3,$4) returning id",
+            self.org, name, D(cost), D(price))
+
+    async def sale(self, no, lines, *, tax='0', inside=False, days_ago=0, status='completed', connected=False,
+                   shipping='0', charges_tax='0', discount='0', amount=None):
+        """lines: (product, quantity, price before tax, cost or None[, line discount])."""
+        goods = sum((D(l[1]) * D(l[2]) - D(l[4] if len(l) > 4 else 0) for l in lines), D(0)) if lines else D(amount)
+        subtotal = goods + (D(tax) if inside else 0)
+        total = subtotal - D(discount) + (0 if inside else D(tax))
+        when = dt.datetime.combine(self.today - dt.timedelta(days=days_ago), dt.time(0, 5),
+                                   dt.timezone(dt.timedelta(hours=3)))
+        sid = await self.pool.fetchval(
+            """insert into sales(org_id,branch_id,invoice_number,sold_at,subtotal,discount,tax,total,status,
+                                 pos_connection_id,shipping,charges_tax)
+               values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id""",
+            self.org, self.branch, no, when, subtotal, D(discount), D(tax), total, status,
+            self.conn if connected else None, D(shipping), D(charges_tax))
+        for l in lines:
+            off = D(l[4]) if len(l) > 4 else D(0)
+            gross = D(l[1]) * D(l[2]) - off
+            await self.pool.execute(
+                """insert into sale_items(org_id,sale_id,product_id,quantity,unit_price,unit_cost,cost_known,
+                                          discount,line_total) values($1,$2,$3,$4,$5,$6,$7,$8,$9)""",
+                self.org, sid, l[0], D(l[1]), D(l[2]), D(l[3] or 0), l[3] is not None, off,
+                gross + (D(tax) * gross / goods if inside else 0))
+        db.cache_clear()
+        return sid
+
+    async def head(self, days=30):
+        return await I.headline(str(self.org), self.today - dt.timedelta(days=days - 1), self.today)
+
+    def money(self, a, b):
+        self.assertEqual(round(D(str(a)), 3), D(b))
+
+
+class SalesAreStatedBeforeTax(MoneyCase):
+    async def test_the_order_the_merchant_checked_by_hand(self):
+        """Order 44: 21.552 before tax, 3.448 tax, 25.000 paid."""
+        p = await self.product('Arabica beans 1kg')
+        sid = await self.sale('44', [(p, '2', '10.776', None)], tax='3.448', connected=True)
+        h = await self.head()
+        self.money(h['net_sales'], '21.552')
+        self.money(h['tax'], '3.448')
+        self.money(h['collected'], '25.000')
+        one = await W.sale(str(sid), self.ctx)
+        self.money(one['net'], '21.552')
+        self.money(one['collected'], '25.000')
+
+    async def test_tax_kept_inside_the_price_and_tax_kept_beside_it_say_the_same(self):
+        p = await self.product('Tea', cost='6')
+        await self.sale('in', [(p, '1', '10', '6')], tax='1.600', inside=True)
+        a = await self.head()
+        await self.pool.execute('delete from sales where org_id=$1', self.org)
+        await self.sale('beside', [(p, '1', '10', '6')], tax='1.600')
+        b = await self.head()
+        for k in ('net_sales', 'tax', 'collected', 'profit', 'margin', 'basket'):
+            self.assertAlmostEqual(float(a[k]), float(b[k]), 6, k)
+        self.money(b['net_sales'], '10.000')
+        self.money(b['profit'], '4.000')
+
+    async def test_delivery_is_collected_but_is_not_sales(self):
+        p = await self.product('Mug', cost='1')
+        await self.sale('d', [(p, '1', '10', '1')], tax='1.6', shipping='3', charges_tax='0.480', connected=True)
+        h = await self.head()
+        self.money(h['net_sales'], '10.000')
+        self.money(h['shipping'], '3.000')
+        self.money(h['tax'], '2.080')
+        self.money(h['collected'], '15.080')
+
+    async def test_a_discount_given_on_the_lines_is_a_discount(self):
+        p = await self.product('Mug', cost='1')
+        await self.sale('x', [(p, '2', '10', '1', '5')], connected=True)
+        self.money((await self.head())['discounts'], '5.000')
+        # A file repeats the invoice's discount on its lines: it is one discount.
+        await self.sale('f', [(p, '1', '10', '1')], discount='2')
+        await self.pool.execute("update sale_items set discount=2 where sale_id=(select id from sales where invoice_number='f')")
+        db.cache_clear()
+        self.money((await self.head())['discounts'], '7.000')
+
+    async def test_a_refund_takes_back_its_tax_too(self):
+        p = await self.product('Mug', cost='4')
+        await self.sale('s', [(p, '2', '10', '4')], tax='3.2')
+        await self.sale('r', [(p, '1', '10', '4')], tax='1.6', status='returned')
+        h = await self.head()
+        self.money(h['net_sales'], '10.000')
+        self.money(h['tax'], '1.600')
+        self.money(h['profit'], '6.000')
+
+
+class ARefundWithNoItems(MoneyCase):
+    async def test_the_categories_still_add_up_to_net_sales(self):
+        p = await self.product('Mug', cost='1')
+        await self.sale('s', [(p, '3', '10', '1')])
+        await self.sale('r', [], status='returned', connected=True, amount='4.500')
+        d = await I.dashboard(str(self.org), 30, None)
+        self.money(d['kpis']['net_sales'] if 'net_sales' in d['kpis'] else d['kpis']['revenue'], '25.500')
+        self.money(sum(D(str(c['revenue'])) for c in d['categories']), '25.500')
+        loose = next(c for c in d['categories'] if c['name'] == 'Refunds without a product')
+        self.assertIsNone(loose['margin'])
+
+
+class ProfitNeedsACost(MoneyCase):
+    async def test_nothing_costed_means_no_profit_and_no_margin_anywhere(self):
+        p = await self.product('Beans')
+        await self.sale('1', [(p, '2', '10', None)], connected=True)
+        await self.sale('1-R', [], amount='5', status='returned', connected=True)
+        h = await self.head()
+        self.assertIsNone(h['profit'])
+        self.assertIsNone(h['margin'])
+        self.assertTrue(h['profit_incomplete'])
+        d = await I.dashboard(str(self.org), 30)
+        for part in ('series', 'top_products', 'channels'):
+            self.assertIsNone(d[part][0]['profit'], part)
+        self.assertIsNone(d['top_products'][0]['margin'])
+        self.assertIsNone(d['categories'][0]['margin'])
+        row = (await W.products(ctx=self.ctx))['items'][0]
+        self.assertEqual((row['margin'], row['profit30'], row['cost_known']), (None, None, False))
+        one = await W.product(str(p), self.ctx)
+        self.assertEqual((one['margin30'], one['profit30'], one['cost_known']), (None, None, False))
+
+    async def test_the_margin_covers_only_what_can_be_costed(self):
+        known, unknown = await self.product('Known', cost='6'), await self.product('Unknown')
+        await self.sale('1', [(known, '1', '10', '6'), (unknown, '1', '30', None)], tax='6.4')
+        h = await self.head()
+        self.money(h['net_sales'], '40.000')
+        self.money(h['profit'], '4.000')
+        self.money(h['margin'], '40.000')
+        self.money(h['revenue_without_cost'], '30.000')
+        self.assertEqual(h['cost_coverage_pct'], 50.0)
+
+    async def test_goods_given_away_below_cost_still_show_as_a_loss(self):
+        p = await self.product('Milk', cost='12')
+        await self.sale('1', [(p, '1', '10', '12')])
+        h = await self.head()
+        self.money(h['profit'], '-2.000')
+        self.money(h['margin'], '-20.000')
+
+    async def test_a_window_with_no_sales_is_a_plain_zero(self):
+        h = await self.head()
+        self.assertEqual((h['profit'], h['profit_incomplete']), (0, False))
+
+
+class EveryPageSaysTheSame(MoneyCase):
+    async def stock_up(self):
+        a, b = await self.product('Beans', cost='6'), await self.product('Cups')
+        await self.sale('t', [(a, '2', '10', '6')], tax='3.2')                          # today
+        await self.sale('y', [(a, '12', '10', '6'), (b, '3', '4', None)], days_ago=1, tax='21.12', inside=True)
+        await self.sale('o', [(a, '5', '10', '6')], days_ago=30)                        # one day too old
+        await self.sale('r', [(b, '1', '4', None)], days_ago=2, status='returned', connected=True)
+        return a, b
+
+    async def test_the_list_and_the_product_page_count_the_same_units(self):
+        a, _ = await self.stock_up()
+        row = next(r for r in (await W.products(ctx=self.ctx))['items'] if str(r['id']) == str(a))
+        one = await W.product(str(a), self.ctx)
+        self.assertEqual((D(str(row['sold30'])), D(str(one['sold30']))), (D(14), D(14)))
+        self.money(row['revenue30'], '140.000')
+        self.money(one['revenue30'], '140.000')
+        self.assertEqual(float(row['margin']), 40.0)
+        self.assertEqual(one['window']['end'], self.today.isoformat())
+
+    async def test_dashboard_products_branches_and_reports_add_up_to_one_figure(self):
+        await self.stock_up()
+        want = D('148.000')                                 # 20 + 120 + 12 - 4
+        d = await I.dashboard(str(self.org), 30)
+        self.money(d['kpis']['net_sales'], want)
+        for part in ('series', 'top_products', 'categories', 'channels', 'branches', 'payments'):
+            self.money(sum(D(str(r['revenue'])) for r in d[part]), want)
+        self.money(sum(D(str(r['revenue30'])) for r in (await W.products(ctx=self.ctx))['items']), want)
+        self.money(sum(D(str(r['revenue30'])) for r in (await W.branches(ctx=self.ctx))['items']), want)
+        f = await self.filters()
+        for rid, key in (('business_overview', 'net_sales'), ('sales_performance', 'net_sales'),
+                         ('profitability', 'revenue'), ('branch_performance', 'net_sales'),
+                         ('sales_channels', 'net_sales'), ('employee_performance', 'revenue')):
+            doc = await B.BUILDERS[rid](str(self.org), f)
+            self.money(next(k.value for k in doc.kpis if k.key == key), want)
+
+    async def filters(self):
+        return await F.resolve(self.ctx.org_id, preset="last_30", compare="none")
+
+    async def test_every_report_opens_for_a_shop_with_no_costs(self):
+        p = await self.product('Beans')
+        await self.sale('1', [(p, '2', '10', None)], tax='3.2', connected=True)
+        for rid, build in B.BUILDERS.items():
+            with self.subTest(rid):
+                doc = (await build(str(self.org), await self.filters()))
+                self.assertTrue(doc.summary)
+                for k in doc.kpis:
+                    if k.key in ('gross_profit', 'margin', 'cogs'):
+                        self.assertIsNone(k.value, k.key)
+
+
+class AForecastNeedsAHistory(MoneyCase):
+    async def test_a_few_busy_days_are_not_a_forecast(self):
+        p = await self.product('Beans')
+        for n in range(3):
+            await self.sale(f's{n}', [(p, '8', '10', None)], days_ago=n + 1)
+        f = await I.forecast(str(self.org), product_id=str(p))
+        self.assertFalse(f['sufficient'])
+        self.assertIsNone(f['next30_qty'])
+        self.assertEqual(f['forecast'], [])
+        self.assertEqual((f['basis']['selling_days'], f['basis']['history_days']), (3, 3))
+        self.assertEqual(sum(D(str(x['q'])) for x in f['actual']), D(24))
+
+    async def test_a_steady_month_is(self):
+        p = await self.product('Beans', cost='6')
+        for n in range(35):
+            await self.sale(f's{n}', [(p, '2', '10', '6')], days_ago=n + 1)
+        f = await I.forecast(str(self.org), product_id=str(p))
+        self.assertTrue(f['sufficient'])
+        self.assertGreater(f['next30_qty'], 0)
+        self.assertEqual(len([x for x in f['forecast'] if x['d'] > f['today']]), 90)
+
+    async def test_the_reorder_plan_says_how_much_it_rests_on(self):
+        p = await self.product('Beans')
+        await self.pool.execute("insert into inventory_levels(org_id,branch_id,product_id,quantity) values($1,$2,$3,1)",
+                                self.org, self.branch, p)
+        await self.sale('1', [(p, '20', '10', None)], days_ago=3)
+        plan = await I.reorder(str(self.org))
+        self.assertEqual((plan['sufficient'], plan['history_days'], plan['lines_without_cost']), (False, 1, 1))

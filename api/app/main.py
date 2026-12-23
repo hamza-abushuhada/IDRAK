@@ -70,7 +70,9 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Idrak API", version="1.0.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins,
-                   allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+                   allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
+                   # A browser asks before every new address; let it remember the answer for a day.
+                   max_age=86400)
 
 
 async def schema_not_ready(request: Request, exc: Exception):

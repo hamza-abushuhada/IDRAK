@@ -47,7 +47,7 @@ function ReorderScreen() {
         <>
           <div data-basira="reorder-summary" className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
             {!d ? [0, 1, 2, 3].map((i) => <StatSkeleton key={i} />) : (<>
-              <Stat tone="terra" label={tx("Suggested order value", "قيمة الطلبيات المقترحة")} value={<Money v={d.total} />} hint={tx("at cost", "بسعر التكلفة")} />
+              <Stat tone="terra" label={tx("Suggested order value", "قيمة الطلبيات المقترحة")} value={<Money v={d.total} />} hint={d.lines_without_cost ? tx(`${d.lines_without_cost} item(s) have no cost and aren't in it`, `${d.lines_without_cost} صنف بلا تكلفة ومش داخل بالقيمة`) : tx("at cost", "بسعر التكلفة")} />
               <Stat label={tx("Items to order", "أصناف للطلب")} value={<N v={d.lines} />} hint={tx(`from ${d.groups.length} suppliers`, `من ${d.groups.length} مورد`)} />
               <Stat label={tx("Critical", "عاجلة")} value={<span className={d.critical ? "text-danger" : ""}><N v={d.critical} /></span>} hint={tx("out of stock or < 2 days left", "خلصت أو باقي أقل من يومين")} />
               <Card className="relative overflow-hidden px-5 py-4">
@@ -58,6 +58,14 @@ function ReorderScreen() {
               </Card>
             </>)}
           </div>
+
+          {!!d?.lines && d.sufficient === false && (
+            <p className="mt-4 rounded-lg bg-saffron-soft/60 px-4 py-2.5 text-[13px] text-ink-2" role="note">
+              <span className="font-medium text-ink">{tx("Treat these as a first estimate.", "اعتبرها تقدير أولي.")}</span>{" "}
+              {tx(`You have ${d.history_days} day(s) of sales; the selling pace is normally read from ${d.min_history_days}.`,
+                `عندك مبيعات ${d.history_days} يوم؛ وسرعة البيع بتنحسب عادة من ${d.min_history_days} يوم.`)}
+            </p>
+          )}
 
           <div data-basira="reorder-suppliers" className="mt-6 space-y-4">
             {!d ? [0, 1].map((i) => <Card key={i} className="p-5"><Skeleton className="h-5 w-56" /><Skeleton className="mt-4 h-24 w-full" /></Card>) :
@@ -194,7 +202,7 @@ function SupplierCard({ g, first, defaultOpen, edits, setEdit, sent, onSent }: {
                           className="num h-8 w-20 text-end" aria-label={tx("Quantity", "الكمية")} />
                         {l.on_order > 0 && <p className="mt-0.5 text-[11px] text-ink-3">+<span className="num">{num(l.on_order)}</span> {tx("on order", "مطلوب")}</p>}
                       </td>
-                      <td className="px-4 py-2 text-end"><Money v={e.on ? e.qty * l.cost : 0} /></td>
+                      <td className="px-4 py-2 text-end">{l.cost_known === false ? <span className="text-[12px] text-ink-3">{tx("no cost", "بلا تكلفة")}</span> : <Money v={e.on ? e.qty * l.cost : 0} />}</td>
                     </tr>
                   );
                 })}
