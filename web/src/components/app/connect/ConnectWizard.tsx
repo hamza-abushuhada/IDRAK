@@ -25,7 +25,7 @@ type TestResult = { ok: boolean; checks: Check[] };
 // The manual pairing-code method stays as an admin fallback, reachable only with ?pairing=manual.
 const manualPairing = () => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("pairing") === "manual";
 
-export default function ConnectWizard({ open, onOpenChange, providers, labLinking, loyverseAvailable = false, storeKeyAvailable = false, wooAvailable = false, initialChoice, onConnected }: {
+export default function ConnectWizard({ open, onOpenChange, providers, labLinking, loyverseAvailable = false, storeKeyAvailable = false, wooAvailable = false, initialChoice, initialShopUrl = "", onConnected }: {
   open: boolean; onOpenChange: (o: boolean) => void; providers: Provider[] | undefined;
   /** The server can really link a Lab shop here (true on Staging). Demo POS never depends on it. */
   labLinking: boolean;
@@ -36,9 +36,11 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
   /** WooCommerce can really be linked here (server flag + callback URLs configured). */
   wooAvailable?: boolean;
   initialChoice?: Choice | null; onConnected: () => void;
+  /** The shop being approved again, so its owner does not have to type it. */
+  initialShopUrl?: string;
 }) {
   const tx = useTx();
-  const { session } = useSession();
+  const { session, me } = useSession();
   const [step, setStep] = useState<WizardStep>(initialChoice ? "connect" : "type");
   // T2.4: the owner chooses how far back the first import reaches.
   const [months, setMonths] = useState<number>(3);
@@ -53,11 +55,14 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
   const [checked, setChecked] = useState<{ name: string; elsewhere: boolean } | null>(null);
   // The merchant's own shop address, for WooCommerce. Not a credential: the key
   // never touches this browser — WooCommerce posts it to the server itself.
-  const [shopUrl, setShopUrl] = useState("");
+  const [shopUrl, setShopUrl] = useState(initialShopUrl);
+  // WooCommerce lets an app be told about a sale as it happens only with a wider
+  // permission than reading. The owner sees what that is, and may keep to reading.
+  const [instant, setInstant] = useState(true);
 
   // Only systems that can really be linked here are offered. Nothing "coming soon" is selectable.
   const has = (code: string) => !!providers?.some((p) => p.code === code && p.is_implemented);
-  const internal = internalTools();
+  const internal = internalTools(me);
   const labAvailable = internal && labLinking && has("lab_pos") && has("lab_web") && !!LAB_LOGIN_URL;
   // Demo POS is not offered to merchants for new links (its backend and existing connections stay).
   // Exactly two platforms reach a merchant: Loyverse under POS, WooCommerce under Online Store.
@@ -71,7 +76,7 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
   function reset(o: boolean) {
     if (!o) {
       setStep(initialChoice ? "connect" : "type"); setChoice(initialChoice ?? null); setConnIds([]); setName("");
-      setError(""); setTest([]); setBusy(false); setStore({ url: "", key: "" }); setChecked(null); setShopUrl("");
+      setError(""); setTest([]); setBusy(false); setStore({ url: "", key: "" }); setChecked(null); setShopUrl(initialShopUrl); setInstant(true);
     }
     onOpenChange(o);
   }
@@ -115,7 +120,7 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
       const org = getOrgId(), user = session?.user.id;
       if (!org || !user) throw new ApiError(401, "no session");
       const r = await api<{ authorize_url: string; intent: string; store: string; expires_at: number }>(
-        "/integrations/woocommerce/begin", { method: "POST", json: { store_url: shopUrl.trim(), locale: tx.isAr ? "ar" : "en" } });
+        "/integrations/woocommerce/begin", { method: "POST", json: { store_url: shopUrl.trim(), locale: tx.isAr ? "ar" : "en", instant } });
       // Only ever leave for the merchant's own store, on its own authorize path.
       const target = new URL(r.authorize_url);
       if (target.protocol !== "https:" || !target.pathname.includes("/wc-auth/")) throw new ApiError(503, "store origin");
@@ -231,8 +236,8 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
             {options.woocommerce && (
               <ProviderOption onClick={() => { setChoice("woocommerce"); go("connect"); }} logo={<VendorLogo code="woocommerce" name="WooCommerce" />}
                 title="WooCommerce" badge={<Badge tone="olive">{tx("Available now", "متاح الآن")}</Badge>}
-                body={tx("Connect your WooCommerce shop. You approve read-only access in your own shop's admin, and your online orders start arriving.", "اربط متجرك على WooCommerce. توافق على صلاحية القراءة فقط من لوحة تحكّم متجرك، وتبدأ طلباتك بالوصول.")}
-                method={tx("Approve read-only access in your shop", "الموافقة على القراءة فقط من متجرك")} />
+                body={tx("Connect your WooCommerce shop. You approve the access in your own shop's admin, and your online orders start arriving.", "اربط متجرك على WooCommerce. توافق على الصلاحية من لوحة تحكّم متجرك، وتبدأ طلباتك بالوصول.")}
+                method={tx("Approve the access in your own shop", "الموافقة على الصلاحية من متجرك")} />
             )}
             {options.storekey && (
               <ProviderOption onClick={() => { setChoice("storekey"); go("connect"); }}
@@ -324,7 +329,7 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
           <h3 id="w-woo" className="font-serif text-[17px] text-ink">{tx("Connect WooCommerce", "ربط WooCommerce")}</h3>
           <ol className="mt-4 list-decimal space-y-2 ps-5 text-[13.5px] text-ink-2">
             <li>{tx("Enter your shop's web address below.", "اكتب عنوان متجرك أدناه.")}</li>
-            <li>{tx("You'll be taken to your own shop to approve read-only access.", "راح تنتقل إلى متجرك للموافقة على صلاحية القراءة فقط.")}</li>
+            <li>{tx("Choose how updates arrive. You'll be taken to your own shop to approve it.", "اختر كيف توصل التحديثات. راح تنتقل إلى متجرك للموافقة.")}</li>
             <li>{tx("You'll return here and your orders start arriving.", "ستعود إلى هنا وتبدأ طلباتك بالوصول.")}</li>
           </ol>
           <form className="mt-4 space-y-3" onSubmit={(e) => { e.preventDefault(); void continueToWooCommerce(); }} autoComplete="off">
@@ -332,8 +337,25 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
               <label htmlFor="w-shop-url" className="block text-[13px] font-medium text-ink-2">{tx("Your shop's address", "عنوان متجرك")}</label>
               <Input id="w-shop-url" className="mt-1" dir="ltr" inputMode="url" value={shopUrl} maxLength={300} required
                 placeholder="https://yourshop.com" onChange={(e) => setShopUrl(e.target.value)} />
-              <p className="mt-1 text-[12px] text-ink-3">{tx("The address customers use. IDRAK only reads orders, products and stock.", "العنوان الذي يستخدمه زبائنك. إدراك يقرأ الطلبات والأصناف والمخزون فقط.")}</p>
+              <p className="mt-1 text-[12px] text-ink-3">{tx("The address customers use, without any page after it.", "العنوان الذي يستخدمه زبائنك، بدون أي صفحة بعده.")}</p>
             </div>
+            <fieldset>
+              <legend className="text-[13px] font-medium text-ink-2">{tx("How should updates arrive?", "كيف بدك توصل التحديثات؟")}</legend>
+              <div className="mt-1.5 space-y-2">
+                {([[true, tx("Instant updates (recommended)", "تحديثات فورية (موصى بها)"),
+                    tx("Your shop tells IDRAK when an order, refund, price or stock changes. Your shop's page will ask for “read and write”, because WooCommerce has no smaller permission for this. IDRAK uses it only to set up these notifications, and never changes your orders, products, prices or stock.",
+                       "متجرك بيخبر إدراك لما يتغيّر طلب أو مرتجع أو سعر أو مخزون. صفحة متجرك راح تطلب صلاحية «قراءة وكتابة»، لأنه ما في صلاحية أصغر بـWooCommerce لهذا الإشي. إدراك بيستخدمها بس ليجهّز هاي الإشعارات، وما بيغيّر طلباتك ولا أصنافك ولا أسعارك ولا مخزونك.")],
+                   [false, tx("Reading only", "قراءة فقط"),
+                    tx("IDRAK checks your shop about every 15 minutes. You can turn on instant updates later.",
+                       "إدراك بيشيّك على متجرك كل ربع ساعة تقريباً. وبتقدر تشغّل التحديثات الفورية بعدين.")]] as const)
+                  .map(([value, label, hint]) => (
+                    <label key={String(value)} className={clsx("flex cursor-pointer items-start gap-2.5 rounded-xl border p-3", instant === value ? "border-terra bg-terra-soft/40" : "border-line")}>
+                      <input type="radio" name="w-instant" className="mt-1 accent-terra" checked={instant === value} disabled={busy} onChange={() => setInstant(value)} />
+                      <span><span className="block text-[13.5px] font-medium text-ink">{label}</span><span className="mt-0.5 block text-[12.5px] leading-relaxed text-ink-3">{hint}</span></span>
+                    </label>
+                  ))}
+              </div>
+            </fieldset>
             <p className="rounded-lg bg-sand/60 p-3 text-[12.5px] text-ink-3">
               {tx("IDRAK never sees your shop password, and the access key your shop creates goes straight to IDRAK's server, never through this page.", "لا يرى إدراك كلمة مرور متجرك، ومفتاح الصلاحية الذي ينشئه متجرك يصل خادم إدراك مباشرة ولا يمرّ عبر هذه الصفحة.")}
             </p>

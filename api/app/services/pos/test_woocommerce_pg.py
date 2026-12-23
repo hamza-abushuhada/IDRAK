@@ -342,13 +342,13 @@ class CredentialAccessTests(StoreCase):
         with self.assertRaises(woo.SourceAuthError):
             await auth.credentials({'account_ref': 'other-shop.example.com'}, self.org)
 
-    async def test_a_key_recorded_as_more_than_read_is_not_handed_out(self):
+    async def test_a_key_recorded_with_access_nobody_is_asked_for_is_not_handed_out(self):
         await self.link()
         await self.pool.execute(
-            "update pos_wc_credentials set credentials_encrypted=$2, key_permissions='read_write'"
+            "update pos_wc_credentials set credentials_encrypted=$2, key_permissions='write'"
             ' where account_ref=$1', STORE,
             auth._encrypt({'consumer_key': 'ck', 'consumer_secret': 'cs',
-                           'origin': f'https://{STORE}', 'permissions': 'read_write'}))
+                           'origin': f'https://{STORE}', 'permissions': 'write'}))
         with self.assertRaises(woo.SourceAuthError):
             await auth.credentials({'account_ref': STORE}, self.org)
 

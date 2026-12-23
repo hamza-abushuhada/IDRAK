@@ -164,12 +164,26 @@ async def waiting(org_id: str) -> int:
                                   and k.status='open')) q""", org_id)
 
 
+async def _lock_connection_of(c, org_id: str, question_id: str) -> None:
+    """Take the connection before the question, the order every sync takes them in.
+
+    Taken the other way round, an owner answering while the shop was being read
+    and the sync closing the same question each waited for the other.
+    """
+    await c.fetchval(
+        """select id from pos_connections where org_id=$1 and id in (
+               select connection_id from pos_conflicts where id=$2 and org_id=$1
+               union all select connection_id from pos_sync_errors where id=$2 and org_id=$1)
+           for update""", org_id, question_id)
+
+
 async def match(org_id: str, user_id: str, conflict_id: str, *, product_id: str | None,
                 create: bool) -> dict:
     """Record which product the source means, and close every question about it."""
     if bool(product_id) == bool(create):
         raise NotPossible("Choose a product or create a new one")
     async with db.transaction() as c:
+        await _lock_connection_of(c, org_id, conflict_id)
         q = await c.fetchrow(
             """select k.id, k.connection_id, k.reference_id, k.event_type, k.sync_error_id,
                       e.payload, p.status as connection_status
@@ -224,6 +238,7 @@ async def match(org_id: str, user_id: str, conflict_id: str, *, product_id: str 
 async def set_aside(org_id: str, user_id: str, question_id: str, note: str = "") -> bool:
     """Leave this record out, and do not ask the same thing about it again."""
     async with db.transaction() as c:
+        await _lock_connection_of(c, org_id, question_id)
         row = await c.fetchrow(
             """update pos_conflicts set status='dismissed', resolved_at=now()
                where id=$1 and org_id=$2 and status='open'

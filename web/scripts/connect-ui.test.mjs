@@ -38,10 +38,29 @@ test('no coming-soon or unbuilt platform card survives in the client path', () =
 });
 
 test('the Lab and the API-key store are internal tooling, not a merchant choice', () => {
-  assert.match(wizard, /internalTools\(\)/);
+  assert.match(wizard, /internalTools\(me\)/);
   assert.match(wizard, /lab: labAvailable/);
   assert.match(wizard, /const labAvailable = internal &&/);
   assert.match(wizard, /storekey: internal &&/);
+});
+
+test('an address anyone can type opens no support tool', () => {
+  // Drawn only for IDRAK support, and nothing asks the question without saying who.
+  assert.match(code(model), /internalTools = \(me[\s\S]{0,120}me\?\.is_super_admin === true\s*&&[\s\S]{0,120}"internal"/);
+  for (const source of [wizard, page].map(code)) assert.doesNotMatch(source, /internal(Tools|Param)\(\)/);
+});
+
+test('the wider WooCommerce permission is explained before it is asked for, and can be declined', () => {
+  const woo = code(wizard).slice(code(wizard).indexOf('id="w-woo"'), code(wizard).indexOf('id="w-storekey"'));
+  assert.match(woo, /will ask for “read and write”/);
+  assert.match(woo, /never changes your orders, products, prices or stock/);
+  assert.match(woo, /Reading only/);
+  assert.match(code(wizard), /\/integrations\/woocommerce\/begin[\s\S]{0,160}\binstant\b/);
+});
+
+test('a shop that approved reading only is offered instant updates, never moved to them', () => {
+  assert.match(code(page), /instant === "off"[\s\S]{0,1400}onReconnect\("woocommerce"\)[\s\S]{0,200}Turn on instant updates/);
+  assert.match(code(page), /instant === "problem"[\s\S]{0,300}reads it on a schedule/);
 });
 
 test('type is still chosen before platform, over four phases', () => {
@@ -132,7 +151,7 @@ test('sales arrive by themselves, so no merchant is offered Sync now', () => {
   // Both buttons: support reaches them with ?internal=1, and a deployment with
   // no schedule keeps them because there nothing else would bring the sales in.
   assert.equal((page.match(/tx\("Sync now"/g) || []).length, 2);
-  assert.equal((page.match(/\(internalTools\(\) \|\| !autoSync\) && \(?\s*<Button size="sm"/g) || []).length, 2);
+  assert.equal((page.match(/\(internalTools\(me\) \|\| !autoSync\) && \(?\s*<Button size="sm"/g) || []).length, 2);
 });
 
 test('a plan that shares only recent sales says from which day', () => {

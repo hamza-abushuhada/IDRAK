@@ -142,7 +142,7 @@ class MappingLetsTheHeldSalesIn(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["conflicts_closed"], 2)
         # The held sales come in without anyone pressing anything.
         enq.assert_awaited_once()
-        self.assertEqual(enq.await_args.kwargs["trigger"], "store_mapped")
+        self.assertEqual(enq.await_args.kwargs["trigger"], "manual")
         self.assertEqual(out["job_id"], "job-1")
         # The decision is auditable, like every other owner decision.
         audit.assert_awaited_once()

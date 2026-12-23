@@ -152,7 +152,7 @@ class SummaryTests(unittest.TestCase):
     def test_the_only_time_shown_is_the_one_that_really_happened(self):
         s = coverage.summary(conn(), permissions=caps(), now=NOW)
         self.assertEqual(s['last_success_at'], conn()['last_success_at'])
-        self.assertEqual(set(s), {'state', 'coverage', 'unavailable', 'partial', 'updates_by',
+        self.assertEqual(set(s), {'state', 'coverage', 'unavailable', 'partial', 'updates_by', 'instant_updates',
                                   'last_success_at', 'sync', 'needs_reconsent'})
 
     def test_the_summary_can_carry_no_credential(self):
@@ -160,6 +160,19 @@ class SummaryTests(unittest.TestCase):
                                  'webhook_secret': 'nor-this'})
         self.assertNotIn('should-never-appear', str(coverage.summary(secretive, now=NOW)))
         self.assertNotIn('nor-this', str(coverage.summary(secretive, now=NOW)))
+
+    def test_instant_updates_say_what_is_true_of_the_store(self):
+        def of(**cfg):
+            return coverage.summary(conn(provider_code='woocommerce', config={'auto_sync': True, **cfg}), now=NOW)
+        # Connected before there was a choice: reading only, on the schedule.
+        self.assertEqual((of()['instant_updates'], of()['updates_by']), ('off', 'polling'))
+        approved = {'key_scope': 'read_write', 'autosync': 'webhook'}
+        self.assertEqual((of(**approved)['instant_updates'], of(**approved)['updates_by']), ('setting_up', 'polling'))
+        on = {**approved, 'webhooks': ['order.created', 'order.updated'], 'webhooks_checked': True}
+        self.assertEqual((of(**on)['instant_updates'], of(**on)['updates_by']), ('on', 'webhook'))
+        refused = {**approved, 'webhooks_checked': True}
+        self.assertEqual((of(**refused)['instant_updates'], of(**refused)['updates_by']), ('problem', 'polling'))
+        self.assertIsNone(coverage.summary(conn(), permissions=caps(), now=NOW)['instant_updates'])
 
     def test_a_woocommerce_summary_names_cost_as_unavailable_and_stock_as_partial(self):
         s = coverage.summary(conn(provider_code='woocommerce'), now=NOW)

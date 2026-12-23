@@ -21,12 +21,14 @@ from app.routers import integrations as mod
 from app.services.pos import loyverse_oauth, pairing, registry, woocommerce_auth
 
 
-def ctx(org="org-1"):
+def ctx(org="org-1", support=False):
     class C:
         org_id = org
 
         class user:
             id = "user-1"
+            email = "someone@example.org"
+            is_super_admin = support
     return C()
 
 
@@ -50,13 +52,13 @@ ROWS = [
 ]
 
 
-def _catalog(*, loyverse=True, woo=True, lab=True, **kw):
+def _catalog(*, loyverse=True, woo=True, lab=True, support=False, **kw):
     with patch.object(db, "fetch", AsyncMock(return_value=[dict(r) for r in ROWS])), \
             patch.object(loyverse_oauth, "available", lambda: loyverse), \
             patch.object(woocommerce_auth, "available", lambda: woo), \
             patch.object(pairing, "linking_available", lambda: lab):
         import asyncio
-        return asyncio.run(mod.providers(ctx=ctx(), **kw))
+        return asyncio.run(mod.providers(ctx=ctx(support=support), **kw))
 
 
 class AStaleRowCannotHideAWorkingConnector(unittest.TestCase):
@@ -101,7 +103,7 @@ class InternalToolingDoesNotReachAMerchant(unittest.TestCase):
         self.assertIn("loyverse", codes)
 
     def test_an_operator_can_ask_for_them_and_they_are_marked(self):
-        by_code = {p["code"]: p for p in _catalog(include_internal=True)}
+        by_code = {p["code"]: p for p in _catalog(include_internal=True, support=True)}
         self.assertTrue(by_code["demo"]["internal"])
         self.assertTrue(by_code["lab_pos"]["internal"])
         self.assertFalse(by_code["loyverse"]["internal"])

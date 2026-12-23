@@ -195,8 +195,8 @@ class ConnectUiApiTests(unittest.TestCase):
         self.pool_patch.stop()
         app.middleware_stack = None
 
-    def as_role(self, role):
-        app.dependency_overrides[org_ctx] = lambda: Ctx(User("user", "user@example.org", None, False), "org", role)
+    def as_role(self, role, support=False):
+        app.dependency_overrides[org_ctx] = lambda: Ctx(User("user", "user@example.org", None, support), "org", role)
 
     def _auto_sync_active(self):
         return self.client.get("/integrations/status").json()["auto_sync_active"]
@@ -228,9 +228,9 @@ class ConnectUiApiTests(unittest.TestCase):
 
     def test_list_hides_internals_and_account_ref_for_non_managers(self):
         for role, sees_ref in (("cashier", False), ("manager", True)):
-            self.as_role(role)
+            self.as_role(role, support=True)
             with patch.object(db, "fetch", new=AsyncMock(return_value=[dict(self.row)])):
-                # A Lab connection: asked for explicitly, because the merchant
+                # A Lab connection: asked for explicitly by support, because the merchant
                 # list now leaves IDRAK's own test connectors out. What this
                 # test is about — the cursor and account_ref — is unchanged.
                 item = self.client.get("/integrations/connections?include_internal=1").json()[0]
@@ -259,6 +259,7 @@ class ConnectUiApiTests(unittest.TestCase):
             with patch.object(db, "fetch", new=AsyncMock(return_value=[dict(r) for r in rows])):
                 shown = {c["provider_code"] for c in self.client.get("/integrations/connections").json()}
             self.assertEqual(shown, {"loyverse", "woocommerce"})
+            self.as_role("manager", support=True)
             with patch.object(db, "fetch", new=AsyncMock(return_value=[dict(r) for r in rows])):
                 all_of_them = {c["provider_code"]
                                for c in self.client.get("/integrations/connections?include_internal=1").json()}

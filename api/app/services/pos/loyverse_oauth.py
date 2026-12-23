@@ -27,6 +27,7 @@ import datetime as dt
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -572,6 +573,20 @@ async def disconnect(connection: dict, org_id: str, api_transport=None) -> None:
                      "WHERE provider_code=$1 AND account_ref=$2 AND org_id=$3", PROVIDER, connection['account_ref'], org_id)
 
 
+async def _note_delivery(conn, raw: bytes, body: dict, stream: str) -> None:
+    """When a notification was about something and when it came, for measuring how
+    fast the shop updates. A repeat is recorded once."""
+    try:
+        at = body.get('created_at')
+        at = dt.datetime.fromisoformat(at.replace('Z', '+00:00')) if isinstance(at, str) else None
+        await db.execute(
+            '''insert into pos_webhook_deliveries(org_id,connection_id,event_id,topic,stream,source_at,received_at)
+               values($1,$2,$3,$4,$5,$6,clock_timestamp()) on conflict (connection_id,event_id) do nothing''',
+            conn['org_id'], conn['id'], hashlib.sha256(raw).hexdigest(), body['type'], stream, at)
+    except Exception:  # noqa: BLE001 - a measurement never costs a sale
+        logging.getLogger(__name__).warning('loyverse delivery was not recorded')
+
+
 async def handle_webhook(raw: bytes, signature: str | None, background=None) -> dict:
     """Accept only an authenticated trigger. Fetch from the API in the worker."""
     cfg = config()
@@ -595,19 +610,24 @@ async def handle_webhook(raw: bytes, signature: str | None, background=None) -> 
     if not conn or not autosync.enabled_globally() or not autosync.connection_enabled(dict(conn)):
         return {'status': 'ignored'}
     if kind == 'receipts.update':
+        # Noted first: a pass that starts the moment this is queued answers it.
+        await _note_delivery(conn, raw, body, 'incremental')
         job_id = await jobs.enqueue(bound['org_id'], conn['id'], trigger='webhook')
         if not job_id:
             return {'status': 'ignored'}
         if background is not None:
-            background.add_task(jobs.run_one, bound['org_id'], conn['id'])
+            background.add_task(jobs.refresh, bound['org_id'], conn['id'])
         return {'status': 'queued'}
     # items.update / inventory_levels.update: queue the matching stream. The
     # notification is only a trigger — the data is read from the API by the
     # worker, within the merchant's shared request budget.
     stream = 'catalog' if kind == 'items.update' else 'inventory'
-    job_id = await jobs.enqueue_stream(bound['org_id'], conn['id'], stream)
+    await _note_delivery(conn, raw, body, stream)
+    job_id = await jobs.enqueue_stream(bound['org_id'], conn['id'], stream, trigger='webhook')
     if not job_id:
         return {'status': 'ignored'}
     if background is not None:
-        background.add_task(jobs.run_maintenance_one)
+        # This connection's own work. The unscoped claim could spend the
+        # notification on another shop's job and leave this one waiting.
+        background.add_task(jobs.refresh, bound['org_id'], conn['id'])
     return {'status': 'queued', 'stream': stream}

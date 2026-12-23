@@ -20,7 +20,7 @@ import ConnectWizard, { type Choice } from "@/components/app/connect/ConnectWiza
 import { VendorLogo } from "@/components/app/connect/vendors";
 import { takeFlash, type Flash } from "@/components/app/connect/pending";
 import {
-  friendlyError, groupSystems, internalParam, internalTools, systemAutoSync, unavailableKinds, updatesBy,
+  friendlyError, groupSystems, instantUpdates, internalParam, internalTools, shopAddress, systemAutoSync, unavailableKinds, updatesBy,
   type Channel, type ConnectedSystem, type Connection, type ConnState, type Counts, type CoverageKind, type Job,
   syncReason,
   type Provider,
@@ -68,17 +68,17 @@ function useSystemLabels() {
 export default function IntegrationsPage() {
   const tx = useTx();
   const qc = useQueryClient();
-  const { can } = useSession();
+  const { can, me } = useSession();
   const canManage = can("manager");
-  // The server leaves IDRAK's own test connectors out of both lists; QA asks for
-  // them with ?internal=1. Existing connections are untouched either way.
-  const internal = internalParam();
+  // The server leaves IDRAK's own test connectors out of both lists; IDRAK
+  // support asks for them with ?internal=1. Existing connections are untouched either way.
+  const internal = internalParam(me);
   const providersQ = useApiQuery<Provider[]>(`/integrations/providers${internal}`);
   const statusQ = useApiQuery<{ auto_sync_active: boolean; lab_linking?: boolean; loyverse_available?: boolean; store_key_available?: boolean; woocommerce_available?: boolean }>("/integrations/status");
   const connsQ = useApiQuery<Connection[]>(`/integrations/connections${internal}`, { refetchInterval: 15000, refetchOnWindowFocus: true });
   // Conflicts were recorded from the first batch and shown to nobody until T4.1.
   const conflictsQ = useApiQuery<{ open: number }>("/integrations/conflicts/summary", { refetchInterval: 60000 });
-  const [wizard, setWizard] = useState<{ open: boolean; choice: Choice | null }>({ open: false, choice: null });
+  const [wizard, setWizard] = useState<{ open: boolean; choice: Choice | null; shopUrl?: string }>({ open: false, choice: null });
   const storeKeys = !!statusQ.data?.store_key_available;
   const reviewHref = useHref()("/app/integrations/review");
   const [manageKey, setManageKey] = useState<string | null>(null);
@@ -184,14 +184,14 @@ export default function IntegrationsPage() {
       </Card>
 
       {canManage && (
-        <ConnectWizard key={`${wizard.choice}-${wizard.open}`} open={wizard.open} initialChoice={wizard.choice} labLinking={labLinking} loyverseAvailable={!!statusQ.data?.loyverse_available}
+        <ConnectWizard key={`${wizard.choice}-${wizard.open}`} open={wizard.open} initialChoice={wizard.choice} initialShopUrl={wizard.shopUrl} labLinking={labLinking} loyverseAvailable={!!statusQ.data?.loyverse_available}
           storeKeyAvailable={storeKeys} wooAvailable={!!statusQ.data?.woocommerce_available}
           onOpenChange={(o) => setWizard((w) => ({ ...w, open: o }))} providers={providersQ.data} onConnected={refresh} />
       )}
       {managed && (
         <ManageSystem system={managed} canManage={canManage} autoSync={systemAutoSync(managed, !!autoSync)} labLinking={labLinking} storeKeys={storeKeys}
           onClose={() => setManageKey(null)} onChanged={refresh}
-          onReconnect={(choice) => { setManageKey(null); setWizard({ open: true, choice }); }} />
+          onReconnect={(choice) => { setManageKey(null); setWizard({ open: true, choice, shopUrl: choice === "woocommerce" ? shopAddress(managed.channels.map((c) => c.conn)) : undefined }); }} />
       )}
     </div>
   );
@@ -208,14 +208,19 @@ const byApiKey = (system: ConnectedSystem) => system.channels.some((c) => !!c.co
 
 async function syncSystem(system: ConnectedSystem, tx: ReturnType<typeof useTx>) {
   const totals: Counts = { imported: 0, updated: 0, failed: 0 };
-  let queued = false;
+  let queued = false, running = false;
   for (const { conn } of system.channels.filter((c) => c.conn.status !== "disconnected")) {
     const r = await api<{ sync?: Counts & { status?: string } }>(`/integrations/connections/${conn.id}/sync`, { method: "POST" });
     if (r.sync?.status === "queued") queued = true;
+    if (r.sync?.status === "already_running") running = true;
     totals.imported! += r.sync?.imported ?? 0; totals.updated! += r.sync?.updated ?? 0; totals.failed! += r.sync?.failed ?? 0;
   }
   if (queued) {
     toast(tx("Sync queued", "تمت جدولة المزامنة"), tx("Sync will continue in the background.", "ستستمر المزامنة في الخلفية."), "ok");
+    return;
+  }
+  if (running) {
+    toast(tx("Already syncing", "المزامنة شغّالة"), tx("This system is being read right now. There is nothing else to start.", "عم نقرأ هذا النظام هلأ. ما في إشي ثاني تشغّله."), "ok");
     return;
   }
   toast(tx("Sync complete", "تمت المزامنة"),
@@ -235,6 +240,8 @@ function SystemCard({ system, canManage, autoSync, onManage, onChanged }: {
   const conns = system.channels.map((c) => c.conn);
   const missing = unavailableKinds(conns);
   const updates = updatesBy(conns);
+  const instant = instantUpdates(conns);
+  const { me } = useSession();
   const delayed = conns.map((c) => syncReason(c.status_detail?.sync)).find(Boolean) ?? null;
   const href = useHref();
 
@@ -274,6 +281,12 @@ function SystemCard({ system, canManage, autoSync, onManage, onChanged }: {
                 : updates === "polling" || autoSync ? tx("Updates by itself about every 15 minutes", "بيتحدّث لحاله كل ربع ساعة تقريباً")
                 : tx("Manual sync", "مزامنة يدوية")}</span>
             </div>
+            {instant === "setting_up" && system.state !== "needs_reconnection" && (
+              <p className="mt-2 text-[12px] text-ink-3">{tx("Instant updates are being set up with your shop.", "عم نجهّز التحديثات الفورية مع متجرك.")}</p>
+            )}
+            {instant === "problem" && system.state !== "needs_reconnection" && (
+              <p className="mt-2 text-[12px] text-[#8a5d0e]">{tx("Your shop didn't accept instant updates, so IDRAK reads it on a schedule. Nothing is missed, and IDRAK tries again by itself.", "متجرك ما قبل التحديثات الفورية، فإدراك بيقرأه على مواعيد. ما في إشي بيضيع، وإدراك بيجرّب مرة ثانية لحاله.")}</p>
+            )}
             {missing.length > 0 && (
               <p className="mt-2 text-[12px] text-ink-3">
                 {tx(`This system doesn't provide: ${missing.map((k) => COVERAGE_UI[k].en.toLowerCase()).join(", ")}. IDRAK leaves those blank rather than showing them as zero.`,
@@ -300,9 +313,9 @@ function SystemCard({ system, canManage, autoSync, onManage, onChanged }: {
         </div>
         <div className="flex gap-2 sm:shrink-0">
           {/* Sales arrive by themselves, so there is nothing for a merchant to press.
-              Support keeps the button behind ?internal=1, and it stays where a
-              deployment has no schedule at all. */}
-          {canManage && system.status !== "disconnected" && (internalTools() || !autoSync) && (
+              IDRAK support keeps the button behind ?internal=1, and it stays where a
+              deployment has no schedule at all. The server checks who is asking. */}
+          {canManage && system.status !== "disconnected" && (internalTools(me) || !autoSync) && (
             <Button size="sm" loading={syncing} onClick={sync} data-basira="pos-sync-now"><RefreshCw size={14} />{tx("Sync now", "مزامنة الآن")}</Button>
           )}
           <Button size="sm" variant="secondary" onClick={onManage}><Settings2 size={14} />{tx("Manage connection", "إدارة الاتصال")}</Button>
@@ -369,6 +382,8 @@ function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onCl
   const [confirmOff, setConfirmOff] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const apiKey = byApiKey(system);
+  const { me } = useSession();
+  const instant = instantUpdates(system.channels.map((c) => c.conn));
   const [tests, setTests] = useState<Record<string, boolean | string>>({});
   const st = STATE_UI[system.state];
   const active = system.channels.filter((c) => c.conn.status !== "disconnected");
@@ -481,7 +496,7 @@ function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onCl
       {canManage && (
         <>
           <div className="mt-5 flex flex-wrap gap-2">
-            {active.length > 0 && (internalTools() || !autoSync) && <Button size="sm" onClick={sync} loading={busy === "sync"} disabled={!!busy}><RefreshCw size={14} />{tx("Sync now", "مزامنة الآن")}</Button>}
+            {active.length > 0 && (internalTools(me) || !autoSync) && <Button size="sm" onClick={sync} loading={busy === "sync"} disabled={!!busy}><RefreshCw size={14} />{tx("Sync now", "مزامنة الآن")}</Button>}
             {active.length > 0 && <Button size="sm" variant="secondary" onClick={runTests} loading={busy === "test"} disabled={!!busy}><FlaskConical size={14} />{tx("Test connection", "اختبار الاتصال")}</Button>}
             {system.status === "disconnected" && system.kind === "lab" && !apiKey && labLinking && <Button size="sm" onClick={() => onReconnect("lab")} disabled={!!busy}><PlugZap size={14} />{tx("Reconnect (owner approval)", "إعادة الربط (بموافقة المالك)")}</Button>}
             {apiKey && storeKeys && (system.status !== "connected") && <Button size="sm" onClick={() => onReconnect("storekey")} disabled={!!busy}><KeyRound size={14} />{tx("Reconnect with an API key", "إعادة الربط بمفتاح API")}</Button>}
@@ -496,6 +511,18 @@ function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onCl
               <Button size="sm" onClick={() => onReconnect("woocommerce")} disabled={!!busy}><PlugZap size={14} />{tx("Connect your shop again", "إعادة ربط متجرك")}</Button>
             )}
           </div>
+          {/* A shop connected before there was a choice stays exactly as its owner
+              approved it, until they choose this. */}
+          {(instant === "off" || instant === "problem") && system.state !== "needs_reconnection" && (
+            <div className="mt-4 rounded-xl border border-line bg-paper-2/40 p-3">
+              <p className="text-[13px] font-medium text-ink">{instant === "off" ? tx("Get updates as they happen", "خلّي التحديثات توصل فوراً") : tx("Instant updates aren't working yet", "التحديثات الفورية لسّا مش شغّالة")}</p>
+              <p className="mt-1 text-[12.5px] leading-relaxed text-ink-3">
+                {tx("Your shop can tell IDRAK about each order, refund, price and stock change instead of waiting for the next check. You approve it once in your own shop. Everything already imported stays as it is.",
+                  "متجرك بيقدر يخبر إدراك عن كل طلب ومرتجع وتغيير سعر ومخزون بدل ما يستنى الفحص الجاي. بتوافق مرة وحدة من متجرك. وكل إشي وصل قبل بيضل زي ما هو.")}
+              </p>
+              <Button size="sm" variant="secondary" className="mt-2" onClick={() => onReconnect("woocommerce")} disabled={!!busy}><PlugZap size={14} />{instant === "off" ? tx("Turn on instant updates", "تشغيل التحديثات الفورية") : tx("Approve it again", "الموافقة مرة ثانية")}</Button>
+            </div>
+          )}
           {system.channels.some((c) => c.conn.status_detail?.needs_reconsent) && (
             <p className="mt-2 text-[12.5px] text-ink-2">
               {tx("Reconnecting also asks for the extra permissions this system now needs — your sales keep working meanwhile.",

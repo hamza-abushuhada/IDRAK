@@ -116,12 +116,20 @@ def require(perm: str):
     return dep
 
 
-async def super_admin(user: User = Depends(current_user)) -> User:
-    if not user.is_super_admin:
-        raise HTTPException(403, "Founder console only")
+def is_support(user: User) -> bool:
+    """IDRAK's own staff, by the flag on their profile and nothing a browser sends.
+
+    Being support opens tools; it does not open businesses. Every connection
+    route still goes through org_ctx, so support works only inside a business
+    that has made them a member of it.
+    """
     # دفاع ثانٍ: حسابات العرض التجريبي تُنشأ بكلمة مرور مشتركة تصل إلى
     # المتصفّح، فلا يجوز أن تفتح وحدة التحكّم العابرة للمستأجرين مهما كان
     # العلم في قاعدة البيانات. هذا يُبطل أي بذر قديم أو مستقبلي يمنحها الصلاحية.
-    if user.email and user.email.strip().casefold().endswith(".example.com"):
+    return bool(user.is_super_admin) and not (user.email or "").strip().casefold().endswith(".example.com")
+
+
+async def super_admin(user: User = Depends(current_user)) -> User:
+    if not is_support(user):
         raise HTTPException(403, "Founder console only")
     return user

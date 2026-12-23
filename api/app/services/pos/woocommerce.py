@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import dataclasses
 import datetime as dt
 import hashlib
 import hmac
@@ -93,9 +94,10 @@ INITIAL_WINDOW = dt.timedelta(days=7)
 MAX_WINDOWS = 30
 MAX_EVENTS = 1000                   # what one transaction should carry at most
 FULL_READ_EVERY = dt.timedelta(hours=24)
-# The only order topics the reference lists. There is no refund topic, so a refund
-# is discovered through order.updated and through reconciliation, never waited for.
-WEBHOOK_TOPICS = ('order.created', 'order.updated', 'order.deleted')
+# What a store is asked to notify IDRAK about. There is no refund topic: a refund
+# is announced as order.updated. A variation is announced as a product.
+WEBHOOK_TOPICS = ('order.created', 'order.updated', 'order.deleted', 'order.restored',
+                  'product.created', 'product.updated', 'product.deleted', 'product.restored')
 # A variation may say its stock is the parent's; then the parent's number is the
 # authoritative one. Anything else unmanaged has no quantity at all (rule 14).
 STOCK_PARENT = 'parent'
@@ -113,6 +115,11 @@ NOT_REALISED_STATUSES = ('pending', 'on-hold', 'failed', 'trash', 'checkout-draf
 # one. An order that was completed and is later cancelled or refunded shows that
 # only as a status change, so leaving those out would freeze it as a live sale.
 ELIGIBLE_STATUSES = REALISED_STATUSES + VOID_STATUSES + RETURNED_STATUSES
+# And the ways an order stops being a sale without being cancelled: the shopkeeper
+# puts it back on hold, or moves it to the trash. The store no longer counts it, so
+# a pass asks for these too, and an order already in the books is taken out of the
+# totals. One that was never a sale is still never imported.
+WATCHED_STATUSES = ELIGIBLE_STATUSES + ('pending', 'on-hold', 'failed', 'trash')
 
 # Gateway ids WooCommerce itself ships, and only those. Everything else — every
 # third-party gateway — is `other`: we cannot know from an id whether a card was
@@ -577,6 +584,11 @@ class UnattributableRefund(model.Event):
         raise identity.Conflict('refund', 'refund_without_lines', self.external_id)
 
 
+class Withdrawn(model.Event):
+    """An order that is not, or is no longer, a sale. It only means something for
+    an order IDRAK already holds; the pipeline drops the rest."""
+
+
 class Client:
     """WooCommerce REST client. Every connection goes through the SSRF guard.
 
@@ -683,18 +695,20 @@ class Client:
         return ' '.join(html.unescape(str(name or '')).split())[:60]
 
     def orders_by_id(self, ids) -> list[dict]:
-        ids = [int(i) for i in ids if str(i).isdigit()][:PER_PAGE]
-        if not ids:
-            return []
-        return self._paged(f'{API_PATH}/orders', {'include': ','.join(map(str, ids)), 'status': 'any',
-                                                 'orderby': 'id', 'order': 'asc'})
+        # Every status by name: 'any' quietly leaves out the trash.
+        ids, out = sorted({int(i) for i in ids if str(i).isdigit()}), []
+        for at in range(0, len(ids), PER_PAGE):
+            out += self._paged(f'{API_PATH}/orders', {'include': ','.join(map(str, ids[at:at + PER_PAGE])),
+                                                     'status': ','.join(WATCHED_STATUSES),
+                                                     'orderby': 'id', 'order': 'asc'})
+        return out
 
     def products_by_id(self, ids) -> list[dict]:
-        ids = sorted({int(i) for i in ids if str(i).isdigit()})[:PER_PAGE]
-        if not ids:
-            return []
-        return self._paged(f'{API_PATH}/products', {'include': ','.join(map(str, ids)), 'status': 'any',
-                                                   'orderby': 'id', 'order': 'asc'})
+        ids, out = sorted({int(i) for i in ids if str(i).isdigit()}), []
+        for at in range(0, len(ids), PER_PAGE):
+            out += self._paged(f'{API_PATH}/products', {'include': ','.join(map(str, ids[at:at + PER_PAGE])),
+                                                       'status': 'any', 'orderby': 'id', 'order': 'asc'})
+        return out
 
     def orders(self, *, modified_after: str | None = None, statuses=REALISED_STATUSES) -> list[dict]:
         params = {'orderby': 'modified', 'order': 'asc', 'dates_are_gmt': 'true',
@@ -703,7 +717,7 @@ class Client:
             params['modified_after'] = modified_after
         return self._paged(f'{API_PATH}/orders', params)
 
-    def orders_window(self, start: str, end: str, statuses=ELIGIBLE_STATUSES) -> list[dict]:
+    def orders_window(self, start: str, end: str, statuses=WATCHED_STATUSES) -> list[dict]:
         """Orders modified inside a window, oldest change first, pages complete.
 
         `modified_after`/`modified_before` with `dates_are_gmt` is what the
@@ -834,9 +848,11 @@ class WooCommerceAdapter(adapter.POSAdapter):
         # Orders that could not be filed earlier — usually because they named a
         # product IDRAK had not read yet — are asked for by number, since the
         # window has moved on and would never offer them again.
+        # The orders a notification was about are asked for the same way.
         for order in self.client.orders_by_id({str(r).split('-r')[0] for r in ctx.retry or []}):
             seen_orders.add(order.get('id'))
             events.extend(self._order_events(order, seen_refunds))
+            self._note_sold(order, sold)
         for _ in range(MAX_WINDOWS):
             if start >= now:
                 break
@@ -852,9 +868,7 @@ class WooCommerceAdapter(adapter.POSAdapter):
                     continue
                 seen_orders.add(order.get('id'))
                 events.extend(self._order_events(order, seen_refunds))
-                for li in order.get('line_items') or []:
-                    if isinstance(li, dict) and li.get('product_id'):
-                        sold[li['product_id']] = sold.get(li['product_id'], False) or bool(li.get('variation_id'))
+                self._note_sold(order, sold)
             start = end
             if self.single_window or len(events) >= MAX_EVENTS:
                 break
@@ -866,6 +880,12 @@ class WooCommerceAdapter(adapter.POSAdapter):
             # never sees an order in IDRAK beside the balance from before it.
             events.extend(self._balances_of(sold))
         return events, {'updated_at_min': _fmt(start), 'window_seconds': int(window.total_seconds())}
+
+    @staticmethod
+    def _note_sold(order: dict, sold: dict) -> None:
+        for li in order.get('line_items') or []:
+            if isinstance(li, dict) and li.get('product_id'):
+                sold[li['product_id']] = sold.get(li['product_id'], False) or bool(li.get('variation_id'))
 
     def _balances_of(self, sold: dict) -> list:
         """Current balances of the products just sold. A convenience on top of the
@@ -902,8 +922,9 @@ class WooCommerceAdapter(adapter.POSAdapter):
             # A reviewable sync error (pos_sync_errors), never a silent drop.
             out.append(UnimportableOrder.of(order, exc))
             return out
-        if ev is not None:
-            out.append(ev)
+        if ev is None:
+            return self._withdrawn(order)
+        out.append(ev)
         oid = order.get('id')
         if not (isinstance(oid, int) and (order.get('refunds') or [])):
             return out
@@ -926,17 +947,31 @@ class WooCommerceAdapter(adapter.POSAdapter):
                 out.append(rev)
         return out
 
+    def _withdrawn(self, order: dict) -> list:
+        """The order, and any refunds taken against it, as no longer counting."""
+        gone = map_order({**order, 'status': 'cancelled'}, branch=self.branch, store_id=self.store_id)
+        keys = [gone.external_id] + [f"{gone.external_id}-r{r['id']}" for r in order.get('refunds') or []
+                                     if isinstance(r, dict) and r.get('id')]
+        return [Withdrawn(type=gone.type, external_id=key, occurred_at=gone.occurred_at, version=gone.version,
+                          payload=dataclasses.replace(gone.payload, external_id=key)) for key in keys]
+
     # ------------------------------------------------------------------
     # Catalogue and stock (T3.4). Separate cursor keys, so neither pass can
     # disturb the order checkpoint, and each pages completely.
     # ------------------------------------------------------------------
-    def _catalogue_rows(self, since: str | None):
+    def _catalogue_rows(self, since: str | None, named=()):
         """(row, parent) for everything sellable: simple products, and the
         variations of variable ones. The parent of a variable product is not
-        sellable and is yielded only as a parent."""
-        for product in self.client.products(since):
-            if not isinstance(product, dict):
-                continue
+        sellable and is yielded only as a parent.
+
+        `named` are the products a notification was about, read whatever their
+        date says: editing a variation does not move the date of the product it
+        belongs to, so asking only for what changed since then never saw it.
+        """
+        changed = self.client.products(since)
+        have = {p.get('id') for p in changed}
+        for product in changed + self.client.products_by_id(
+                i for i in named or [] if str(i).isdigit() and int(i) not in have):
             if str(product.get('type') or '') == 'variable':
                 for variation in self.client.variations(product.get('id') or 0):
                     if isinstance(variation, dict):
@@ -950,7 +985,7 @@ class WooCommerceAdapter(adapter.POSAdapter):
         started = self._now()
         events = []
         since, full = self._since(cur, 'catalog')
-        for row, parent in self._catalogue_rows(since):
+        for row, parent in self._catalogue_rows(since, ctx.retry):
             try:
                 ev = product_event(row, parent=parent)
             except model.InvalidEvent as exc:
@@ -989,7 +1024,7 @@ class WooCommerceAdapter(adapter.POSAdapter):
         if since and int(cur.get('inventory_size') or 0) <= PER_PAGE:
             since, full = None, {'inventory_full_at': _fmt(started)}
         seen = 0
-        for row, parent in self._catalogue_rows(since):
+        for row, parent in self._catalogue_rows(since, ctx.retry):
             seen += 1
             ev = stock_event(row, parent=parent, branch=self.branch,
                              store_id=self.store_id, checked_at=started)
@@ -1000,13 +1035,10 @@ class WooCommerceAdapter(adapter.POSAdapter):
                         **({'inventory_size': seen} if since is None else {})}
 
     def verify_webhook(self, headers: dict, body: bytes, secret: str) -> bool:
-        """Verify a delivery IDRAK did not ask for.
+        """Is this delivery from the store, about something IDRAK asked for?
 
-        A read-only key cannot create a webhook — creating one is `POST
-        /webhooks`, a write — so IDRAK never registers one. A merchant who wants
-        near-real-time updates creates the hook themselves in WooCommerce and
-        gives IDRAK the secret; this verifies what then arrives, and refuses
-        everything when no secret is held, so an open receiver cannot exist.
+        Refuses everything when no secret is held, so an open receiver cannot
+        exist. Registering and receiving live in woocommerce_webhooks.
         """
         lower = {str(k).lower(): v for k, v in (headers or {}).items()}
         topic = str(lower.get('x-wc-webhook-topic') or '')

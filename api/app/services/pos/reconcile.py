@@ -72,6 +72,11 @@ async def _source_events(connection: dict, org_id: str, start: dt.datetime) -> l
     ctx = AdapterContext(org_id=org_id, config=connection.get("config") or {},
                          cursor={"updated_at_min": start.strftime("%Y-%m-%dT%H:%M:%S.") + f"{start.microsecond // 1000:03d}Z"})
     events, _ = await anyio.to_thread.run_sync(lambda: adapter.fetch_changes(ctx))
+    if connection["provider_code"] == "woocommerce":
+        # A balance is read afresh each time and has its own pass; here the
+        # question is whether every order and refund is in the books.
+        events = await pipeline.known_withdrawals(org_id, connection, [
+            ev for ev in events if ev.type != model.EVENT_INVENTORY])
     return list(events)
 
 
@@ -257,22 +262,29 @@ async def run(connection: dict, *, now: dt.datetime | None = None) -> dict:
 
 
 async def check_webhook(connection: dict) -> dict:
-    """Assert our receipts.update webhook still exists and is enabled."""
-    from . import loyverse_oauth
+    """Assert that our own webhooks still exist and are enabled."""
+    from . import loyverse_oauth, woocommerce_webhooks
 
     org_id = str(connection["org_id"])
-    if connection["provider_code"] != "loyverse":
-        await _record(org_id, connection["id"], "webhook_health", "skipped", {},
-                      detail="no webhook to assert for this provider")
-        return {"status": "success", "report": {"kind": "webhook_health", "state": "skipped"}}
-    outcome = await loyverse_oauth.assert_webhook(connection, org_id)
+    if connection["provider_code"] == "woocommerce":
+        outcome = await woocommerce_webhooks.assert_webhooks(connection, org_id)
+    elif connection["provider_code"] == "loyverse":
+        outcome = await loyverse_oauth.assert_webhook(connection, org_id)
+    else:
+        outcome = {"state": "skipped", "detail": "no webhook to assert for this provider"}
+    if outcome["state"] in ("skipped", "consent_needed"):
+        await _record(org_id, connection["id"], "webhook_health", "skipped", {}, detail=outcome["detail"])
+        return {"status": "success", "report": {"kind": "webhook_health", "state": outcome["state"]}}
     status = {"healthy": "healthy", "recreated": "recovered", "replaced": "recovered"}.get(outcome["state"], "failed")
     await _record(org_id, connection["id"], "webhook_health", status,
                   {"recovered": 1 if status == "recovered" else 0}, detail=outcome.get("detail"))
     await db.audit(org_id, None, "pos.webhook_health", "pos_connection", str(connection["id"]),
                    {"state": outcome["state"]})
-    return {"status": "success" if status != "failed" else "failed",
-            "error": None if status != "failed" else "temporarily_unavailable",
+    # A refusal is an answer: asking again in a minute will not change it, and
+    # the next scheduled check asks anyway.
+    retry = status == "failed" and not outcome.get("final")
+    return {"status": "failed" if retry else "success",
+            "error": "temporarily_unavailable" if retry else None,
             "report": {"kind": "webhook_health", "state": outcome["state"]}}
 
 

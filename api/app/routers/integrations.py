@@ -15,19 +15,38 @@ import json
 import os
 
 from .. import db
-from ..auth import Ctx, require
+from ..auth import Ctx, is_support, require
 from ..services.pos import jobs, pipeline, registry
 from ..services.pos import pairing
 from ..services.pos import autosync
 from ..services.pos import coverage, review
-from ..services.pos import loyverse_oauth, woocommerce_auth
+from ..services.pos import loyverse_oauth, woocommerce_auth, woocommerce_webhooks
 from ..services.pos import store_key
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 
 
+async def _allow_internal_tools(ctx: Ctx) -> None:
+    """Linking IDRAK's own test systems is support's work on a live server.
+
+    The page shows these behind ?internal=1, and an address anyone can type is
+    not a permission: the server decides. A business that already has such a
+    system keeps its way back to it, and staging and a developer's own machine,
+    which hold no merchants, are not restricted.
+    """
+    hosted = db.SERVERLESS or os.environ.get("VERCEL")
+    if is_support(ctx.user) or not hosted or os.environ.get("IDRAK_ENVIRONMENT") == "staging":
+        return
+    if await db.fetchval(
+            """select 1 from pos_connections where org_id=$1
+                 and (provider_code in ('lab_pos','lab_web') or config ? 'store_api_key') limit 1""", ctx.org_id):
+        return
+    raise HTTPException(403, "This tool is for IDRAK support")
+
+
 @router.post('/lab/pairing-intents')
 async def lab_pairing_intent(ctx: Ctx = Depends(require("manage_integrations"))):
+    await _allow_internal_tools(ctx)
     return JSONResponse(pairing.new_intent(ctx.org_id, ctx.user.id), headers={'Cache-Control': 'no-store'})
 
 
@@ -38,6 +57,7 @@ class AuthorizeIn(BaseModel):
 @router.post('/lab/authorize')
 async def lab_authorize(body: AuthorizeIn, ctx: Ctx = Depends(require("manage_integrations"))):
     """Start linking a Lab shop by redirect (the owner signs in to the Lab and approves)."""
+    await _allow_internal_tools(ctx)
     org = await db.fetchrow("select name, name_ar from organizations where id=$1", ctx.org_id)
     name = (org["name_ar"] if body.locale == "ar" and org["name_ar"] else org["name"]) if org else ""
     return JSONResponse(pairing.new_authorization(ctx.org_id, ctx.user.id, body.locale, name or ""),
@@ -79,6 +99,9 @@ class WooBeginIn(BaseModel):
     # validated by the outbound guard before anything is stored or contacted.
     store_url: str
     locale: str = "ar"
+    # Whether the owner chose instant updates, having been shown what the store
+    # will ask them to approve. Absent, only reading is asked for.
+    instant: bool = False
 
 
 class WooFinishIn(BaseModel):
@@ -90,8 +113,8 @@ class WooFinishIn(BaseModel):
 
 @router.post('/woocommerce/begin')
 async def woocommerce_begin(body: WooBeginIn, ctx: Ctx = Depends(require("manage_integrations"))):
-    """Validate a store address and hand back its own read-only approval URL."""
-    return JSONResponse(await woocommerce_auth.begin(body.store_url, ctx, locale=body.locale),
+    """Validate a store address and hand back its own approval URL."""
+    return JSONResponse(await woocommerce_auth.begin(body.store_url, ctx, locale=body.locale, instant=body.instant),
                         headers={'Cache-Control': 'no-store'})
 
 
@@ -100,8 +123,8 @@ async def woocommerce_callback(request: Request):
     """The store posts the new key here. Unauthenticated by design — WooCommerce,
     not the owner's browser, makes this request — so it is bound to a signed,
     single-use, ten-minute intent, and it must answer HTTP 200 or WooCommerce
-    deletes the key. A key that is not read-only is refused for exactly that
-    reason: refusing makes the store delete it."""
+    deletes the key. A key with any access but the one the owner was asked for is
+    refused for exactly that reason: refusing makes the store delete it."""
     raw = bytearray()
     async for chunk in request.stream():
         raw.extend(chunk)
@@ -122,12 +145,13 @@ async def woocommerce_connect(body: WooFinishIn, background: BackgroundTasks,
     """The owner is back from their store: check the key's currency and connect.
 
     Then start what connecting queued, exactly as the Loyverse flow does. Without
-    this the three jobs sat in the queue until some global caller arrived, and a
-    WooCommerce shop has nothing else: IDRAK holds a read-only key, which cannot
-    register a webhook in the merchant's store, so polling is the only way its
-    orders ever arrive. Production showed the result — a shop connected and
-    verified at 22:28, three jobs queued, none claimed, and a screen that read
-    "never synchronised" because it truly never had been.
+    this the jobs sat in the queue until some global caller arrived. Production
+    showed the result — a shop connected and verified at 22:28, three jobs queued,
+    none claimed, and a screen that read "never synchronised" because it truly
+    never had been.
+
+    Where the owner approved instant updates the store's webhooks come first, so
+    an order placed while the history is still being read is announced too.
 
     The catalogue and stock go first: a sale is attributed to a product, and the
     balance of record comes from the store. Both run after the response is sent,
@@ -139,7 +163,26 @@ async def woocommerce_connect(body: WooFinishIn, background: BackgroundTasks,
                                            import_since=body.import_since)
     conn_id = result.get('connection_id')
     if conn_id:
+        if result.get('instant'):
+            background.add_task(jobs.run_maintenance_one, ('webhook_health',), ctx.org_id, conn_id)
         background.add_task(jobs.refresh, ctx.org_id, conn_id)
+    return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+
+
+@router.post('/woocommerce/webhook/{conn_id}')
+async def woocommerce_webhook(conn_id: str, request: Request, background: BackgroundTasks):
+    """A store's own notification, verified by X-WC-Webhook-Signature (HMAC-SHA256
+    with this connection's secret) before anything else. IDRAK then reads what
+    changed from the store itself."""
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > woocommerce_webhooks.MAX_BODY:
+            raise HTTPException(413, 'Too large')
+    try:
+        result = await woocommerce_webhooks.receive(conn_id, request.headers, bytes(raw), background)
+    except woocommerce_webhooks.Rejected:
+        raise HTTPException(401, 'Invalid notification') from None
     return JSONResponse(result, headers={'Cache-Control': 'no-store'})
 
 
@@ -179,6 +222,7 @@ async def lab_notify(request: Request):
 @router.post('/lab/pair')
 async def pair_lab(request: Request, ctx: Ctx = Depends(require("manage_integrations"))):
     import json
+    await _allow_internal_tools(ctx)
     raw = bytearray()
     async for chunk in request.stream():
         raw.extend(chunk)
@@ -387,10 +431,13 @@ async def providers(include_internal: bool = False,
     is reported as available without anyone editing a flag. That makes the
     answer right for every organization, including ones created tomorrow.
 
-    Internal test connectors are left out unless they are asked for, so they
-    cannot reach a merchant's wizard. Nothing is hidden from the database, and
-    no existing connection or its history is touched.
+    Internal test connectors are left out unless support asks for them, so they
+    cannot reach a merchant's wizard. Asking is not enough: anyone can add a
+    parameter to an address, so it is honoured for support accounts only.
+    Nothing is hidden from the database, and no existing connection or its
+    history is touched.
     """
+    include_internal = include_internal and is_support(ctx.user)
     rows = await db.fetch(
         """select code, name, name_ar, category, status, is_implemented, capabilities,
                   description, description_ar, sort
@@ -428,7 +475,10 @@ async def list_connections(include_internal: bool = False,
     they imported, the inventory, the costs, the conflicts and the audit trail
     all stay exactly where they are, keep counting in every figure IDRAK
     reports, and are still reachable by id for an operator who asks for them.
+    The parameter is honoured for support accounts only; from anyone else it
+    changes nothing.
     """
+    include_internal = include_internal and is_support(ctx.user)
     rows = await db.fetch(
         f"""select {_CONN_COLS},
                   p.name as provider_name, p.name_ar as provider_name_ar, p.category as provider_category,
@@ -569,23 +619,27 @@ async def get_connection(conn_id: str, ctx: Ctx = Depends(require("view_dashboar
 
 @router.post("/connections/{conn_id}/sync")
 async def sync_now(conn_id: str, background: BackgroundTasks, ctx: Ctx = Depends(require("manage_integrations"))):
-    """Internal recovery: read this connection again now. Merchants are not asked
-    to press anything; support and QA reach it here and from ?internal=1."""
+    """Recovery: read this connection again now. Merchants are not asked to press
+    anything. Support may always ask; a manager may when nothing else is keeping
+    this connection current, which is the server's own observation and not
+    something the browser can claim. Asked for while the connection is already
+    being read, the answer is that it is being read: no second worker starts."""
     conn = await db.fetchrow(f"select {_CONN_COLS} from pos_connections c where c.id=$1 and c.org_id=$2", conn_id, ctx.org_id)
     if not conn:
         raise HTTPException(404, "Connection not found")
     if conn["status"] == "disconnected":
         raise HTTPException(409, "Connection is disconnected")
+    if not is_support(ctx.user) and _public(conn, ctx)["auto_sync_effective"]:
+        raise HTTPException(403, "This connection updates by itself. IDRAK support can read it again if needed")
     if conn["provider_code"] in jobs.QUEUED_PROVIDERS:
-        job_id = await jobs.enqueue(ctx.org_id, conn_id, user_id=ctx.user.id)
-        if not job_id:
+        asked = await jobs.request_sync(ctx.org_id, conn_id, ctx.user.id)
+        if asked is None:
             raise HTTPException(409, "Connection is inactive or needs reconnection")
-        await db.audit(ctx.org_id, ctx.user.id, "pos.sync_requested", "pos_connection", conn_id, {"job": job_id})
-        for stream in jobs.STREAM_KINDS:
-            await jobs.enqueue_stream(ctx.org_id, conn_id, stream)
-        background.add_task(jobs.refresh, ctx.org_id, conn_id)
-        return JSONResponse({"connection": _public(conn, ctx), "sync": {"status": "queued", "job_id": job_id}},
-                            status_code=202)
+        if asked["status"] == "queued":
+            await db.audit(ctx.org_id, ctx.user.id, "pos.sync_requested", "pos_connection", conn_id,
+                           {"job": asked["job_id"], "support": is_support(ctx.user)})
+            background.add_task(jobs.refresh, ctx.org_id, conn_id)
+        return JSONResponse({"connection": _public(conn, ctx), "sync": asked}, status_code=202)
     try:
         result = await pipeline.run_sync(ctx.org_id, ctx.user.id, conn, trigger="manual", initial=False)
     except ValueError as exc:
@@ -701,7 +755,7 @@ async def match_product(conflict_id: str, body: ProductMatchIn, background: Back
         raise HTTPException(404, "Conflict or product not found") from None
     except review.NotPossible as exc:
         raise HTTPException(400, str(exc)) from None
-    await jobs.enqueue(ctx.org_id, out["connection_id"], trigger="product_matched", user_id=ctx.user.id)
+    await jobs.enqueue(ctx.org_id, out["connection_id"], trigger="manual", user_id=ctx.user.id)
     await jobs.enqueue_stream(ctx.org_id, out["connection_id"], "inventory")
     background.add_task(jobs.refresh, ctx.org_id, out["connection_id"])
     return out
@@ -814,7 +868,7 @@ async def map_store(conn_id: str, body: StoreMapIn, background: BackgroundTasks,
     await db.audit(ctx.org_id, ctx.user.id, "pos.store_mapped", "pos_connection", conn_id,
                    {"store_id": body.store_id, "branch_id": str(body.branch_id),
                     "conflicts_closed": closed})
-    job_id = await jobs.enqueue(ctx.org_id, conn_id, trigger="store_mapped", user_id=ctx.user.id)
+    job_id = await jobs.enqueue(ctx.org_id, conn_id, trigger="manual", user_id=ctx.user.id)
     background.add_task(jobs.refresh, ctx.org_id, conn_id)
     return {"ok": True, "store_id": body.store_id, "branch_id": str(body.branch_id),
             "branch": branch["name"], "conflicts_closed": closed, "job_id": job_id}
@@ -954,6 +1008,7 @@ class StoreKeyIn(BaseModel):
 @router.post("/store-key/test")
 async def store_key_test(body: StoreKeyIn, ctx: Ctx = Depends(require("manage_integrations"))):
     """Check the store address + API key with the store itself. Nothing is saved."""
+    await _allow_internal_tools(ctx)
     if not store_key.available_for(ctx.org_id):
         raise HTTPException(503, "Online store linking is not available")
     return JSONResponse(await store_key.test(body.store_url, body.api_key, ctx), headers={"Cache-Control": "no-store"})
@@ -962,6 +1017,7 @@ async def store_key_test(body: StoreKeyIn, ctx: Ctx = Depends(require("manage_in
 @router.post("/store-key/connect")
 async def store_key_connect(body: StoreKeyIn, ctx: Ctx = Depends(require("manage_integrations"))):
     """Link the store to THIS business; the key is stored encrypted and never returned."""
+    await _allow_internal_tools(ctx)
     if not store_key.available_for(ctx.org_id):
         raise HTTPException(503, "Online store linking is not available")
     linked = await store_key.connect(body.store_url, body.api_key, ctx)
@@ -1004,8 +1060,12 @@ async def cron_connect_sync(request: Request):
     # balance changed in the shop is as much news as a sale is.
     for kind in jobs.STREAM_KINDS:
         await jobs.schedule_streams_due(kind, every=jobs.DUE_AFTER)
+    # A source that gave up on our webhooks after an outage says nothing about it.
+    # Asked every few hours, a shop is not left on the schedule for a day.
+    await jobs.schedule_maintenance_due("webhook_health", every="6 hours")
     # Drain, do not sip, and in the order the records depend on each other.
     result = await jobs.drain()
+    await jobs.run_maintenance(20, 40, ("webhook_health",))
     # A heartbeat, so that "did the scheduler actually run?" is answerable from
     # the logs of any host. Counts and a status only, never connection details.
     # The caller is named because two schedulers may be configured at once, and
@@ -1035,6 +1095,7 @@ async def cron_connect_maintenance(request: Request):
     queued = {kind: await jobs.schedule_maintenance_due(kind) for kind in jobs.MAINTENANCE_KINDS}
     queued |= {kind: await jobs.schedule_streams_due(kind) for kind in jobs.STREAM_KINDS}
     worked = await jobs.run_maintenance()
+    await woocommerce_webhooks.purge_deliveries()
     return JSONResponse({"queued": queued, "processed": worked["processed"]},
                         headers={"Cache-Control": "no-store"})
 
@@ -1081,7 +1142,9 @@ async def test_connection(conn_id: str, ctx: Ctx = Depends(require("manage_integ
 # idempotency ثم التطبيق. لا نقطة ابتلاع مفتوحة: الطلب غير الموقّع يُرفَض 401،
 # والموصّل بلا تحقّق توقيع (NotImplemented) يُرفَض 501.
 @router.post("/webhooks/{provider_code}/{conn_id}")
-async def webhook(provider_code: str, conn_id: str, request: Request):
+async def webhook(provider_code: str, conn_id: str, request: Request, background: BackgroundTasks):
+    if provider_code == "woocommerce":
+        return await woocommerce_webhook(conn_id, request, background)
     conn = await db.fetchrow(
         """select c.id, c.org_id, c.provider_code, c.account_ref, c.config, c.status
            from pos_connections c where c.id=$1 and c.provider_code=$2""", conn_id, provider_code)

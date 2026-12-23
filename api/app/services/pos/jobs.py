@@ -35,11 +35,26 @@ async def reserve_loyverse_request(org_id, account_ref) -> None:
         raise SourceTemporaryError("Loyverse request budget unavailable")
 
 
-async def enqueue(org_id, connection_id, *, kind="incremental", trigger="manual", user_id=None, conn=None):
+# More records than this named by notifications and still waiting means the shop
+# changed something in bulk; the ordinary read by date is the better way to see it.
+MAX_NAMED = 100
+
+# Add what a notification names to what an open job already carries, each once.
+_MERGE_NAMED = """payload = pos_jobs.payload || jsonb_build_object('named', (
+                   select coalesce(jsonb_agg(v), '[]'::jsonb) from (
+                       select distinct v from jsonb_array_elements(
+                           coalesce(pos_jobs.payload->'named','[]'::jsonb)
+                           || coalesce(excluded.payload->'named','[]'::jsonb)) v limit 200) n))"""
+
+
+async def enqueue(org_id, connection_id, *, kind="incremental", trigger="manual", user_id=None, conn=None,
+                  named=()):
     """Return the open job ID, or None for an unavailable connection.
 
     A webhook arriving during a pull requires another pass. While already
     queued, coalescing must preserve backoff and the current attempt count.
+    `named` are the source's own ids a notification was about, read by number as
+    well as by date, so a store whose clock runs ahead is not missed.
     """
     if kind not in ("initial_import", "incremental") or trigger not in ("manual", "scheduled", "webhook", "initial"):
         raise ValueError("Unsupported sync job")
@@ -51,9 +66,10 @@ async def enqueue(org_id, connection_id, *, kind="incremental", trigger="manual"
         # so nothing is left queued waiting for a policy decision.
         return None
     payload = {"trigger": "initial" if kind == "initial_import" else trigger,
-               "user_id": str(user_id) if user_id else None}
+               "user_id": str(user_id) if user_id else None,
+               **({"named": [str(n) for n in named]} if named else {})}
     job_id = await (conn or db).fetchval(
-        """with live as (
+        f"""with live as (
                select org_id, id from pos_connections where org_id=$1 and id=$2
                  and (status='connected' or (status='error' and $5 and last_error is distinct from 'reconnect_required'))
                for update
@@ -62,7 +78,7 @@ async def enqueue(org_id, connection_id, *, kind="incremental", trigger="manual"
            select org_id, id, $3, $4 from live
            on conflict (org_id, connection_id)
                where kind in ('initial_import','incremental') and state in ('queued','leased')
-           do update set rerun = pos_jobs.state='leased', updated_at=now()
+           do update set rerun = pos_jobs.state='leased', updated_at=now(), {_MERGE_NAMED}
            returning id""", org_id, connection_id, kind, payload, trigger == "manual")
     return str(job_id) if job_id else None
 
@@ -95,7 +111,7 @@ STOPPED_BY = {"temporarily_unavailable": coverage.SOURCE_UNREACHABLE,
               "lease_expired": coverage.SYNC_FAILED}
 
 
-async def enqueue_maintenance(org_id, connection_id, kind) -> str | None:
+async def enqueue_maintenance(org_id, connection_id, kind, *, conn=None) -> str | None:
     """Queue one reconcile or webhook_health pass. Never duplicates an open one.
 
     Maintenance must still reach a connection parked by our own fault, so a
@@ -103,7 +119,7 @@ async def enqueue_maintenance(org_id, connection_id, kind) -> str | None:
     """
     if kind not in MAINTENANCE_KINDS:
         raise ValueError("Unsupported maintenance job")
-    job_id = await db.fetchval(
+    job_id = await (conn or db).fetchval(
         """with live as (
                select org_id, id from pos_connections where org_id=$1 and id=$2
                  and (status='connected' or (status='error' and last_error is distinct from 'reconnect_required'))
@@ -118,23 +134,28 @@ async def enqueue_maintenance(org_id, connection_id, kind) -> str | None:
     return str(job_id) if job_id else None
 
 
-async def enqueue_stream(org_id, connection_id, kind) -> str | None:
+async def enqueue_stream(org_id, connection_id, kind, *, trigger="scheduled", named=(), conn=None) -> str | None:
     """Queue one catalogue or inventory pass. Never duplicates an open one, so a
-    burst of items.update webhooks costs one pass, not one per notification."""
+    burst of items.update webhooks costs one pass, not one per notification.
+
+    A notification that lands while a pass is running asks for one more after it:
+    the running pass may already have read past the thing that changed.
+    """
     if kind not in STREAM_KINDS:
         raise ValueError("Unsupported stream job")
-    job_id = await db.fetchval(
-        """with live as (
+    job_id = await (conn or db).fetchval(
+        f"""with live as (
                select org_id, id from pos_connections where org_id=$1 and id=$2
                  and (status='connected' or (status='error' and last_error is distinct from 'reconnect_required'))
                for update
            )
            insert into pos_jobs(org_id, connection_id, kind, payload)
-           select org_id, id, $3, '{"trigger":"scheduled"}'::jsonb from live
+           select org_id, id, $3, $4 from live
            on conflict (org_id, connection_id, kind)
                where kind in ('catalog','inventory') and state in ('queued','leased')
-           do nothing
-           returning id""", org_id, connection_id, kind)
+           do update set rerun = pos_jobs.state='leased', updated_at=now(), {_MERGE_NAMED}
+           returning id""", org_id, connection_id, kind,
+        {"trigger": trigger, **({"named": [str(n) for n in named]} if named else {})})
     return str(job_id) if job_id else None
 
 
@@ -182,7 +203,7 @@ async def schedule_maintenance_due(kind, *, every="24 hours", limit=50) -> int:
                    where org_id=p.org_id and connection_id=p.id and kind=$1
                    order by checked_at desc limit 1
                ) last_run on true
-               where p.provider_code='loyverse'
+               where p.provider_code = any($4::text[])
                  and (p.status='connected' or (p.status='error' and p.last_error is distinct from 'reconnect_required'))
                  and (last_run.checked_at is null or last_run.checked_at < now()-($2::text)::interval)
                order by last_run.checked_at nulls first, p.id
@@ -192,7 +213,7 @@ async def schedule_maintenance_due(kind, *, every="24 hours", limit=50) -> int:
                select org_id, id, $1, '{"trigger":"scheduled"}'::jsonb from due
                on conflict do nothing returning id
            )
-           select count(*) from inserted""", kind, every, limit)
+           select count(*) from inserted""", kind, every, limit, list(QUEUED_PROVIDERS))
 
 
 async def readmit_parked(org_id, connection_id) -> bool:
@@ -313,6 +334,47 @@ async def enqueue_stale(org_id, *, older_than=OPEN_APP_AFTER) -> list[str]:
     return [r["connection_id"] for r in rows]
 
 
+async def request_sync(org_id, connection_id, user_id=None) -> dict | None:
+    """A person asks for this connection to be read now.
+
+    While it is already being read, that is the answer: nothing is queued and no
+    second worker is started beside the first, which is how a manual sync once
+    collided with a first import. Otherwise the whole connection is queued once,
+    however many people press at the same moment, and anything waiting out a
+    backoff is brought forward, because somebody asking is a reason to try now.
+    """
+    async with db.transaction() as c:
+        alive = await c.fetchval(
+            """select id from pos_connections where org_id=$1 and id=$2
+                 and (status='connected' or (status='error' and last_error is distinct from 'reconnect_required'))
+               for update""", org_id, connection_id)
+        if not alive:
+            return None
+        running = await c.fetchval(
+            """select id from pos_jobs where org_id=$1 and connection_id=$2 and state='leased'
+                 and kind in ('initial_import','incremental','catalog','inventory')
+                 and lease_until > clock_timestamp() limit 1""", org_id, connection_id)
+        if running:
+            return {"status": "already_running", "job_id": str(running)}
+        job_id = await enqueue(org_id, connection_id, user_id=user_id, conn=c)
+        for stream in STREAM_KINDS:
+            await enqueue_stream(org_id, connection_id, stream, trigger="manual", conn=c)
+        await c.execute(
+            """update pos_jobs set run_after=now(), updated_at=now()
+               where org_id=$1 and connection_id=$2 and state='queued' and run_after > now()""",
+            org_id, connection_id)
+    return {"status": "queued", "job_id": job_id}
+
+
+async def _due_now(org_id, connection_id) -> bool:
+    return bool(await db.fetchval(
+        """select 1 from pos_jobs j join pos_connections p on (p.org_id,p.id)=(j.org_id,j.connection_id)
+           where j.org_id=$1 and j.connection_id=$2 and j.state='queued' and j.run_after<=now()
+             and j.kind in ('initial_import','incremental','catalog','inventory')
+             and (p.status='connected' or (p.status='error' and p.last_error is distinct from 'reconnect_required'))
+           limit 1""", org_id, connection_id))
+
+
 async def refresh(org_id, connection_id, *, budget_seconds: float = 170) -> dict:
     """Work everything queued for one connection now, in the order it depends on.
 
@@ -321,17 +383,25 @@ async def refresh(org_id, connection_id, *, budget_seconds: float = 170) -> dict
     for is in: a first import used to stop at one window and leave the rest to the
     scheduler, a few weeks of history every quarter of an hour. The stock last,
     so what is shown is the balance after those sales.
+
+    Then again, for as long as something new was asked for meanwhile. A sale rung
+    up while the last one was being read only marks the running job, and with
+    nobody to come back for it that sale used to wait for the next schedule.
     """
     started = time.monotonic()
-    await run_maintenance(1, 60, ("catalog",), org_id, connection_id)
     windows, outcome = 0, {"status": "idle"}
-    while time.monotonic() - started < budget_seconds:
-        outcome = await run_one(org_id, connection_id)
-        if outcome["status"] != "queued":
-            break
-        windows += 1
-    await run_maintenance(1, 60, ("inventory",), org_id, connection_id)
-    return {"windows": windows, "status": outcome["status"]}
+    while True:
+        worked = (await run_maintenance(1, 60, ("catalog",), org_id, connection_id))["processed"]
+        while time.monotonic() - started < budget_seconds:
+            latest = await run_one(org_id, connection_id)
+            if latest["status"] != "idle":
+                outcome, worked = latest, worked + 1
+            if latest["status"] != "queued":
+                break
+            windows += 1
+        worked += (await run_maintenance(1, 60, ("inventory",), org_id, connection_id))["processed"]
+        if not worked or time.monotonic() - started >= budget_seconds or not await _due_now(org_id, connection_id):
+            return {"windows": windows, "status": outcome["status"]}
 
 
 async def drain(budget_seconds: float = 200, workers: int = 3) -> dict:
@@ -390,6 +460,11 @@ async def claim(org_id=None, connection_id=None, kinds=("incremental", "initial_
             return None
         if row["attempts"] >= row["max_attempts"]:
             # A crash on the last attempt must not leave an unclaimable lease.
+            # The connection is taken only if it is free: this claim already holds
+            # the job, and everyone else takes the connection first.
+            if not await c.fetchval("select 1 from pos_connections where org_id=$1 and id=$2 for update skip locked",
+                                    row["org_id"], row["id"]):
+                return None
             await c.execute(
                 """update pos_jobs set state='failed', last_error='lease_expired',
                           lease_until=null, lease_token=null, updated_at=now()
@@ -402,14 +477,24 @@ async def claim(org_id=None, connection_id=None, kinds=("incremental", "initial_
                      and last_error is distinct from 'reconnect_required'""",
                 row["org_id"], row["id"], STOPPED_BY["lease_expired"])
             return None
-        token = await c.fetchval(
+        # What was named so far becomes what this pass reads. Anything named from
+        # here on, the same record again included, is news this pass may miss, so
+        # it collects separately for the next one. A pass that failed left its
+        # own list behind, and that is read again too.
+        leased = await c.fetchrow(
             """update pos_jobs set state='leased', attempts=attempts+1, lease_token=gen_random_uuid(),
-                      lease_until=clock_timestamp()+interval '6 minutes', updated_at=now(), rerun=false
-               where org_id=$1 and id=$2 returning lease_token""", row["org_id"], row["job_id"])
+                      lease_until=clock_timestamp()+interval '6 minutes', updated_at=now(), rerun=false,
+                      payload = case when payload ? 'named' then (payload - 'named') || jsonb_build_object(
+                          'reading', coalesce(payload->'reading','[]'::jsonb) || (payload->'named')) else payload end
+               where org_id=$1 and id=$2 returning lease_token, payload, clock_timestamp() claimed_at""",
+            row["org_id"], row["job_id"])
+        token = leased["lease_token"]
     job = db.row(row)
+    job["payload"], job["claimed_at"] = leased["payload"], leased["claimed_at"]
     job["attempts"] += 1
     connection = {k: job.pop(k) for k in ("id", "org_id", "provider_code", "account_ref", "config", "cursor", "status")}
     connection["_queue_lease"] = {"id": job["job_id"], "token": str(token)}
+    connection["_named"] = (job["payload"] or {}).get("reading") or []
     job["connection"] = connection
     return job
 
@@ -489,8 +574,17 @@ async def _finish(job, result):
         await c.execute(
             """update pos_jobs set state=$3, attempts=$4, last_error=$5, lease_until=null,
                       lease_token=null, rerun=false, had_errors=$6, updated_at=now(),
-                      run_after=now()+$7::double precision * interval '1 second'
-               where org_id=$1 and id=$2""", org_id, job["job_id"], state, attempts, error, job["had_errors"], delay)
+                      run_after=now()+$7::double precision * interval '1 second',
+                      payload = case when $8 then payload else payload - 'reading' end
+               where org_id=$1 and id=$2""", org_id, job["job_id"], state, attempts, error, job["had_errors"], delay,
+            bool(delay) or state == "failed")
+        if not delay and state != "failed":
+            # The notifications this pass answered: the ones that had arrived when
+            # it began. This is what "how fast does it update" is measured from.
+            await c.execute(
+                """update pos_webhook_deliveries set processed_at=clock_timestamp()
+                   where connection_id=$1 and org_id=$2 and stream=$3 and processed_at is null and received_at <= $4""",
+                connection["id"], org_id, "incremental" if job["kind"] == "initial_import" else job["kind"], job["claimed_at"])
     return {"job_id": job["job_id"], "status": "retry" if delay else state}
 
 

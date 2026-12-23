@@ -148,7 +148,7 @@ def _loyverse(permissions: dict | None) -> dict:
 
 
 def _woocommerce() -> dict:
-    """A read key over the documented v3 API, nothing assumed beyond it.
+    """The documented v3 API, nothing assumed beyond it.
 
     Stock is `partial` because WooCommerce reports a quantity only for products
     whose stock it manages; for the rest it reports a status, and reading
@@ -180,12 +180,11 @@ def data_coverage(conn: dict, permissions: dict | None = None) -> dict:
 def updates_by(conn: dict, *, webhook_secret: bool = False) -> str:
     """'webhook', 'polling' or 'manual' — never flattered.
 
-    A webhook is reported only where one can really deliver: Loyverse registers
-    its own and the connection records it, and a WooCommerce store can only be
-    near-real-time if the merchant created the hook themselves and gave IDRAK the
-    secret, because a read key cannot create one. Without that, polling is the
-    truth and is what the merchant is told, so nobody waits for an update that
-    was never going to arrive.
+    A webhook is reported only where one can really deliver: IDRAK registers its
+    own, at Loyverse and at a WooCommerce store whose owner approved it, and the
+    connection records the ones the source confirmed. Without that, polling is
+    the truth and is what the merchant is told, so nobody waits for an update
+    that was never going to arrive.
     """
     cfg = conn.get('config') or {}
     if conn.get('status') == 'disconnected':
@@ -193,6 +192,25 @@ def updates_by(conn: dict, *, webhook_secret: bool = False) -> str:
     if cfg.get('webhooks') or cfg.get('webhook_ids') or webhook_secret:
         return 'webhook'
     return 'polling' if cfg.get('auto_sync') or cfg.get('autosync') else 'manual'
+
+
+def instant_updates(conn: dict) -> str | None:
+    """Where a WooCommerce store stands with instant updates, or None elsewhere.
+
+    'on'         the store confirmed the webhooks;
+    'setting_up' approved, and the store has not been asked yet;
+    'problem'    approved, and the store would not hold them: read on the
+                 schedule meanwhile, and tried again;
+    'off'        the owner approved reading only, and may turn them on.
+    """
+    if conn.get('provider_code') != 'woocommerce' or conn.get('status') == 'disconnected':
+        return None
+    cfg = conn.get('config') or {}
+    if cfg.get('key_scope') != 'read_write':
+        return 'off'
+    if cfg.get('webhooks'):
+        return 'on'
+    return 'problem' if cfg.get('webhooks_checked') else 'setting_up'
 
 
 def state(conn: dict, *, running: bool = False, open_errors: int = 0,
@@ -256,6 +274,7 @@ def summary(conn: dict, *, running: bool = False, open_errors: int = 0,
             'unavailable': [k for k in KINDS if cov.get(k) == NO],
             'partial': [k for k in KINDS if cov.get(k) == PARTIAL],
             'updates_by': updates_by(conn, webhook_secret=webhook_secret),
+            'instant_updates': instant_updates(conn),
             'last_success_at': conn.get('last_success_at'),
             'sync': sync_health(conn, job, permissions),
             'needs_reconsent': bool((permissions or {}).get('needs_reconsent'))}

@@ -25,6 +25,8 @@ import os
 import uuid
 from decimal import Decimal
 
+import asyncpg
+
 from ... import db
 from ...cleaning.arabic import match_key
 from . import adapter, dedup, identity, model, sync_logic, registry
@@ -146,6 +148,13 @@ def _lab_shop(cfg) -> bool:
 async def _lock_paired_source(c, connection, org_id):
     # A worker, a webhook and a manual pull can overlap. Serialize the
     # read/decide/write sequence even when a source record does not exist yet.
+    #
+    # The business first, then the source. Two systems of one business write the
+    # same products and the same shelves, each in the order its own source lists
+    # them, and two passes locking the same rows in opposite orders is a deadlock:
+    # PostgreSQL cancels one of them. Reading from the source happens before this
+    # and stays parallel; only the short write takes turns.
+    await c.execute('SELECT pg_advisory_xact_lock(hashtext($1))', f"pos-books:{org_id}")
     if _lab_shop(connection.get('config') or {}):
         lock_key = f"lab-events:{org_id}"
     else:
@@ -433,6 +442,12 @@ async def _apply_inventory(c, org_id: str, ev: "model.Event", resolver: identity
     return str(inv_id) if inv_id else ""
 
 
+# What the database says when it could not do the work now, whatever the work was.
+TRANSIENT = (asyncpg.DeadlockDetectedError, asyncpg.SerializationError, asyncpg.LockNotAvailableError,
+             asyncpg.QueryCanceledError, asyncpg.PostgresConnectionError,
+             asyncpg.InsufficientResourcesError, asyncpg.OperatorInterventionError, TimeoutError, OSError)
+
+
 # --------------------------------------------------------------------------
 # معالجة حدث واحد (داخل المعاملة) — مشتركة بين المزامنة بالسحب والـ webhook.
 # --------------------------------------------------------------------------
@@ -455,6 +470,11 @@ async def _process_event(c, p: dict, ev: "model.Event", counts, job_id) -> None:
         async with c.transaction():
             action = await _persist_event(c, p, ev)
         counts.record(action)
+    except TRANSIENT:
+        # The database was busy; the record is fine. Filing this as the record's
+        # own failure moved the checkpoint past stock and sales that were never
+        # written. The whole window rolls back instead, and the queue retries it.
+        raise
     except Exception as exc:
         p["resolver"].cache.clear()
         message = str(exc) if isinstance(exc, (identity.Conflict, model.InvalidEvent)) else "event apply failed"
@@ -786,7 +806,7 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
             next_cursor = {"initial_done": True, "round": 0}
         else:
             ac = AdapterContext(org_id=org_id, config=connection.get("config") or {}, cursor=ctx_cursor,
-                                retry=await _retryable(org_id, connection))
+                                retry=[*(connection.get("_named") or []), *await _retryable(org_id, connection)])
             events, next_cursor = await anyio.to_thread.run_sync(lambda: adp.fetch_changes(ac))
     except (SourceAuthError, SourceTemporaryError) as exc:
         # Source refused or was unavailable: nothing imported, cursor NOT advanced.
@@ -826,7 +846,7 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
         return {"job_id": None, "status": "success", "imported": 0, "updated": 0, "skipped": 0, "failed": 0}
 
     if connection["provider_code"] == "woocommerce":
-        events = await _changed_balances(org_id, connection, events)
+        events = await _changed_balances(org_id, connection, await known_withdrawals(org_id, connection, events))
     counts = sync_logic.SyncCounts()
     # A window, its attempt history and its checkpoint commit or roll back together.
     async with db.transaction() as c:
@@ -1098,7 +1118,7 @@ async def run_stream(org_id: str, connection: dict, stream: str,
         # None), and a balance is a quantity, not money.
         adp = await _adapter_for(connection, org_id)
         ctx = adapter.AdapterContext(org_id=org_id, config=connection.get("config") or {},
-                                     cursor=connection.get("cursor") or {})
+                                     cursor=connection.get("cursor") or {}, retry=connection.get("_named") or [])
         fetch = adp.fetch_catalog if stream == "catalog" else adp.fetch_inventory
         events, cursor_patch = await anyio.to_thread.run_sync(lambda: fetch(ctx))
         fetched = len(events)
@@ -1144,6 +1164,23 @@ async def _balances_now_known(org_id: str, connection: dict) -> bool:
                 and m.kind='product' and m.external_id=split_part(e.external_id, ':', 1)
            where e.org_id=$1 and e.connection_id=$2 and e.event_type='inventory' and e.status='open'
            limit 1""", org_id, connection["id"]))
+
+
+async def known_withdrawals(org_id: str, connection: dict, events: list) -> list:
+    """Leave out orders that stopped being a sale before IDRAK ever held one.
+
+    A store lists every unpaid basket the same way it lists a sale put back on
+    hold. Only the second takes something out of the books.
+    """
+    from . import woocommerce
+    gone = [ev.external_id for ev in events if isinstance(ev, woocommerce.Withdrawn)]
+    if not gone:
+        return events
+    held = {r["external_id"] for r in await db.fetch(
+        """select external_id from pos_source_records where org_id=$1 and provider_code=$2 and account_ref=$3
+             and entity='sales' and external_id = any($4::text[])""",
+        org_id, connection["provider_code"], connection["account_ref"], gone)}
+    return [ev for ev in events if not isinstance(ev, woocommerce.Withdrawn) or ev.external_id in held]
 
 
 async def _changed_balances(org_id: str, connection: dict, events: list) -> list:

@@ -34,10 +34,14 @@ export type StatusDetail = {
   unavailable: CoverageKind[];
   partial: CoverageKind[];
   updates_by: "webhook" | "polling" | "manual";
+  /** WooCommerce only: whether this shop tells IDRAK about a sale as it happens. */
+  instant_updates?: InstantUpdates | null;
   last_success_at: string | null;
   sync?: SyncHealth;
   needs_reconsent: boolean;
 };
+/** "on" is what the shop itself confirmed, never what was asked for. */
+export type InstantUpdates = "on" | "setting_up" | "problem" | "off";
 /** Why the sync is or is not running — a finer question than the badge. A link
  *  can be fine, trying again on its own, stopped until something changes, or
  *  waiting on the merchant; only the last of those is theirs to act on. */
@@ -87,14 +91,15 @@ export type ConnectedSystem = {
 export const LAB_CODES = new Set(["lab_pos", "lab_web"]);
 
 /** IDRAK's own test connectors — Demo POS and the Connect Lab — are internal
- *  tooling, not a merchant's choice. The server leaves them out of the
- *  catalogue and the connection list unless they are asked for; QA asks with
- *  ?internal=1. Every existing connection keeps working, syncing and counting
- *  in every figure: this governs what is offered, never what is kept. */
-export const internalTools = () =>
-  typeof window !== "undefined" && new URLSearchParams(window.location.search).get("internal") === "1";
+ *  tooling, not a merchant's choice. IDRAK support asks for them with
+ *  ?internal=1; for anyone else the address does nothing. This only decides what
+ *  is drawn. What is allowed is decided by the server, on every request. Every
+ *  existing connection keeps working, syncing and counting in every figure. */
+export const internalTools = (me: { is_super_admin?: boolean } | null | undefined) =>
+  me?.is_super_admin === true
+  && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("internal") === "1";
 /** The query string to append so a request includes them. */
-export const internalParam = () => (internalTools() ? "?include_internal=1" : "");
+export const internalParam = (me: { is_super_admin?: boolean } | null | undefined) => (internalTools(me) ? "?include_internal=1" : "");
 
 export function systemKind(providerCode: string): SystemKind {
   return LAB_CODES.has(providerCode) ? "lab" : providerCode === "demo" ? "demo" : "other";
@@ -152,6 +157,17 @@ export function updatesBy(conns: Connection[]): "webhook" | "polling" | "manual"
   if (active.some((c) => c.status_detail?.updates_by === "webhook")) return "webhook";
   if (active.some((c) => c.status_detail?.updates_by === "polling")) return "polling";
   return "manual";
+}
+
+/** Where a WooCommerce shop stands with instant updates; null for any other system. */
+export function instantUpdates(conns: Connection[]): InstantUpdates | null {
+  return conns.filter((c) => c.status !== "disconnected").map((c) => c.status_detail?.instant_updates).find(Boolean) ?? null;
+}
+
+/** The shop's own address, to fill in when its owner approves it again. */
+export function shopAddress(conns: Connection[]): string {
+  const ref = conns.find((c) => c.provider_code === "woocommerce")?.account_ref?.split("~")[0];
+  return ref ? `https://${ref}` : "";
 }
 
 /** What this system does not bring at all — shown as unavailable, never as zero. */

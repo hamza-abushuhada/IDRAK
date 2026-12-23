@@ -438,7 +438,8 @@ class StreamQueueTests(CatalogCase):
     async def test_a_burst_of_notifications_costs_one_pass(self):
         first = await jobs.enqueue_stream(self.org, self.connection_id, "catalog")
         self.assertIsNotNone(first)
-        self.assertIsNone(await jobs.enqueue_stream(self.org, self.connection_id, "catalog"))
+        self.assertEqual(await jobs.enqueue_stream(self.org, self.connection_id, "catalog"), first)
+        self.assertEqual(await self.pool.fetchval("select count(*) from pos_jobs where org_id=$1", self.org), 1)
         self.assertIsNotNone(await jobs.enqueue_stream(self.org, self.connection_id, "inventory"),
                              "a different stream is its own work")
         with self.assertRaises(ValueError):
@@ -596,7 +597,13 @@ class WebhookTriggerTests(CatalogCase):
                 "select count(*) from pos_jobs where org_id=$1 and kind=$2 and state='queued'",
                 self.org, expected), 1)
             # A second notification coalesces into the pass already queued.
-            self.assertEqual(await loyverse_oauth.handle_webhook(raw, signature), {"status": "ignored"})
+            await loyverse_oauth.handle_webhook(raw, signature)
+            self.assertEqual(await db.fetchval(
+                "select count(*) from pos_jobs where org_id=$1 and kind=$2", self.org, expected), 1)
+            # The very same one twice is recorded once.
+            self.assertEqual(await db.fetchval(
+                "select count(*) from pos_webhook_deliveries where connection_id=$1 and stream=$2",
+                self.connection_id, expected), 1)
 
 
 class Migration025RemovesOnlyWhatItInvented(ConnectPostgresCase):

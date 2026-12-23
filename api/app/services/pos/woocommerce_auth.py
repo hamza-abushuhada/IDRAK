@@ -63,7 +63,12 @@ PROVIDER = 'woocommerce'
 TTL = 600                      # ten minutes, as for every other connect flow
 AUDIENCE = 'idrak-woocommerce-intent-v1'
 AUTH_PATH = '/wc-auth/v1/authorize'
-SCOPE = 'read'                 # read only; `write` and `read_write` are never asked for
+SCOPE = 'read'                 # what a store is asked for unless its owner chose instant updates
+# WooCommerce lets a webhook be created only with a key that may write, and has no
+# narrower permission. What IDRAK writes with it is webhooks and nothing else; that
+# is enforced where the writing is done (woocommerce_webhooks.HookClient).
+INSTANT_SCOPE = 'read_write'
+SCOPES = (SCOPE, INSTANT_SCOPE)
 MAX_BODY = 8192
 
 
@@ -101,10 +106,13 @@ def _intent_key() -> bytes:
                     b'idrak-woocommerce-intent-v1', hashlib.sha256).digest()
 
 
-def sign_intent(nonce: str, org_id, user_id, origin: str, expires: int) -> str:
+def sign_intent(nonce: str, org_id, user_id, origin: str, expires: int, scope: str = SCOPE) -> str:
     """The token that travels as `user_id`: the nonce plus a signature over every
     thing it is bound to, so a tampered token fails before any lookup."""
     body = f'{AUDIENCE}|{nonce}|{org_id}|{user_id}|{origin}|{expires}'
+    if scope != SCOPE:
+        # So an approval started for reading can never be finished for more.
+        body += f'|{scope}'
     return f'{nonce}.{expires}.' + hmac.new(_intent_key(), body.encode(), hashlib.sha256).hexdigest()
 
 
@@ -123,10 +131,10 @@ def parse_intent(token) -> dict:
         raise HTTPException(400, 'Invalid WooCommerce connection request') from None
 
 
-def verify_intent(token, org_id, user_id, origin: str) -> str:
+def verify_intent(token, org_id, user_id, origin: str, scope: str = SCOPE) -> str:
     """Returns the nonce when the token is genuinely ours and still live."""
     parsed = parse_intent(token)
-    expected = sign_intent(parsed['nonce'], org_id, user_id, origin, parsed['expires'])
+    expected = sign_intent(parsed['nonce'], org_id, user_id, origin, parsed['expires'], scope)
     if not hmac.compare_digest(expected, token):
         raise HTTPException(400, 'Invalid WooCommerce connection request')
     if not time.time() < parsed['expires'] <= time.time() + TTL + 5:
@@ -156,9 +164,9 @@ def localized_return(return_url: str, locale: str | None) -> str:
     return return_url
 
 
-def authorize_url(origin: str, cfg: dict, token: str, locale: str | None = None) -> str:
+def authorize_url(origin: str, cfg: dict, token: str, locale: str | None = None, scope: str = SCOPE) -> str:
     """The documented endpoint and its five mandatory parameters, fully encoded."""
-    query = urlencode({'app_name': cfg['app_name'], 'scope': SCOPE, 'user_id': token,
+    query = urlencode({'app_name': cfg['app_name'], 'scope': scope, 'user_id': token,
                        'return_url': localized_return(cfg['return_url'], locale),
                        'callback_url': cfg['callback_url']})
     return f'{origin}{AUTH_PATH}?{query}'
@@ -180,10 +188,11 @@ def valid_key(value) -> bool:
             and not any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value))
 
 
-async def begin(store_url, ctx, transport=None, locale: str | None = None) -> dict:
+async def begin(store_url, ctx, transport=None, locale: str | None = None, instant: bool = False) -> dict:
     """Validate the store address, record a single-use intent, and return the
     store's own approval URL. Nothing is stored for the store until it answers."""
     cfg = config()
+    scope = INSTANT_SCOPE if instant is True else SCOPE
     try:
         parts = net_guard.normalise_origin(store_url)
     except net_guard.UnsafeDestination as exc:
@@ -213,13 +222,13 @@ async def begin(store_url, ctx, transport=None, locale: str | None = None) -> di
     if not isinstance(index, dict) or 'namespace' not in index and 'routes' not in index:
         raise HTTPException(400, 'No WooCommerce REST API was found at this address')
     nonce, expires = str(uuid4()), int(time.time()) + TTL
-    token = sign_intent(nonce, ctx.org_id, ctx.user.id, parts['origin'], expires)
+    token = sign_intent(nonce, ctx.org_id, ctx.user.id, parts['origin'], expires, scope)
     await db.execute(
-        '''insert into pos_wc_intents(nonce, org_id, user_id, origin, expires_at)
-           values($1,$2,$3,$4, now() + interval '10 minutes')''',
-        UUID(nonce), ctx.org_id, ctx.user.id, parts['origin'])
-    return {'authorize_url': authorize_url(parts['origin'], cfg, token, locale), 'intent': token,
-            'store': account_ref, 'expires_at': expires,
+        '''insert into pos_wc_intents(nonce, org_id, user_id, origin, scope, expires_at)
+           values($1,$2,$3,$4,$5, now() + interval '10 minutes')''',
+        UUID(nonce), ctx.org_id, ctx.user.id, parts['origin'], scope)
+    return {'authorize_url': authorize_url(parts['origin'], cfg, token, locale, scope), 'intent': token,
+            'instant': scope == INSTANT_SCOPE, 'store': account_ref, 'expires_at': expires,
             'wc_version': str((index or {}).get('version') or '') if isinstance(index, dict) else ''}
 
 
@@ -244,18 +253,19 @@ async def callback(payload: dict) -> dict:
         row = await c.fetchrow(
             '''update pos_wc_intents set used_at = now(), key_id = $2
                where nonce = $1 and used_at is null and expires_at > now()
-               returning org_id, user_id, origin''',
+               returning org_id, user_id, origin, scope''',
             UUID(parsed['nonce']), str(payload.get('key_id') or '')[:64])
         if not row:
             raise HTTPException(400, 'This WooCommerce connection request is expired or already used')
         origin = row['origin']
         if not hmac.compare_digest(sign_intent(parsed['nonce'], row['org_id'], row['user_id'],
-                                               origin, parsed['expires']),
+                                               origin, parsed['expires'], row['scope']),
                                    str(payload.get('user_id'))):
             raise HTTPException(400, 'Invalid WooCommerce connection request')
-        if permissions != SCOPE:
-            # Not stored, and not answered with 200, so WooCommerce removes it.
-            raise HTTPException(400, 'IDRAK only accepts a read-only key')
+        if permissions != row['scope']:
+            # Exactly what the owner was asked for, neither less nor more. Not
+            # stored, and not answered with 200, so WooCommerce removes it.
+            raise HTTPException(400, 'IDRAK only accepts the access the owner was asked for')
         account_ref = net_guard.normalise_origin(origin)['account_ref']
         await c.execute('select pg_advisory_xact_lock(hashtext($1))', 'woocommerce:' + account_ref)
         bound = await c.fetchrow(
@@ -287,8 +297,8 @@ async def credentials(connection: dict, org_id: str) -> dict:
     if not row or not row['credentials_encrypted'] or str(row['org_id']) != str(org_id):
         raise woocommerce.SourceAuthError('This store needs to be linked again')
     data = _decrypt(row['credentials_encrypted'])
-    if data.get('permissions') != SCOPE:
-        raise woocommerce.SourceAuthError('This store key is not read-only')
+    if data.get('permissions') not in SCOPES:
+        raise woocommerce.SourceAuthError('This store key is not one the owner approved here')
     return data
 
 
@@ -425,18 +435,19 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
     chosen_since = import_start(import_months, import_since)
     parsed = parse_intent(token)
     row = await db.fetchrow(
-        'select org_id, user_id, origin, used_at from pos_wc_intents where nonce=$1',
+        'select org_id, user_id, origin, used_at, scope from pos_wc_intents where nonce=$1',
         UUID(parsed['nonce']))
     if not row or str(row['org_id']) != str(ctx.org_id) or str(row['user_id']) != str(ctx.user.id):
         raise HTTPException(400, 'Invalid WooCommerce connection request for this user and business')
     if not hmac.compare_digest(sign_intent(parsed['nonce'], row['org_id'], row['user_id'],
-                                           row['origin'], parsed['expires']), str(token)):
+                                           row['origin'], parsed['expires'], row['scope']), str(token)):
         raise HTTPException(400, 'Invalid WooCommerce connection request')
     if not row['used_at']:
         raise HTTPException(409, 'The store has not sent its key yet; approve the request in your store')
     origin = row['origin']
     account_ref = net_guard.normalise_origin(origin)['account_ref']
     creds = await credentials({'account_ref': account_ref}, ctx.org_id)
+    instant = creds['permissions'] == INSTANT_SCOPE
     client = woocommerce.Client(origin, creds['consumer_key'], creds['consumer_secret'],
                                 transport=transport)
     try:
@@ -518,9 +529,11 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
         # merely what this request asked for.
         effective_since = min([x for x in (previous.get('import_since'), chosen_since) if x])
         conf = {'channel': 'online', 'auto_sync': True,
-                # Polling, and said so plainly: a read-only key cannot create a
-                # webhook, so there is no near-real-time path to claim.
-                'autosync': 'polling', 'currency': currency,
+                # Asked for, not promised: which hooks really exist is recorded
+                # once the store has them, and until then the store is read on the
+                # schedule and the merchant is told so.
+                'autosync': 'webhook' if instant else 'polling', 'key_scope': creds['permissions'],
+                'webhooks': None, 'webhooks_checked': None, 'currency': currency,
                 'origin': origin, 'branch_id': branch_id,
                 'branch_name': previous.get('branch_name') or name,
                 **{k: v for k, v in who.items() if v},
@@ -555,7 +568,8 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
             cid = await c.fetchval(
                 '''insert into pos_connections(org_id,provider_code,account_ref,display_name,status,config,created_by)
                    values($1,$2,$3,$4,'connected',$5,$6) returning id''',
-                ctx.org_id, PROVIDER, account_ref, name, conf, ctx.user.id)
+                ctx.org_id, PROVIDER, account_ref, name, {k: v for k, v in conf.items() if v is not None},
+                ctx.user.id)
         # The history the owner asked for is read by the ordinary worker, through the
         # same durable queue, lease fencing and rate budget as every other source.
         # Always `incremental`, even the first time. A WooCommerce store has no
@@ -578,17 +592,33 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
                    on conflict (org_id, connection_id, kind)
                        where kind in ('catalog','inventory') and state in ('queued','leased')
                    do nothing""", ctx.org_id, cid, stream)
+        # The secret is chosen again for every approval, so what an earlier one
+        # left behind in the store cannot speak for this connection.
+        await c.execute(
+            '''update pos_wc_credentials set webhook_secret_encrypted=null, webhook_ids='[]'::jsonb, updated_at=now()
+               where provider_code=$1 and account_ref=$2 and org_id=$3''', PROVIDER, account_ref, ctx.org_id)
+        if instant:
+            await jobs.enqueue_maintenance(ctx.org_id, cid, 'webhook_health', conn=c)
     await db.audit(ctx.org_id, ctx.user.id, 'pos.woocommerce_connected', 'pos_connection', str(cid),
-                   {'store': account_ref, 'currency': currency, 'scope': SCOPE})
+                   {'store': account_ref, 'currency': currency, 'scope': creds['permissions']})
     return {'connection_id': str(cid), 'name': (existing['display_name'] if existing else None) or name,
             'currency': currency, 'reconnected': bool(existing),
-            'automatic_updates': True, 'import_since': effective_since}
+            'automatic_updates': True, 'instant': instant, 'import_since': effective_since}
 
 
-async def disconnect(connection: dict, org_id: str) -> None:
-    """Wipe the key, keep the binding: the store stays this organization's."""
+async def disconnect(connection: dict, org_id: str, transport=None) -> None:
+    """Take our webhooks out of the store, wipe the key, keep the binding: the
+    store stays this organization's."""
+    from . import woocommerce_webhooks
+    try:
+        creds = await credentials(connection, org_id)
+    except woocommerce.SourceAuthError:
+        creds = {}
+    if creds:
+        await woocommerce_webhooks.remove(connection, org_id, creds, transport)
     await db.execute(
-        '''update pos_wc_credentials set credentials_encrypted = null, updated_at = now()
+        '''update pos_wc_credentials set credentials_encrypted = null, webhook_secret_encrypted = null,
+                  webhook_ids = '[]'::jsonb, updated_at = now()
            where provider_code=$1 and account_ref=$2 and org_id=$3''',
         PROVIDER, connection['account_ref'], org_id)
 
