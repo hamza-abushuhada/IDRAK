@@ -110,12 +110,13 @@ async def main():
             if t['rows'] <= CHUNK or not t['pk']:
                 async def one(c, t=t, cols=cols):
                     buf = io.BytesIO()
-                    await c.copy_from_query(f'select {cols} from {t["schema"]}."{t["name"]}"',
-                                            output=buf, format='binary')
-                    return buf.getvalue()
-                data = await with_retry(one, t['name'])
+                    done = await c.copy_from_query(f'select {cols} from {t["schema"]}."{t["name"]}"',
+                                                   output=buf, format='binary')
+                    return buf.getvalue(), int(done.split()[-1])
+                # What was really copied: a live table can grow after it was counted.
+                data, got = await with_retry(one, t['name'])
                 member = f'data/{t["schema"]}.{t["name"]}.0.bin'
-                z.writestr(member, data); members.append(member); got = t['rows']
+                z.writestr(member, data); members.append(member)
             else:
                 pk, last, i = t['pk'], None, 0
                 while True:
