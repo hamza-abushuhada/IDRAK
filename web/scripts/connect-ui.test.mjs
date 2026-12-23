@@ -139,3 +139,14 @@ test('a plan that shares only recent sales says from which day', () => {
   const page = code(readFileSync(new URL('../src/app/[locale]/app/integrations/page.tsx', import.meta.url), 'utf8'));
   assert.match(page, /conn\.history_from && [\s\S]{0,260}For older sales, upload a file/);
 });
+
+test('an invoice shows its amounts to the fils, never rounded', () => {
+  const sales = code(read('app/[locale]/app/sales/page.tsx'));
+  assert.ok(sales.includes('<Money decimals={3}'));
+  assert.doesNotMatch(sales, /<Money (?!decimals=\{3\})/);
+});
+
+test('a system read on a schedule says how often, not "every few minutes"', () => {
+  assert.doesNotMatch(code(page), /every few minutes/);
+  assert.match(code(page), /about every 15 minutes/);
+});

@@ -38,6 +38,15 @@ class ForecastDates(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(I.ramadan_in_days(dt.date(2027, 2, 20)), 0)
         self.assertEqual(I.ramadan_in_days(dt.date(2027, 3, 10)), 324)
 
+    async def test_more_returned_than_sold_is_nothing_selling_not_less_than_nothing(self):
+        db.cache_clear()
+        rows = [{"d": (LAST_SALE - dt.timedelta(days=i)).isoformat(), "q": -1 if i < 28 else 2, "rev": 5} for i in range(60)]
+        with patch.object(I, "today", return_value=TODAY), patch.object(I, "data_end", new=AsyncMock(return_value=LAST_SALE)), \
+                patch.object(db, "fetch", new=AsyncMock(return_value=rows)):
+            r = await I.forecast("org-returns")
+        self.assertTrue(r["sufficient"])
+        self.assertEqual((r["avg_daily"], r["next30_qty"]), (0, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

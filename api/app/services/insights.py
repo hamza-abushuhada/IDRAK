@@ -556,7 +556,8 @@ async def forecast(org_id: str, product_id: str | None = None, category_id: str 
     enough = basis["history_days"] >= MIN_HISTORY_DAYS and basis["selling_days"] >= MIN_SELLING_DAYS
     normal = [(d, v) for d, v in zip(days, q) if not in_ramadan(d)]
     recent = [v for d, v in normal[-28:]] or [0]
-    base = statistics.mean(recent)
+    # More came back than was sold: nothing is selling, not less than nothing.
+    base = max(0.0, statistics.mean(recent))
     wk = defaultdict(list)
     for d, v in normal[-84:]:
         wk[d.weekday()].append(v)

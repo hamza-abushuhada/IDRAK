@@ -271,7 +271,7 @@ function SystemCard({ system, canManage, autoSync, onManage, onChanged }: {
                 {system.lastSuccess ? tx(`Last sync ${timeAgo(system.lastSuccess, tx.locale)}`, `آخر مزامنة ${timeAgo(system.lastSuccess, tx.locale)}`) : tx("Not synced yet", "لم تتم المزامنة بعد")}
               </span>
               <span>{updates === "webhook" ? tx("Updates arrive on their own", "التحديثات تصل لحالها")
-                : updates === "polling" || autoSync ? tx("Updates by itself every few minutes", "بيتحدّث لحاله كل كم دقيقة")
+                : updates === "polling" || autoSync ? tx("Updates by itself about every 15 minutes", "بيتحدّث لحاله كل ربع ساعة تقريباً")
                 : tx("Manual sync", "مزامنة يدوية")}</span>
             </div>
             {missing.length > 0 && (

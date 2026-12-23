@@ -129,9 +129,9 @@ function IssueCard({ i, locale }: { i: ComplianceIssue; locale: "ar" | "en" }) {
   if (i.key === "tax_mismatch") cols = [
     { key: "invoice", label: tx("Invoice", "الفاتورة"), render: (r) => <span className="num text-ink" dir="ltr">{s(r.invoice)}</span> },
     { key: "branch", label: tx("Branch", "الفرع"), render: (r) => <span className="text-ink-2">{s(r.branch)}</span> },
-    { key: "total", label: tx("Total", "المجموع"), align: "end", render: (r) => <Money v={n(r.total)} /> },
-    { key: "tax", label: tx("Tax charged", "الضريبة المحسوبة"), align: "end", render: (r) => <Money v={n(r.tax)} className="text-danger" /> },
-    { key: "expected", label: tx("Expected", "المفروض"), align: "end", render: (r) => <Money v={n(r.expected)} /> },
+    { key: "total", label: tx("Total", "المجموع"), align: "end", render: (r) => <Money decimals={3} v={n(r.total)} /> },
+    { key: "tax", label: tx("Tax charged", "الضريبة المحسوبة"), align: "end", render: (r) => <Money decimals={3} v={n(r.tax)} className="text-danger" /> },
+    { key: "expected", label: tx("Expected", "المفروض"), align: "end", render: (r) => <Money decimals={3} v={n(r.expected)} /> },
   ];
   else if (i.key === "duplicate_numbers") cols = [
     { key: "invoice", label: tx("Invoice number", "رقم الفاتورة"), render: (r) => <span className="num text-ink" dir="ltr">{s(r.invoice)}</span> },

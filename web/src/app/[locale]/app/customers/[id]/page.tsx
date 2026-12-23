@@ -58,7 +58,7 @@ export default function CustomerDetail() {
     { key: "invoice_number", label: tx("Invoice", "الفاتورة"), render: (s) => <span className="num font-medium">{s.invoice_number}</span> },
     { key: "sold_at", label: tx("Time", "الوقت"), render: (s) => <span className="num whitespace-nowrap text-ink-2">{dateTime(s.sold_at, locale)}</span> },
     { key: "branch", label: tx("Branch", "الفرع"), render: (s) => s.branch || "—" },
-    { key: "total", label: tx("Total", "المجموع"), align: "end", render: (s) => <Money v={s.total} /> },
+    { key: "total", label: tx("Total", "المجموع"), align: "end", render: (s) => <Money v={s.total} decimals={3} /> },
   ];
 
   return (

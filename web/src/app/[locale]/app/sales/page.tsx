@@ -70,9 +70,9 @@ function Sales() {
     // under it how much of that was tax.
     { key: "total", label: tx("Total paid", "المدفوع"), align: "end", render: (r) => (
       <span className="whitespace-nowrap">
-        <Money v={r.total} className="font-medium" />
-        <span className="block text-[11.5px] text-ink-3">{r.tax ? <>{tx("incl. tax", "منها ضريبة")} <Money v={r.tax} /></> : tx("no tax", "بدون ضريبة")}</span>
-        {!!r.discount && <span className="block text-[11.5px] text-terra">{tx("discount", "خصم")} <Money v={r.discount} /></span>}
+        <Money decimals={3} v={r.total} className="font-medium" />
+        <span className="block text-[11.5px] text-ink-3">{r.tax ? <>{tx("incl. tax", "منها ضريبة")} <Money decimals={3} v={r.tax} /></> : tx("no tax", "بدون ضريبة")}</span>
+        {!!r.discount && <span className="block text-[11.5px] text-terra">{tx("discount", "خصم")} <Money decimals={3} v={r.discount} /></span>}
       </span>
     ) },
     { key: "status", label: tx("Status", "الحالة"), render: (r) => { const m = statusMeta(r.status); return <Badge tone={m?.tone}>{m ? tx(m.en, m.ar) : r.status}</Badge>; } },
@@ -217,11 +217,11 @@ function SaleDetailBody({ s, row, payLabel }: { s: SaleDetail; row: SaleRow | nu
                     <td className="px-3 py-2">
                       <span className="text-ink">{name(l.name, l.name_ar)}</span>
                       {belowCost && <Badge tone="danger" className="ms-2">{tx("Below cost", "تحت الكلفة")}</Badge>}
-                      {l.discount > 0 && <span className="block text-[11.5px] text-terra">{tx("Discount", "خصم")} <Money v={l.discount} /></span>}
+                      {l.discount > 0 && <span className="block text-[11.5px] text-terra">{tx("Discount", "خصم")} <Money decimals={3} v={l.discount} /></span>}
                     </td>
                     <td className="px-3 py-2 text-end"><N v={l.quantity} d={2} /></td>
-                    <td className="px-3 py-2 text-end"><Money v={l.unit_price} /></td>
-                    <td className="px-3 py-2 text-end font-medium"><Money v={l.line_total} /></td>
+                    <td className="px-3 py-2 text-end"><Money decimals={3} v={l.unit_price} /></td>
+                    <td className="px-3 py-2 text-end font-medium"><Money decimals={3} v={l.line_total} /></td>
                   </tr>
                 );
               })}
@@ -231,14 +231,14 @@ function SaleDetailBody({ s, row, payLabel }: { s: SaleDetail; row: SaleRow | nu
       </div>
 
       <div className="rounded-xl bg-paper-2 px-4 py-3">
-        {!!s.discounts && <KV k={tx("Discount given (already taken off)", "الخصم (مخصوم أصلاً)")} v={<Money v={s.discounts} className="text-terra" />} />}
-        <KV k={tx("Sales before tax", "المبيعات قبل الضريبة")} v={<Money v={s.net} />} />
-        {!!extras && <KV k={tx("Delivery and fees", "التوصيل والرسوم")} v={<Money v={extras} />} />}
-        <KV k={tx("Sales tax", "ضريبة المبيعات")} v={<Money v={s.tax + (s.charges_tax || 0)} />} />
-        <KV k={<span className="font-medium text-ink">{s.status === "returned" ? tx("Total refunded", "إجمالي المسترجع") : tx("Total paid", "إجمالي المدفوع")}</span>} v={<Money v={s.collected} className="font-serif text-[18px]" />} />
+        {!!s.discounts && <KV k={tx("Discount given (already taken off)", "الخصم (مخصوم أصلاً)")} v={<Money decimals={3} v={s.discounts} className="text-terra" />} />}
+        <KV k={tx("Sales before tax", "المبيعات قبل الضريبة")} v={<Money decimals={3} v={s.net} />} />
+        {!!extras && <KV k={tx("Delivery and fees", "التوصيل والرسوم")} v={<Money decimals={3} v={extras} />} />}
+        <KV k={tx("Sales tax", "ضريبة المبيعات")} v={<Money decimals={3} v={s.tax + (s.charges_tax || 0)} />} />
+        <KV k={<span className="font-medium text-ink">{s.status === "returned" ? tx("Total refunded", "إجمالي المسترجع") : tx("Total paid", "إجمالي المدفوع")}</span>} v={<Money decimals={3} v={s.collected} className="font-serif text-[18px]" />} />
         <KV k={tx("Gross profit on this invoice", "الربح الإجمالي بهالفاتورة")} v={profit === null
           ? <span className="text-[12.5px] text-ink-3">{tx("Unknown: no cost recorded", "غير معروف: ما في تكلفة مسجّلة")}</span>
-          : <Money v={profit} className={profit < 0 ? "text-danger" : "text-olive"} />} />
+          : <Money decimals={3} v={profit} className={profit < 0 ? "text-danger" : "text-olive"} />} />
       </div>
     </div>
   );
