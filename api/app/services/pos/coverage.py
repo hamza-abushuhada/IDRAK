@@ -44,6 +44,80 @@ FRESHNESS_HOURS = 36
 # Reasons a connection cannot recover by itself, so the state must ask for action.
 RECONNECT_ERRORS = ('reconnect_required', 'revoked', 'invalid_grant', 'cost_policy_pending')
 
+# Reasons the sync has stopped although the credentials are still good. A shop
+# whose till was unplugged, or whose store went off the air, must never be told
+# to reconnect: no amount of re-authorising fixes a cable, and sending a merchant
+# through an OAuth round-trip to cure a network outage is a lie about the cause.
+# These are therefore deliberately NOT in RECONNECT_ERRORS.
+SOURCE_UNREACHABLE = 'source_unreachable'   # the source could not be reached
+SYNC_FAILED = 'sync_failed'                 # IDRAK's own worker failed
+SYNC_STOPPED_ERRORS = (SOURCE_UNREACHABLE, SYNC_FAILED)
+
+# The job-level errors that mean "transport", not "this record is wrong".
+TRANSPORT_ERRORS = ('temporarily_unavailable', 'worker_error', 'lease_expired')
+
+# How the sync itself is doing, which is a finer question than the badge: a link
+# can be healthy, trying again by itself, stopped until something changes, or
+# waiting on the merchant. Only the last of those is the merchant's to act on.
+SYNC_OK, SYNC_RETRYING, SYNC_STOPPED, SYNC_BLOCKED = 'ok', 'retrying', 'stopped', 'blocked'
+
+
+def _as_aware(value):
+    """A timestamp from the database, made comparable; None stays None."""
+    if not isinstance(value, dt.datetime):
+        return None
+    return value.replace(tzinfo=dt.timezone.utc) if value.tzinfo is None else value
+
+
+def _job_still_speaks_for(job: dict | None, last_success) -> bool:
+    """Whether a job row is still the newest word on this connection.
+
+    A failure that predates a later success is history, not news: a webhook or a
+    catch-up window can succeed without ever writing a job row, and a stale
+    `failed` must not be allowed to paint a working link as broken. So the job
+    is believed only while nothing has succeeded after it.
+    """
+    if not job:
+        return False
+    at, done = _as_aware(job.get('at')), _as_aware(last_success)
+    if at is None:
+        return False
+    return done is None or at >= done
+
+
+def sync_health(conn: dict, job: dict | None = None,
+                permissions: dict | None = None) -> dict:
+    """Why the sync is or is not running, in four honest kinds.
+
+    `job` is the newest sales job of this connection, if one is known. The
+    connection's own `last_error` is the durable record — written when a retry
+    budget runs out — and the job row adds the one thing a column cannot say:
+    whether another attempt is still coming.
+    """
+    if conn.get('status') == 'disconnected':
+        return {'health': SYNC_OK, 'reason': None, 'attempts': 0,
+                'last_success_at': conn.get('last_success_at')}
+    error = (conn.get('last_error') or '').strip() or None
+    last_success = conn.get('last_success_at')
+    fresh = _job_still_speaks_for(job, last_success)
+    job_error = ((job or {}).get('error') or '').strip() or None
+    health, reason = SYNC_OK, None
+    if error in RECONNECT_ERRORS or (permissions or {}).get('needs_reconsent'):
+        health, reason = SYNC_BLOCKED, error or 'reconnect_required'
+    elif fresh and (job or {}).get('state') == 'failed' and job_error in TRANSPORT_ERRORS:
+        # The retry budget is spent. Nothing tries again until a readmission.
+        health, reason = SYNC_STOPPED, error if error in SYNC_STOPPED_ERRORS else SYNC_FAILED
+    elif error in SYNC_STOPPED_ERRORS:
+        health, reason = SYNC_STOPPED, error
+    elif fresh and (job or {}).get('state') in ('queued', 'leased') and job_error in TRANSPORT_ERRORS:
+        # It failed, but its own budget will try again: late, not broken.
+        health, reason = SYNC_RETRYING, job_error
+    elif error:
+        health, reason = SYNC_RETRYING, error
+    return {'health': health, 'reason': reason,
+            'attempts': int((job or {}).get('attempts') or 0) if fresh else 0,
+            'last_success_at': last_success}
+
 
 def _never_from_a_platform_that_has_none() -> dict:
     """Both supported platforms keep no operating expenses and no purchase orders.
@@ -121,7 +195,8 @@ def updates_by(conn: dict, *, webhook_secret: bool = False) -> str:
 
 
 def state(conn: dict, *, running: bool = False, open_errors: int = 0,
-          permissions: dict | None = None, now: dt.datetime | None = None) -> str:
+          permissions: dict | None = None, job: dict | None = None,
+          now: dt.datetime | None = None) -> str:
     """One of the four states, from real rows only.
 
     Order matters: something the merchant must act on outranks something that is
@@ -139,6 +214,12 @@ def state(conn: dict, *, running: bool = False, open_errors: int = 0,
         return SYNCING
     if error or open_errors:
         return DELAYED
+    if sync_health(conn, job, permissions)['health'] == SYNC_STOPPED:
+        # The column may not carry it -- a window that died before this was
+        # written, or a job that ended somewhere that does not touch the
+        # connection. A spent budget is still a stopped link, and a stopped
+        # link is never a green tick.
+        return DELAYED
     last = conn.get('last_success_at')
     if last is None:
         # Nothing has ever succeeded. Not an error yet — a link that has not
@@ -155,7 +236,7 @@ def state(conn: dict, *, running: bool = False, open_errors: int = 0,
 
 def summary(conn: dict, *, running: bool = False, open_errors: int = 0,
             permissions: dict | None = None, webhook_secret: bool = False,
-            now: dt.datetime | None = None) -> dict:
+            job: dict | None = None, now: dt.datetime | None = None) -> dict:
     """The whole honest picture of one connection, for the browser.
 
     Deliberately without: any percentage, any estimated finish time, any
@@ -164,10 +245,11 @@ def summary(conn: dict, *, running: bool = False, open_errors: int = 0,
     """
     cov = data_coverage(conn, permissions)
     return {'state': state(conn, running=running, open_errors=open_errors,
-                           permissions=permissions, now=now),
+                           permissions=permissions, job=job, now=now),
             'coverage': cov,
             'unavailable': [k for k in KINDS if cov.get(k) == NO],
             'partial': [k for k in KINDS if cov.get(k) == PARTIAL],
             'updates_by': updates_by(conn, webhook_secret=webhook_secret),
             'last_success_at': conn.get('last_success_at'),
+            'sync': sync_health(conn, job, permissions),
             'needs_reconsent': bool((permissions or {}).get('needs_reconsent'))}

@@ -21,6 +21,7 @@ import { takeFlash, type Flash } from "@/components/app/connect/pending";
 import {
   friendlyError, groupSystems, internalParam, systemAutoSync, unavailableKinds, updatesBy,
   type Channel, type ConnectedSystem, type Connection, type ConnState, type Counts, type CoverageKind, type Job,
+  syncReason,
   type Provider,
 } from "@/components/app/connect/model";
 
@@ -441,6 +442,19 @@ function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onCl
                 {" · "}{tx(`${conn.sync_count} syncs`, `${conn.sync_count} مزامنة`)}
                 {!!conn.open_errors && <> · <span className="text-danger">{tx(`${conn.open_errors} records need review`, `${conn.open_errors} سجلّ يحتاج مراجعة`)}</span></>}
               </p>
+              {(() => {
+                // Why it stopped, in the merchant's words. Production showed what
+                // its absence costs: a store off the air for seven hours, its job
+                // dead, and this line the only place that could have said so.
+                const why = syncReason(conn.status_detail?.sync);
+                if (!why) return null;
+                const stopped = conn.status_detail?.sync?.health === "stopped";
+                return (
+                  <p className={`mt-1 text-[12px] ${stopped ? "text-danger" : "text-ink-3"}`}>
+                    {tx(why.en, why.ar)}
+                  </p>
+                );
+              })()}
               <ChannelHistory id={conn.id} />
             </li>
           );

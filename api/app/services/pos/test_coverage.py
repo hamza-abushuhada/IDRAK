@@ -149,7 +149,7 @@ class SummaryTests(unittest.TestCase):
         s = coverage.summary(conn(), permissions=caps(), now=NOW)
         self.assertEqual(s['last_success_at'], conn()['last_success_at'])
         self.assertEqual(set(s), {'state', 'coverage', 'unavailable', 'partial', 'updates_by',
-                                  'last_success_at', 'needs_reconsent'})
+                                  'last_success_at', 'sync', 'needs_reconsent'})
 
     def test_the_summary_can_carry_no_credential(self):
         secretive = conn(config={'auto_sync': True, 'access_token': 'should-never-appear',
@@ -195,3 +195,113 @@ class WhatARealShopFound(unittest.TestCase):
                           'cost': 'yes', 'customers': 'yes', 'employees': 'yes'})
         # And the fallback, when nothing is known, must not claim coverage either.
         self.assertEqual(coverage.data_coverage(conn(), None)['catalog'], 'no')
+
+
+def job(**over) -> dict:
+    """The newest sales job of a connection, as the router selects it."""
+    base = {'state': 'success', 'error': None, 'attempts': 0, 'at': NOW - dt.timedelta(minutes=5)}
+    return {**base, **over}
+
+
+class SyncHealthTests(unittest.TestCase):
+    """Four honest kinds, and the line between "late" and "stopped".
+
+    Production taught this one: a store went off the air, its job spent all
+    eight attempts and died, and the screen kept a green tick for seven hours
+    because the failure lived only on the job row. The opposite error is just as
+    bad -- telling a shop to reconnect when a cable is out -- so the cases below
+    pin both directions.
+    """
+
+    def test_a_link_that_is_working_is_simply_ok(self):
+        self.assertEqual(coverage.sync_health(conn(), job())['health'], coverage.SYNC_OK)
+
+    def test_a_failure_with_attempts_left_is_retrying_not_stopped(self):
+        h = coverage.sync_health(conn(), job(state='queued', error='worker_error', attempts=3))
+        self.assertEqual(h['health'], coverage.SYNC_RETRYING)
+        self.assertEqual(h['attempts'], 3)
+
+    def test_a_spent_retry_budget_is_stopped(self):
+        h = coverage.sync_health(conn(), job(state='failed', error='worker_error', attempts=8))
+        self.assertEqual(h['health'], coverage.SYNC_STOPPED)
+
+    def test_the_connection_column_alone_still_says_stopped(self):
+        """The job row may age out; the durable record must still speak."""
+        h = coverage.sync_health(conn(last_error=coverage.SOURCE_UNREACHABLE))
+        self.assertEqual(h['health'], coverage.SYNC_STOPPED)
+        self.assertEqual(h['reason'], coverage.SOURCE_UNREACHABLE)
+
+    def test_an_unreachable_store_is_never_asked_to_reconnect(self):
+        """No OAuth round-trip cures a network outage, and saying so is a lie."""
+        for reason in coverage.SYNC_STOPPED_ERRORS:
+            with self.subTest(reason=reason):
+                c = conn(last_error=reason)
+                self.assertEqual(coverage.sync_health(c)['health'], coverage.SYNC_STOPPED)
+                self.assertNotEqual(coverage.state(c, now=NOW), coverage.RECONNECT)
+                self.assertNotIn(reason, coverage.RECONNECT_ERRORS)
+
+    def test_a_revoked_consent_is_blocked_and_does_ask(self):
+        c = conn(last_error='reconnect_required')
+        self.assertEqual(coverage.sync_health(c)['health'], coverage.SYNC_BLOCKED)
+        self.assertEqual(coverage.state(c, now=NOW), coverage.RECONNECT)
+
+    def test_an_insufficient_scope_is_blocked_even_with_no_error(self):
+        h = coverage.sync_health(conn(), job(), permissions=caps(inventory=False))
+        self.assertEqual(h['health'], coverage.SYNC_BLOCKED)
+
+    def test_a_stopped_link_reads_as_delayed_on_the_badge(self):
+        """Visible, and never a green tick -- the whole point of the fix."""
+        self.assertEqual(coverage.state(conn(last_error=coverage.SYNC_FAILED), now=NOW),
+                         coverage.DELAYED)
+
+    def test_an_old_failure_does_not_override_a_newer_success(self):
+        """A webhook can succeed without ever writing a job row."""
+        stale = job(state='failed', error='worker_error', attempts=8,
+                    at=NOW - dt.timedelta(hours=3))
+        h = coverage.sync_health(conn(last_success_at=NOW - dt.timedelta(minutes=1)), stale)
+        self.assertEqual(h['health'], coverage.SYNC_OK)
+        self.assertEqual(h['attempts'], 0)
+
+    def test_a_failure_after_the_last_success_is_believed(self):
+        fresh = job(state='failed', error='worker_error', attempts=8, at=NOW)
+        h = coverage.sync_health(conn(last_success_at=NOW - dt.timedelta(hours=3)), fresh)
+        self.assertEqual(h['health'], coverage.SYNC_STOPPED)
+
+    def test_a_link_that_has_never_succeeded_believes_the_job(self):
+        fresh = job(state='failed', error='temporarily_unavailable', attempts=8, at=NOW)
+        h = coverage.sync_health(conn(last_success_at=None), fresh)
+        self.assertEqual(h['health'], coverage.SYNC_STOPPED)
+
+    def test_a_record_level_failure_is_not_a_transport_failure(self):
+        """"3 records failed" is a review queue, not a dead link."""
+        h = coverage.sync_health(conn(), job(state='partial', error='records_failed'))
+        self.assertNotEqual(h['health'], coverage.SYNC_STOPPED)
+
+    def test_a_disconnected_link_asks_for_nothing(self):
+        h = coverage.sync_health(conn(status='disconnected', last_error=coverage.SYNC_FAILED))
+        self.assertEqual(h['health'], coverage.SYNC_OK)
+        self.assertIsNone(h['reason'])
+
+    def test_the_last_success_is_always_carried(self):
+        moment = NOW - dt.timedelta(hours=2)
+        for h in (coverage.sync_health(conn(last_success_at=moment)),
+                  coverage.sync_health(conn(last_success_at=moment, last_error='sync_failed'))):
+            self.assertEqual(h['last_success_at'], moment)
+
+    def test_the_health_carries_no_credential(self):
+        secretive = conn(config={'auto_sync': True, 'access_token': 'should-never-appear'})
+        self.assertNotIn('should-never-appear', str(coverage.sync_health(secretive)))
+
+    def test_a_dead_job_moves_the_badge_even_with_a_clean_column(self):
+        """The production row at the moment the defect was found: job failed,
+        column empty, and the screen a green tick for seven hours."""
+        c = conn(last_error=None, last_success_at=NOW - dt.timedelta(hours=7))
+        dead = job(state='failed', error='worker_error', attempts=8, at=NOW)
+        self.assertEqual(coverage.state(c, job=dead, now=NOW), coverage.DELAYED)
+        self.assertEqual(coverage.state(c, now=NOW), coverage.CONNECTED)
+
+    def test_a_dead_job_older_than_the_last_success_does_not_move_it(self):
+        c = conn(last_error=None, last_success_at=NOW - dt.timedelta(minutes=1))
+        stale = job(state='failed', error='worker_error', attempts=8,
+                    at=NOW - dt.timedelta(hours=3))
+        self.assertEqual(coverage.state(c, job=stale, now=NOW), coverage.CONNECTED)

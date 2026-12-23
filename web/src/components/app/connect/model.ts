@@ -33,8 +33,36 @@ export type StatusDetail = {
   partial: CoverageKind[];
   updates_by: "webhook" | "polling" | "manual";
   last_success_at: string | null;
+  sync?: SyncHealth;
   needs_reconsent: boolean;
 };
+/** Why the sync is or is not running — a finer question than the badge. A link
+ *  can be fine, trying again on its own, stopped until something changes, or
+ *  waiting on the merchant; only the last of those is theirs to act on. */
+export type SyncHealthKind = "ok" | "retrying" | "stopped" | "blocked";
+export type SyncHealth = {
+  health: SyncHealthKind;
+  reason: string | null;
+  attempts: number;
+  last_success_at: string | null;
+};
+/** The reason in the merchant's words. A network outage is never dressed up as
+ *  a consent problem: no re-authorisation fixes a store that is off the air, so
+ *  the text says what broke and what will happen next, not "reconnect". */
+export function syncReason(sync: SyncHealth | undefined): { en: string; ar: string } | null {
+  if (!sync || sync.health === "ok") return null;
+  if (sync.health === "blocked")
+    return { en: "Authorisation is needed before this can sync again.",
+             ar: "المزامنة متوقفة حتى تتم إعادة التفويض." };
+  if (sync.health === "retrying")
+    return { en: "A sync did not go through. It will try again on its own.",
+             ar: "لم تكتمل إحدى المزامنات. ستتم إعادة المحاولة تلقائيًا." };
+  return sync.reason === "source_unreachable"
+    ? { en: "The store could not be reached, so syncing has stopped. It resumes by itself once the store is back — your connection is still authorised.",
+        ar: "تعذّر الوصول إلى المتجر فتوقّفت المزامنة. ستُستأنف تلقائيًا عند عودته، والاتصال ما زال مُفوَّضًا." }
+    : { en: "Syncing has stopped after repeated failures. It is retried automatically — your connection is still authorised.",
+        ar: "توقّفت المزامنة بعد محاولات متكرّرة. ستتم إعادة المحاولة تلقائيًا، والاتصال ما زال مُفوَّضًا." };
+}
 
 export type Provider = {
   code: string; name: string; name_ar: string | null; category: string;

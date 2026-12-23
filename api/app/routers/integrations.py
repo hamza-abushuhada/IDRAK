@@ -242,9 +242,15 @@ def _public(conn, ctx: Ctx | None = None) -> dict:
     # the granted consent, the live job rows and the recorded errors. Never a
     # percentage, and never a zero standing in for something unavailable.
     running = bool(out.pop("running", None))
+    # The newest sales job, when the caller selected it: the connection column
+    # says a sync has stopped, and only the job row can say whether another
+    # attempt is still coming. Absent, the health falls back to the column alone.
+    job = {"state": out.pop("job_state", None), "error": out.pop("job_error", None),
+           "attempts": out.pop("job_attempts", None), "at": out.pop("job_at", None)}
+    job = job if job["state"] else None
     out["status_detail"] = coverage.summary(
         dict(conn), running=running, open_errors=int(out.get("open_errors") or 0),
-        permissions=out.get("permissions"))
+        permissions=out.get("permissions"), job=job)
     # The merchant sees what the link covers; the raw scope strings stay a
     # manager's detail, behind the same gate as the source account reference.
     if ctx is not None and not ctx.can("manage_integrations"):
@@ -426,8 +432,16 @@ async def list_connections(include_internal: bool = False,
                   p.name as provider_name, p.name_ar as provider_name_ar, p.category as provider_category,
                   (select count(*) from pos_sync_errors e where e.connection_id=c.id and e.status='open') open_errors,
                   (select true from pos_jobs j where j.connection_id=c.id and j.state='leased'
-                     and j.lease_until > clock_timestamp() limit 1) running
+                     and j.lease_until > clock_timestamp() limit 1) running,
+                  lj.job_state, lj.job_error, lj.job_attempts, lj.job_at
            from pos_connections c join pos_providers p on p.code=c.provider_code
+           left join lateral (
+               select j.state job_state, j.last_error job_error, j.attempts job_attempts,
+                      j.updated_at job_at
+               from pos_jobs j where j.org_id=c.org_id and j.connection_id=c.id
+                 and j.kind in ('initial_import','incremental')
+               order by j.created_at desc limit 1
+           ) lj on true
            where c.org_id=$1 and c.removed_at is null order by c.created_at desc""", ctx.org_id)
     if not include_internal:
         rows = [r for r in rows if not registry.is_internal(r["provider_code"])]
@@ -985,6 +999,10 @@ async def cron_connect_sync(request: Request):
     """Schedule stale connections and process one due window, including expired leases."""
     if not store_key.cron_authorized(request.headers.get("authorization")):
         raise HTTPException(401, "Unauthorized")
+    # A link parked by an outage is excluded from schedule_due by the very error
+    # that parked it, so it is offered its readmission first — otherwise a store
+    # that came back on the air would wait for a merchant to notice.
+    readmitted = await jobs.schedule_readmissions()
     scheduled = await jobs.schedule_due()
     # Drain, do not sip. The sales queue first: a shop's orders are what it came
     # for. Then the catalogue and stock streams with what budget is left, because
@@ -1004,9 +1022,11 @@ async def cron_connect_sync(request: Request):
     await db.execute(
         """insert into pos_scheduler_heartbeat(id, observed_at, caller) values(true, now(), $1)
            on conflict (id) do update set observed_at=now(), caller=excluded.caller""", caller)
-    print(f"connect-sync ran: scheduled={scheduled} synced={result['processed']} "
-          f"streams={streams['processed']} status={result['status']} caller={caller}", flush=True)
-    return JSONResponse({"scheduled": scheduled, "synced": result["processed"],
+    print(f"connect-sync ran: readmitted={readmitted} scheduled={scheduled} "
+          f"synced={result['processed']} streams={streams['processed']} "
+          f"status={result['status']} caller={caller}", flush=True)
+    return JSONResponse({"readmitted": readmitted, "scheduled": scheduled,
+                         "synced": result["processed"],
                          "streams": streams["processed"], "status": result["status"]},
                         headers={"Cache-Control": "no-store"})
 
@@ -1096,6 +1116,13 @@ async def _detail(conn_id: str, org_id: str) -> dict | None:
     conn["running"] = bool(await db.fetchval(
         """select true from pos_jobs where connection_id=$1 and state='leased'
              and lease_until > clock_timestamp() limit 1""", conn_id))
+    latest = await db.fetchrow(
+        """select state job_state, last_error job_error, attempts job_attempts,
+                  updated_at job_at
+           from pos_jobs where org_id=$2 and connection_id=$1
+             and kind in ('initial_import','incremental')
+           order by created_at desc limit 1""", conn_id, org_id)
+    conn |= dict(latest) if latest else {}
     if conn["provider_code"] == "loyverse":
         # What this consent actually permits, so the client is told to reconnect
         # instead of meeting a 403 it cannot interpret (T2.1).

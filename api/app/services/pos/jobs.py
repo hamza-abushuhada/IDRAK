@@ -5,7 +5,7 @@ import random
 import time
 
 from ... import db
-from . import pipeline
+from . import coverage, pipeline
 from .adapter import SourceAuthError, SourceTemporaryError
 
 
@@ -79,6 +79,13 @@ BACKGROUND_KINDS = MAINTENANCE_KINDS + STREAM_KINDS
 # A parked connection is re-admitted by maintenance at most this often. Bounded by
 # the daily schedule as well, so a faulting worker cannot spin.
 READMIT_AFTER = "6 hours"
+
+# What a spent retry budget leaves on the connection, by cause. Neither value is
+# a reconnect reason: the credentials are still good, so the merchant is told
+# what broke, not sent back through an authorisation they do not need.
+STOPPED_BY = {"temporarily_unavailable": coverage.SOURCE_UNREACHABLE,
+              "worker_error": coverage.SYNC_FAILED,
+              "lease_expired": coverage.SYNC_FAILED}
 
 
 async def enqueue_maintenance(org_id, connection_id, kind) -> str | None:
@@ -203,6 +210,44 @@ async def readmit_parked(org_id, connection_id) -> bool:
     return job_id is not None
 
 
+async def schedule_readmissions(limit: int = 50) -> int:
+    """Readmit every connection parked by a transport failure, not just Loyverse.
+
+    `readmit_parked` has always known how to give a parked link another chance,
+    but its only caller is the reconcile pass, and reconcile is scheduled for
+    Loyverse alone. So a WooCommerce store that went unreachable spent its eight
+    attempts, was excluded from `schedule_due` by the very error that parked it,
+    and then had nothing left in the system that would ever try it again —
+    permanently stuck, with no merchant action that could help short of
+    reconnecting. This applies the mechanism that already exists to every
+    provider that uses the queue, on the same six-hour gate, so a store that
+    comes back on the air is picked up by itself.
+    """
+    return await db.fetchval(
+        f"""with parked as (
+               select p.org_id, p.id
+               from pos_connections p
+               join lateral (
+                   select j.state, j.last_error, j.updated_at from pos_jobs j
+                   where j.org_id=p.org_id and j.connection_id=p.id
+                     and j.kind in ('initial_import','incremental')
+                   order by j.created_at desc limit 1
+               ) latest on true
+               where p.provider_code = any($1::text[]) and p.status <> 'disconnected'
+                 and p.last_error is distinct from 'reconnect_required'
+                 and p.config @> '{{"auto_sync":true}}'::jsonb
+                 and latest.state='failed' and latest.last_error in ('lease_expired','worker_error')
+                 and latest.updated_at < now()-interval '{READMIT_AFTER}'
+               order by latest.updated_at
+               for update of p skip locked limit $2
+           ), inserted as (
+               insert into pos_jobs(org_id, connection_id, kind, payload)
+               select org_id, id, 'incremental', '{{"trigger":"scheduled"}}'::jsonb from parked
+               on conflict do nothing returning id
+           )
+           select count(*) from inserted""", list(QUEUED_PROVIDERS), limit)
+
+
 async def schedule_due() -> int:
     """Fill gaps between notifications without resetting a retry or a live lease."""
     return await db.fetchval(
@@ -267,6 +312,13 @@ async def claim(org_id=None, connection_id=None, kinds=("incremental", "initial_
                 """update pos_jobs set state='failed', last_error='lease_expired',
                           lease_until=null, lease_token=null, updated_at=now()
                    where org_id=$1 and id=$2""", row["org_id"], row["job_id"])
+            # This is an ending too, and just as silent as the one _finish used
+            # to keep to itself: the window dies here and nothing retries it.
+            await c.execute(
+                """update pos_connections set last_error=$3, updated_at=now()
+                   where org_id=$1 and id=$2 and status in ('connected','error')
+                     and last_error is distinct from 'reconnect_required'""",
+                row["org_id"], row["id"], STOPPED_BY["lease_expired"])
             return None
         token = await c.fetchval(
             """update pos_jobs set state='leased', attempts=attempts+1, lease_token=gen_random_uuid(),
@@ -328,6 +380,21 @@ async def _finish(job, result):
             if attempts < job["max_attempts"]:
                 state = "queued"
                 delay = retry_delay(attempts)
+            else:
+                # The budget is spent: nothing will try again until a readmission
+                # window, which can be six hours away. Production showed what the
+                # silence costs — a store off the air for seven hours, its job
+                # dead after eight attempts, and the screen still a green tick,
+                # because this failure lived only on the job row. It is written
+                # onto the connection so every surface that reads health sees it.
+                # `status` is deliberately left alone: schedule_due only considers
+                # a 'connected' row, so flipping it to 'error' here would be the
+                # one thing that makes the outage permanent.
+                await c.execute(
+                    """update pos_connections set last_error=$3, updated_at=now()
+                       where org_id=$1 and id=$2 and status in ('connected','error')
+                         and last_error is distinct from 'reconnect_required'""",
+                    org_id, connection["id"], STOPPED_BY.get(error, coverage.SYNC_FAILED))
         else:
             if state in ("partial", "failed"):
                 error = "records_failed"
