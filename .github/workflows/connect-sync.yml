@@ -30,11 +30,15 @@ name: Connect scheduler
 
 on:
   schedule:
-    # Off the hour on purpose. GitHub names "the start of every hour" as a high
-    # load time for scheduled triggers, and says a queued job may be dropped
-    # when the load is high enough; */15 lands on :00 four times an hour, every
-    # hour. These four minutes are the same cadence, away from the crowd.
-    - cron: "7,22,37,52 * * * *"   # sync: drain what is due
+    # Left exactly as it is. Moving it off the hour looked like an improvement
+    # — GitHub names "the start of every hour" as a high load time and says a
+    # queued job may be dropped under load — and it cost two windows: the first
+    # run of this schedule came 3h31m after the file reached the default branch,
+    # and editing the expression re-registers it, so the clock started again.
+    # The run that did fire landed at 23:58 for a :45 window, which is a delay,
+    # not a drop, so the theory had no evidence behind it here. A schedule that
+    # has fired is worth more than a tidier one that has not.
+    - cron: "*/15 * * * *"   # sync: drain what is due
     - cron: "20 2 * * *"           # maintenance: reconciliation and webhook health
     - cron: "15 3 * * *"           # catch-up: API-key stores nobody has visited
   workflow_dispatch:
@@ -64,7 +68,7 @@ jobs:
           case "${{ github.event.schedule }}" in
             "20 2 * * *") route=connect-maintenance ;;
             "15 3 * * *") route=store-catch-up ;;
-            "7,22,37,52 * * * *") route=connect-sync ;;
+            "*/15 * * * *") route=connect-sync ;;
             *) route="${{ inputs.endpoint || 'connect-sync' }}" ;;
           esac
           echo "route=$route" >> "$GITHUB_OUTPUT"
