@@ -10,7 +10,7 @@ import {
 import { useTx } from "@/i18n";
 import { api, ApiError } from "@/lib/api";
 import { useApiQuery } from "@/lib/useApi";
-import { timeAgo } from "@/lib/format";
+import { date, timeAgo } from "@/lib/format";
 import { toast } from "@/components/ui/toast";
 import { PageHeader, Section, ErrorBox } from "@/components/app/kit";
 import { Badge, Button, Card, Empty, Input, Skeleton } from "@/components/ui";
@@ -20,7 +20,7 @@ import ConnectWizard, { type Choice } from "@/components/app/connect/ConnectWiza
 import { VendorLogo } from "@/components/app/connect/vendors";
 import { takeFlash, type Flash } from "@/components/app/connect/pending";
 import {
-  friendlyError, groupSystems, internalParam, systemAutoSync, unavailableKinds, updatesBy,
+  friendlyError, groupSystems, internalParam, internalTools, systemAutoSync, unavailableKinds, updatesBy,
   type Channel, type ConnectedSystem, type Connection, type ConnState, type Counts, type CoverageKind, type Job,
   syncReason,
   type Provider,
@@ -299,7 +299,10 @@ function SystemCard({ system, canManage, autoSync, onManage, onChanged }: {
           </div>
         </div>
         <div className="flex gap-2 sm:shrink-0">
-          {canManage && system.status !== "disconnected" && (
+          {/* Sales arrive by themselves, so there is nothing for a merchant to press.
+              Support keeps the button behind ?internal=1, and it stays where a
+              deployment has no schedule at all. */}
+          {canManage && system.status !== "disconnected" && (internalTools() || !autoSync) && (
             <Button size="sm" loading={syncing} onClick={sync} data-basira="pos-sync-now"><RefreshCw size={14} />{tx("Sync now", "مزامنة الآن")}</Button>
           )}
           <Button size="sm" variant="secondary" onClick={onManage}><Settings2 size={14} />{tx("Manage connection", "إدارة الاتصال")}</Button>
@@ -446,6 +449,10 @@ function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onCl
                 {" · "}{tx(`${conn.sync_count} syncs`, `${conn.sync_count} مزامنة`)}
                 {!!conn.open_errors && <> · <span className="text-danger">{tx(`${conn.open_errors} records need review`, `${conn.open_errors} سجلّ يحتاج مراجعة`)}</span></>}
               </p>
+              {conn.history_from && <p className="mt-1 text-[12px] text-ink-2">
+                {tx(`${conn.provider_name} shares this account's sales from ${date(conn.history_from, tx.locale)}. For older sales, upload a file in Data hub.`,
+                    `${conn.provider_name_ar || conn.provider_name} بيشارك مبيعات هالحساب من ${date(conn.history_from, tx.locale)}. للمبيعات الأقدم، ارفع ملف من مركز البيانات.`)}
+              </p>}
               {(() => {
                 // Why it stopped, in the merchant's words. Production showed what
                 // its absence costs: a store off the air for seven hours, its job
@@ -474,7 +481,7 @@ function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onCl
       {canManage && (
         <>
           <div className="mt-5 flex flex-wrap gap-2">
-            {active.length > 0 && <Button size="sm" onClick={sync} loading={busy === "sync"} disabled={!!busy}><RefreshCw size={14} />{tx("Sync now", "مزامنة الآن")}</Button>}
+            {active.length > 0 && (internalTools() || !autoSync) && <Button size="sm" onClick={sync} loading={busy === "sync"} disabled={!!busy}><RefreshCw size={14} />{tx("Sync now", "مزامنة الآن")}</Button>}
             {active.length > 0 && <Button size="sm" variant="secondary" onClick={runTests} loading={busy === "test"} disabled={!!busy}><FlaskConical size={14} />{tx("Test connection", "اختبار الاتصال")}</Button>}
             {system.status === "disconnected" && system.kind === "lab" && !apiKey && labLinking && <Button size="sm" onClick={() => onReconnect("lab")} disabled={!!busy}><PlugZap size={14} />{tx("Reconnect (owner approval)", "إعادة الربط (بموافقة المالك)")}</Button>}
             {apiKey && storeKeys && (system.status !== "connected") && <Button size="sm" onClick={() => onReconnect("storekey")} disabled={!!busy}><KeyRound size={14} />{tx("Reconnect with an API key", "إعادة الربط بمفتاح API")}</Button>}

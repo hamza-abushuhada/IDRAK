@@ -214,7 +214,9 @@ def _public(conn, ctx: Ctx | None = None) -> dict:
     if conn is None:
         return None
     out = dict(conn)
-    out.pop("cursor", None)
+    # The one thing in a cursor that is the merchant's business: a plan that only
+    # shares recent sales, and from which day.
+    out["history_from"] = (out.pop("cursor", None) or {}).get("history_from")
     cfg = out.get("config") or {}
     out["config"] = {k: cfg[k] for k in _PUBLIC_CONFIG if k in cfg}
     # Opaque key that groups the channels (POS + online store) of one source

@@ -52,6 +52,10 @@ MAX_PAGES_PER_WINDOW = 40          # 10,000 receipts per window before the windo
 INITIAL_WINDOW = dt.timedelta(days=1)
 # A quiet stretch of history is walked in widening steps; a busy one is not.
 MAX_WINDOW = dt.timedelta(days=31)
+# Where to look again when a plan refuses old receipts: the most first, then a
+# day less in case its month is a shorter one. A refusal inside these is not
+# about history.
+HISTORY_STEPS = (dt.timedelta(days=31) - dt.timedelta(minutes=30), dt.timedelta(days=30), dt.timedelta(days=28))
 MAX_EVENTS = 1000                  # what one transaction should carry at most
 MAX_RETRIES = 20
 TOLERANCE = Decimal('0.011')       # reconciliation tolerance (rounding)
@@ -63,6 +67,15 @@ OVERLAP = dt.timedelta(minutes=5)
 
 class SourceAuthError(adapter.SourceAuthError):
     pass
+
+
+class SourceHistoryLimit(SourceAuthError):
+    """The account's plan does not cover what was asked for.
+
+    Seen in production: an account whose plan keeps about a month of history
+    answers 402 to a window holding older receipts and serves everything newer.
+    Outside fetch_changes it stays what it was, a refusal of the account.
+    """
 
 
 class SourceTemporaryError(adapter.SourceTemporaryError):
@@ -383,7 +396,7 @@ class Client:
         if r.status_code == 401:
             raise SourceAuthError('Loyverse access was revoked or has expired')
         if r.status_code == 402:
-            raise SourceAuthError('The Loyverse subscription of this account has lapsed')
+            raise SourceHistoryLimit('The Loyverse subscription of this account does not cover this')
         if r.status_code == 403:
             raise SourceAuthError('Loyverse denied access (missing permission)')
         if r.status_code == 429 or r.status_code >= 500:
@@ -594,6 +607,7 @@ class LoyverseAdapter(adapter.POSAdapter):
             if r:
                 events.append(self._map(r))
         events = [e for e in events if e is not None]
+        shared_from = None
         for _ in range(30):   # bounded work per run; the cursor resumes next time
             if start == origin and cur.get('updated_at_min'):
                 # Even after narrowing a busy window, advance beyond the checkpoint.
@@ -609,6 +623,15 @@ class LoyverseAdapter(adapter.POSAdapter):
                 window = window / 4
                 if start < origin:
                     start = origin
+                continue
+            except SourceHistoryLimit:
+                # Older sales are out of reach and asking again won't change that.
+                # Taking it for a lost sign-in stopped the whole shop, today's
+                # sales included: go on from the oldest day the plan does share.
+                step = next((now - s for s in HISTORY_STEPS if now - s > start), None)
+                if step is None:
+                    raise
+                start = shared_from = step
                 continue
             except SourceTemporaryError:
                 if start <= origin:
@@ -628,4 +651,7 @@ class LoyverseAdapter(adapter.POSAdapter):
         self.has_more = start < now
         # The window end becomes the next minimum: receipts on the boundary are
         # fetched twice and skipped as duplicates by content hash (never lost).
-        return events, {'updated_at_min': _fmt(start), 'window_seconds': int(window.total_seconds())}
+        reached = {'updated_at_min': _fmt(start), 'window_seconds': int(window.total_seconds())}
+        if shared_from:
+            reached['history_from'] = _fmt(shared_from)
+        return events, reached

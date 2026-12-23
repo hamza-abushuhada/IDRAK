@@ -48,7 +48,7 @@ def _cell(row: dict, col, locale: str):
         return pick(v, locale)
     if isinstance(v, (date, datetime)):
         return v.isoformat()
-    return v
+    return raw_value(v, col.fmt)
 
 
 def _tables(doc: Document) -> list[tuple[Section, Table]]:

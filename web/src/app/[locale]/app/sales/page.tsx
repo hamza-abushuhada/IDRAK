@@ -66,13 +66,13 @@ function Sales() {
     { key: "customer", label: tx("Customer", "الزبون"), render: (r) => r.customer ? <span className="whitespace-nowrap">{name(r.customer, r.customer_ar)}</span> : <span className="text-ink-3">{tx("Walk-in", "زبون عابر")}</span> },
     { key: "items", label: tx("Items", "الأصناف"), align: "end", render: (r) => <N v={r.items} /> },
     { key: "payment_method", label: tx("Payment", "الدفع"), render: (r) => <Badge>{payLabel(r.payment_method)}</Badge> },
-    { key: "discount", label: tx("Discount", "الخصم"), align: "end", render: (r) => r.discount ? <Money v={r.discount} className="text-terra" /> : <span className="text-ink-3">—</span> },
     // One column for the money, so the table fits a laptop: what was paid, and
     // under it how much of that was tax.
     { key: "total", label: tx("Total paid", "المدفوع"), align: "end", render: (r) => (
       <span className="whitespace-nowrap">
         <Money v={r.total} className="font-medium" />
         <span className="block text-[11.5px] text-ink-3">{r.tax ? <>{tx("incl. tax", "منها ضريبة")} <Money v={r.tax} /></> : tx("no tax", "بدون ضريبة")}</span>
+        {!!r.discount && <span className="block text-[11.5px] text-terra">{tx("discount", "خصم")} <Money v={r.discount} /></span>}
       </span>
     ) },
     { key: "status", label: tx("Status", "الحالة"), render: (r) => { const m = statusMeta(r.status); return <Badge tone={m?.tone}>{m ? tx(m.en, m.ar) : r.status}</Badge>; } },

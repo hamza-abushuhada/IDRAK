@@ -12,6 +12,8 @@ export type Connection = {
   id: string; provider_code: string; provider_name: string; provider_name_ar: string | null;
   provider_category: string; display_name: string; status: ConnStatus;
   last_sync_at: string | null; last_success_at: string | null; last_error: string | null;
+  /** Set when the source's plan shares only recent sales: the oldest day it gave. */
+  history_from?: string | null;
   sync_count: number; open_errors: number; group_key: string;
   account_ref?: string; // managers only (advanced details)
   config?: { channel?: string; auto_sync?: boolean; paired_lab?: boolean; store_api_key?: boolean } | null;

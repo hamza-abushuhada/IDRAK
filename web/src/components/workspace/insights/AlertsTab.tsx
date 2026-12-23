@@ -16,7 +16,7 @@ const METRICS: Record<AlertMetric, { en: string; ar: string; unitEn: string; uni
   daily_sales_drop_pct: { en: "Yesterday's sales drop vs 4-week average", ar: "نزول مبيعات مبارح عن متوسط 4 أسابيع", unitEn: "%", unitAr: "%", op: ">", thr: 20, nameEn: "Sales dropped sharply", nameAr: "المبيعات نزلت كثير", pct: true },
   discount_rate_pct: { en: "Discounts as % of sales (last 7 days)", ar: "الخصومات كنسبة من المبيعات (آخر 7 أيام)", unitEn: "%", unitAr: "%", op: ">", thr: 5, nameEn: "Discounts too high", nameAr: "الخصومات عالية", pct: true },
   expiring_items: { en: "Batches expiring within 7 days", ar: "دفعات بتنتهي خلال 7 أيام", unitEn: "batches", unitAr: "دفعة", op: ">", thr: 0, nameEn: "Stock about to expire", nameAr: "بضاعة قربت تنتهي" },
-  revenue_below: { en: "Yesterday's revenue (JD)", ar: "مبيعات مبارح (د.أ)", unitEn: "JD", unitAr: "د.أ", op: "<", thr: 1000, nameEn: "Slow sales day", nameAr: "يوم مبيعات ضعيف", money: true },
+  revenue_below: { en: "Yesterday's net sales, before tax (JD)", ar: "صافي مبيعات مبارح قبل الضريبة (د.أ)", unitEn: "JD", unitAr: "د.أ", op: "<", thr: 1000, nameEn: "Slow sales day", nameAr: "يوم مبيعات ضعيف", money: true },
 };
 
 /** Alert rules. Was /app/alerts. The bell in the header still opens the

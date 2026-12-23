@@ -339,7 +339,8 @@ class Exports(unittest.TestCase):
                         else raw.get("en", "")
                     if shown in ("—", ""):
                         continue
-                    expected = raw if isinstance(raw, (int, float)) else shown
+                    # To the fils, the way the money is stored; not a division's leftovers.
+                    expected = D.raw_value(raw, col.fmt) if isinstance(raw, (int, float)) else shown
                     self.assertIn(str(expected) if not isinstance(raw, dict) else shown, flat,
                                   f"{rid}: {col.key}={shown!r} is on screen but not in the file")
                     checked += 1

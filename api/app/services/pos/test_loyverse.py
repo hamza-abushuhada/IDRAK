@@ -187,6 +187,46 @@ class AdapterTests(unittest.TestCase):
             with self.assertRaises(exc):
                 self.adapter([{}], [], status=status).fetch_changes(adapter.AdapterContext(org_id="o"))
 
+    def limited(self, now, keeps, calls, receipts=()):
+        """An account whose plan refuses any window holding receipts older than `keeps`."""
+        def when(v):
+            return dt.datetime.fromisoformat(v.replace("Z", "+00:00"))
+
+        def handler(request):
+            calls.append(request)
+            low, high = when(request.url.params["updated_at_min"]), when(request.url.params["updated_at_max"])
+            inside = [r for r in receipts if low <= when(r["updated_at"]) <= high]
+            if any(when(r["updated_at"]) < now - keeps for r in inside):
+                return httpx.Response(402, json={"errors": [{"code": "PAYMENT_REQUIRED"}]})
+            return httpx.Response(200, json={"receipts": inside})
+        return loyverse.LoyverseAdapter("t", {"store_names": {STORE: "Main store"}, "allowed_store_ids": [STORE],
+                                              "import_since": "2020-01-01T00:00:00.000Z"},
+                                        transport=httpx.MockTransport(handler), now=lambda: now)
+
+    def test_a_plan_that_keeps_a_month_still_brings_that_month(self):
+        now = dt.datetime(2020, 6, 23, 12, tzinfo=dt.timezone.utc)
+        old = synthetic(receipt_number="2-0001", updated_at="2020-04-02T09:00:00.000Z")
+        new = synthetic(receipt_number="2-0002", updated_at="2020-06-20T09:00:00.000Z")
+        for keeps in (31, 30):
+            calls = []
+            ad = self.limited(now, dt.timedelta(days=keeps), calls,
+                              [old, new, synthetic(receipt_number="2-0003", updated_at="2020-05-23T20:00:00.000Z")])
+            events, cursor = ad.fetch_changes(adapter.AdapterContext(org_id="o"))
+            self.assertIn("2-0002", [e.external_id for e in events])
+            self.assertNotIn("2-0001", [e.external_id for e in events])
+            self.assertEqual(cursor["updated_at_min"], "2020-06-23T12:00:00.000Z", "caught up, not stuck")
+            self.assertLess(cursor["history_from"], "2020-05-25", "and says from when")
+
+    def test_a_plan_that_covers_everything_mentions_no_limit(self):
+        _, cursor = self.adapter([{"receipts": []}], []).fetch_changes(adapter.AdapterContext(org_id="o"))
+        self.assertNotIn("history_from", cursor)
+
+    def test_a_refusal_of_recent_sales_is_still_a_refusal(self):
+        now = dt.datetime(2020, 6, 23, 12, tzinfo=dt.timezone.utc)
+        ad = self.limited(now, dt.timedelta(days=0), [], [synthetic(updated_at="2020-06-23T09:00:00.000Z")])
+        with self.assertRaises(adapter.SourceAuthError):
+            ad.fetch_changes(adapter.AdapterContext(org_id="o"))
+
     def test_window_narrows_when_too_many_pages(self):
         calls = []
         many = [{"receipts": [], "cursor": str(i + 1)} for i in range(200)] + [{"receipts": []}]

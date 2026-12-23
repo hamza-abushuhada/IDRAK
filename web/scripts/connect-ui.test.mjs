@@ -126,3 +126,16 @@ test('linking a store does not claim the sales have already arrived', () => {
   assert.match(code(review), /comes in by itself in a moment/);
   assert.doesNotMatch(code(review), /sales imported|تم استيراد/i);
 });
+
+test('sales arrive by themselves, so no merchant is offered Sync now', () => {
+  const page = code(readFileSync(new URL('../src/app/[locale]/app/integrations/page.tsx', import.meta.url), 'utf8'));
+  // Both buttons: support reaches them with ?internal=1, and a deployment with
+  // no schedule keeps them because there nothing else would bring the sales in.
+  assert.equal((page.match(/tx\("Sync now"/g) || []).length, 2);
+  assert.equal((page.match(/\(internalTools\(\) \|\| !autoSync\) && \(?\s*<Button size="sm"/g) || []).length, 2);
+});
+
+test('a plan that shares only recent sales says from which day', () => {
+  const page = code(readFileSync(new URL('../src/app/[locale]/app/integrations/page.tsx', import.meta.url), 'utf8'));
+  assert.match(page, /conn\.history_from && [\s\S]{0,260}For older sales, upload a file/);
+});

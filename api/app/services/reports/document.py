@@ -239,7 +239,9 @@ def raw_value(v: Any, fmt: Fmt) -> Any:
     try:
         # A receipt count is a whole number of receipts; writing 2426.0 into a
         # cell invites a spreadsheet to average it into something fractional.
-        return int(v) if fmt == "int" else float(v)
+        # Money is kept to the fils and a share to two places: what a division
+        # leaves after that (2037.200022976841) is not a figure anybody recorded.
+        return int(v) if fmt == "int" else round(float(v), 2 if fmt == "pct" else 3)
     except (TypeError, ValueError):
         return v
 
