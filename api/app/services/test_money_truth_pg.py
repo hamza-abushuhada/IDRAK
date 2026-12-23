@@ -301,3 +301,50 @@ class TheDiscountAlertSeesEveryDiscount(MoneyCase):
         await self.sale('D1', [(p, '1', '10', '1', '2')], connected=True)
         r = await _evaluate(str(self.org), {'metric': 'discount_rate_pct', 'operator': '>', 'threshold': 5})
         self.assertEqual(float(r['current']), 20.0)
+
+
+class APriceIsComparedWithItsCostBeforeTax(MoneyCase):
+    """A phone at 339 with tax that cost 315 lost 23 on every sale, and nothing said so."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.phone = await self.product('Phone', cost='315', price='339')
+        self.case = await self.product('Case', cost='2', price='5.8')
+        self.free = await self.product('Gift', cost='0', price='5')
+        await self.pool.execute('update products set tax_rate=16')
+        # The tax is inside the price: 339 paid, 46.759 of it the state's.
+        for n, (p, price, cost) in enumerate(((self.phone, '339', '315'), (self.case, '5.8', '2'), (self.free, '5', '0'))):
+            s = await self.sale(f'T{n}', [(p, '1', price, cost)])
+            await self.pool.execute('update sales set tax=round(total - total/1.16, 3), subtotal=total, discount=0 where id=$1', s)
+        db.cache_clear()
+
+    async def test_every_page_warns_about_the_same_product(self):
+        import datetime as dt
+        from types import SimpleNamespace
+        from app.routers import workspace as W
+        from app.services.reports import queries as Q
+        org = str(self.org)
+        leak = next(l for l in await I.leaks(org) if l['kind'] == 'below_cost')
+        self.assertEqual([i['name'] for i in leak['items']], ['Phone'])
+        self.assertAlmostEqual(float(leak['items'][0]['loss_90d']), 22.76, places=2)
+        today = dt.date.today()
+        rows = await Q.below_cost(org, today - dt.timedelta(days=5), today + dt.timedelta(days=1))
+        self.assertEqual([(r['name'], round(float(r['avg_price']), 1)) for r in rows], [('Phone', 292.2)])
+        listed = await W.products(None, None, 'below_cost', SimpleNamespace(org_id=org))
+        self.assertEqual([r['name'] for r in listed['items']], ['Phone'])
+
+    async def test_a_list_margin_leaves_the_tax_out_and_needs_a_cost(self):
+        from types import SimpleNamespace
+        from app.routers import workspace as W
+        await self.pool.execute('delete from sales where org_id=$1', self.org)
+        db.cache_clear()
+        got = {r['name']: r['margin'] for r in (await W.products(None, None, None, SimpleNamespace(org_id=str(self.org))))['items']}
+        self.assertEqual({k: None if v is None else float(v) for k, v in got.items()}, {'Phone': -7.8, 'Case': 60.0, 'Gift': None})
+
+    async def test_a_till_that_keeps_tax_beside_the_price_is_not_taxed_twice(self):
+        tea = await self.product('Tea', cost='9.5', price='10')
+        s = await self.sale('B1', [(tea, '1', '10', '9.5')], connected=True)
+        await self.pool.execute('update sales set subtotal=10, discount=0, tax=1.6, total=11.6 where id=$1', s)
+        db.cache_clear()
+        leak = next(l for l in await I.leaks(str(self.org)) if l['kind'] == 'below_cost')
+        self.assertEqual([i['name'] for i in leak['items']], ['Phone'])

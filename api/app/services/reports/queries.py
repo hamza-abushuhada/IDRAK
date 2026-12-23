@@ -65,7 +65,7 @@ async def products(org_id: str, start: dt.date, end: dt.date, branch_id: str | N
                sum(si.unit_cost*si.quantity*{N.SIGN}) filter (where {N.KNOWN_COST}) cogs,
                sum({N.LINE_PROFIT}*{N.SIGN}) profit,
                {N.LINE_MARGIN} margin,
-               count(*) filter (where si.unit_cost > si.unit_price and s.status='completed') below_cost_lines
+               count(*) filter (where {N.SOLD_BELOW_COST} and s.status='completed') below_cost_lines
         from sale_items si
         join sales s on s.id=si.sale_id
         join products p on p.id=si.product_id
@@ -298,11 +298,11 @@ async def below_cost(org_id: str, start: dt.date, end: dt.date, branch_id: str |
     return await db.fetch(f"""
         select p.id, p.name, p.name_ar,
                sum(si.quantity) qty,
-               avg(si.unit_price) avg_price,
+               avg({N.UNIT_NET}) avg_price,
                avg(si.unit_cost) avg_cost,
-               sum((si.unit_cost - si.unit_price)*si.quantity) loss
+               sum((si.unit_cost - {N.UNIT_NET})*si.quantity) loss
         from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id
-        where s.org_id=$1 and s.status='completed' and si.unit_cost > si.unit_price
+        where s.org_id=$1 and s.status='completed' and {N.SOLD_BELOW_COST}
           and amman_date(s.sold_at) between $2 and $3 {bf}
         group by 1,2,3 order by loss desc limit ${n}""", org_id, start, end, *ba, limit)
 

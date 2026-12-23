@@ -67,7 +67,7 @@ export default function CustomerDetail() {
       <PageHeader
         eyebrow={tx("Customer", "زبون")}
         title={<span className="inline-flex flex-wrap items-center gap-3">{name(c.full_name, c.full_name_ar)}{seg && <Badge tone={SEGMENT_TONE[seg.key] || "neutral"}>{tx(seg.en, seg.ar)}</Badge>}</span>}
-        subtitle={[c.area, c.city].filter(Boolean).join("، ") || undefined}
+        subtitle={[c.area, c.city].filter(Boolean).join(tx(", ", "، ")) || undefined}
         actions={<AskIdrak q={tx(`What does ${c.full_name} usually buy, and what could I offer them next?`, `شو عادةً بيشتري ${c.full_name_ar || c.full_name}، وشو ممكن أعرض عليه؟`)} />}
       />
 
@@ -83,7 +83,7 @@ export default function CustomerDetail() {
         <Section id="customer-profile" title={tx("Profile", "الملف")}>
           <KV k={tx("Phone", "الهاتف")} v={c.phone ? <a href={`tel:${c.phone}`} className="num hover:text-terra" dir="ltr">{c.phone}</a> : "—"} />
           <KV k={tx("Email", "الإيميل")} v={c.email ? <span className="break-all">{c.email}</span> : "—"} />
-          <KV k={tx("Area", "المنطقة")} v={[c.area, c.city].filter(Boolean).join("، ") || "—"} />
+          <KV k={tx("Area", "المنطقة")} v={[c.area, c.city].filter(Boolean).join(tx(", ", "، ")) || "—"} />
           <KV k={tx("Loyalty card", "بطاقة الولاء")} v={<span className="num">{c.loyalty_card || "—"}</span>} />
           <KV k={tx("Points", "النقاط")} v={<N v={c.loyalty_points} />} />
           <KV k={tx("Customer since", "زبون من")} v={<span className="num">{date(c.first_seen, locale)}</span>} />

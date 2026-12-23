@@ -11,7 +11,7 @@ import { useSession } from "@/components/app/session";
 import { Badge, Button, Empty, Input, Label, ProgressBar } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import { BackLink, DetailSkeleton, RoleNote, useHref } from "@/components/workspace/common";
-import { daysUntil } from "@/components/workspace/products";
+import { daysUntil, listMargin, priceBeforeTax } from "@/components/workspace/products";
 import Simulator from "@/components/insights/Simulator";
 import type { ForecastBasis } from "@/components/insights/types";
 import { forecastGap } from "@/components/insights/common";
@@ -65,8 +65,9 @@ export default function ProductDetail() {
   const valid = price !== "" && cost !== "" && reorder !== "" && pNum >= 0 && cNum >= 0 && Number.isInteger(rNum) && rNum >= 0;
   const dirty = !!p && (pNum !== p.price || cNum !== p.cost || rNum !== p.reorder_level);
   // A cost of zero means nobody entered one, so there is no margin to show.
-  const newMargin = pNum > 0 && cNum > 0 ? ((pNum - cNum) / pNum) * 100 : null;
-  const oldMargin = p && p.price > 0 && p.cost > 0 ? ((p.price - p.cost) / p.price) * 100 : null;
+  const newMargin = listMargin(pNum, cNum, p?.tax_rate);
+  const oldMargin = p ? listMargin(p.price, p.cost, p.tax_rate) : null;
+  const unitProfit = priceBeforeTax(pNum, p?.tax_rate) - cNum;
 
   const totalStock = p?.stock.reduce((a, s) => a + s.quantity, 0) ?? 0;
   const daysCover = p?.forecast?.avg_daily ? totalStock / p.forecast.avg_daily : null;
@@ -172,15 +173,15 @@ export default function ProductDetail() {
             </div>
             <div className="rounded-xl bg-paper-2 px-4 py-3 text-[13px]">
               <div className="flex items-baseline justify-between">
-                <span className="text-ink-3">{tx("Margin preview", "معاينة الهامش")}</span>
+                <span className="text-ink-3">{tx("Margin preview, before tax", "معاينة الهامش قبل الضريبة")}</span>
                 <span className={`num font-serif text-[20px] ${newMargin !== null && newMargin < 0 ? "text-danger" : "text-ink"}`}>{newMargin === null ? "—" : `${newMargin.toFixed(1)}%`}</span>
               </div>
               {dirty && oldMargin !== null && newMargin !== null && (
                 <p className="mt-1 text-[12px] text-ink-3">
-                  {tx("was", "كان")} <span className="num">{oldMargin.toFixed(1)}%</span> · {tx("profit per unit", "الربح بالحبة")} <Money v={pNum - cNum} className={pNum - cNum < 0 ? "text-danger" : "text-olive"} />
+                  {tx("was", "كان")} <span className="num">{oldMargin.toFixed(1)}%</span> · {tx("profit per unit", "الربح بالحبة")} <Money v={unitProfit} className={unitProfit < 0 ? "text-danger" : "text-olive"} />
                 </p>
               )}
-              {newMargin !== null && newMargin < 0 && <p className="mt-1 text-[12px] text-danger">{tx("This price is below cost — you'd lose money on every unit.", "هالسعر تحت الكلفة — رح تخسر بكل حبة.")}</p>}
+              {newMargin !== null && newMargin < 0 && <p className="mt-1 text-[12px] text-danger">{tx("After sales tax this price is below cost — you'd lose money on every unit.", "بعد ضريبة المبيعات هالسعر تحت الكلفة — رح تخسر بكل حبة.")}</p>}
             </div>
             {editable ? (
               <div className="flex items-center gap-2">
@@ -196,7 +197,7 @@ export default function ProductDetail() {
           </form>
         </Section>
 
-        <Section id="sales-history" className="lg:col-span-2" title={tx("Weekly sales", "المبيعات الأسبوعية")} subtitle={tx("Net sales per week, with the unit price and unit cost you actually sold at.", "صافي المبيعات كل أسبوع، مع سعر البيع والكلفة الفعلية للحبة.")}>
+        <Section id="sales-history" className="lg:col-span-2" title={tx("Weekly sales", "المبيعات الأسبوعية")} subtitle={tx("Net sales per week, with the unit price before tax and the unit cost you actually sold at.", "صافي المبيعات كل أسبوع، مع سعر البيع والكلفة الفعلية للحبة.")}>
           {weeklyOpt ? <Chart option={weeklyOpt} height={290} /> : <Empty title={tx("No sales recorded yet", "لسا ما في مبيعات مسجّلة")} />}
         </Section>
 

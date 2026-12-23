@@ -513,7 +513,7 @@ async def profitability(org_id: str, f: Filters, page: int = 1, **_) -> Document
                    f"{len(under)} صنفاً بيع بأقل من تكلفته المسجّلة في هذه الفترة، بفارق {loss:,.0f} د.أ."),
             table=Table(columns=[Col("label", t("Product", "الصنف"), "text"),
                                  Col("qty", t("Units", "الكمية"), "qty"),
-                                 Col("avg_price", t("Avg price", "متوسط السعر"), "money3"),
+                                 Col("avg_price", t("Avg price before tax", "متوسط السعر قبل الضريبة"), "money3"),
                                  Col("avg_cost", t("Avg cost", "متوسط التكلفة"), "money3"),
                                  Col("loss", t("Shortfall", "الفارق"), "money")],
                         rows=_bilingual_rows(under))))

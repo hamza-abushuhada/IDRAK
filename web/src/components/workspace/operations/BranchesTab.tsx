@@ -88,7 +88,7 @@ function Branches() {
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
                           <h3 className="font-serif text-[19px] text-ink">{name(b.name, b.name_ar)}</h3>
-                          <p className="mt-0.5 flex items-center gap-1 text-[12px] text-ink-3"><MapPin size={12} />{[b.area, b.city].filter(Boolean).join("، ") || "—"}</p>
+                          <p className="mt-0.5 flex items-center gap-1 text-[12px] text-ink-3"><MapPin size={12} />{[b.area, b.city].filter(Boolean).join(tx(", ", "، ")) || "—"}</p>
                         </div>
                         <span className="num rounded-full bg-sand px-2 py-0.5 text-[11.5px] text-ink-2">{share.toFixed(0)}%</span>
                       </div>

@@ -10,12 +10,13 @@ import Chart, { axisStyle, PALETTE } from "@/components/app/Chart";
 import { AskIdrak, ErrorBox, Money, N, PageHeader, Section, Stat, Table, useName, type Col } from "@/components/app/kit";
 import { Badge, Empty } from "@/components/ui";
 import { BackLink, DetailSkeleton, KV, useHref } from "@/components/workspace/common";
+import { listMargin } from "@/components/workspace/products";
 
 type Purchase = { id: string; po_number: string; ordered_at: string; received_at: string | null; status: string; total: number; branch: string | null; emailed_at: string | null };
 type Supplier = {
   id: string; name: string; name_ar: string | null; contact_name: string | null; phone: string | null; email: string | null; payment_terms_days: number | null; category: string | null;
   purchases: Purchase[];
-  products: { id: string; name: string; name_ar: string | null; cost: number; price: number }[];
+  products: { id: string; name: string; name_ar: string | null; cost: number; price: number; tax_rate: number }[];
   cost_trend: { m: string; avg_cost: number | null }[];
 };
 
@@ -74,7 +75,7 @@ export default function SupplierDetail() {
     { key: "name", label: tx("Product", "الصنف"), render: (p) => <span className="text-ink">{name(p.name, p.name_ar)}</span> },
     { key: "cost", label: tx("Cost", "الكلفة"), align: "end", render: (p) => <Money v={p.cost} /> },
     { key: "price", label: tx("Price", "السعر"), align: "end", render: (p) => <Money v={p.price} /> },
-    { key: "margin", label: tx("Margin", "الهامش"), align: "end", render: (p) => { const m = p.price ? ((p.price - p.cost) / p.price) * 100 : null; return <span className={`num ${m !== null && m < 0 ? "text-danger" : "text-ink-2"}`}>{m === null ? "—" : `${m.toFixed(1)}%`}</span>; } },
+    { key: "margin", label: tx("Margin", "الهامش"), align: "end", render: (p) => { const m = listMargin(p.price, p.cost, p.tax_rate); return <span className={`num ${m !== null && m < 0 ? "text-danger" : "text-ink-2"}`}>{m === null ? "—" : `${m.toFixed(1)}%`}</span>; } },
   ];
 
   return (

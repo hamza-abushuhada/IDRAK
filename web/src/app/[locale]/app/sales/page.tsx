@@ -62,8 +62,7 @@ function Sales() {
   const cols: Col<SaleRow>[] = [
     { key: "invoice_number", label: tx("Invoice", "الفاتورة"), render: (r) => <span className="num whitespace-nowrap font-medium text-ink">{r.invoice_number}</span> },
     { key: "sold_at", label: tx("Time", "الوقت"), render: (r) => <span className="num whitespace-nowrap text-ink-2">{dateTime(r.sold_at, locale)}</span> },
-    { key: "branch", label: tx("Branch", "الفرع"), render: (r) => name(r.branch, r.branch_ar) },
-    { key: "cashier", label: tx("Cashier", "الكاشير"), render: (r) => <span className="whitespace-nowrap">{name(r.cashier, r.cashier_ar)}</span> },
+    { key: "branch", label: tx("Branch and cashier", "الفرع والكاشير"), render: (r) => <span className="whitespace-nowrap">{name(r.branch, r.branch_ar)}<span className="block text-[11px] text-ink-3">{name(r.cashier, r.cashier_ar)}</span></span> },
     { key: "customer", label: tx("Customer", "الزبون"), render: (r) => r.customer ? <span className="whitespace-nowrap">{name(r.customer, r.customer_ar)}</span> : <span className="text-ink-3">{tx("Walk-in", "زبون عابر")}</span> },
     { key: "items", label: tx("Items", "الأصناف"), align: "end", render: (r) => <N v={r.items} /> },
     { key: "payment_method", label: tx("Payment", "الدفع"), render: (r) => <Badge>{payLabel(r.payment_method)}</Badge> },

@@ -100,9 +100,21 @@ COLLECTED = "(s.total + s.shipping + s.fees + s.charges_tax)"
 SALE_DISCOUNT = """(s.discount + case when s.pos_connection_id is null then 0 else
   (select coalesce(sum(si.discount),0) from sale_items si where si.sale_id=s.id) end)"""
 
+# What one unit sold for before tax. A shelf price carries its sales tax and a cost
+# does not, so the two can't be compared until the tax is out: a phone at 339 that
+# cost 315 looked fine and lost 23 on every sale. Where the tax is kept beside the
+# price already, the ratio is 1.
+UNIT_NET = f"(si.unit_price * coalesce({NET_SALE}/nullif(s.subtotal - s.discount,0), 1))"
+
+# The same for a product's price on the price list.
+PRICE_NET = "(p.price/(1 + coalesce(p.tax_rate,0)/100))"
+
 # Did anybody record what this line's goods cost? A cost of zero is how a source
 # that keeps none has always looked, so it is unknown, not free.
 KNOWN_COST = "(si.cost_known and si.unit_cost <> 0)"
+
+# Sold for less than it cost, by more than rounding.
+SOLD_BELOW_COST = f"({KNOWN_COST} and si.unit_cost - {UNIT_NET} > 0.001)"
 
 # Cost of the goods on one sale's lines.
 SALE_COGS = "(select coalesce(sum(si.unit_cost*si.quantity),0) from sale_items si where si.sale_id=s.id)"

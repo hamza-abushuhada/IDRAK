@@ -23,15 +23,47 @@ const ACTIONS: Record<string, [string, string]> = {
   "purchase.emailed": ["Supplier order emailed", "انبعتت طلبية لمورد"],
   "insight.dismissed": ["Insight dismissed", "تجاهل ملاحظة"],
   "report.viewed": ["Report viewed", "عرض تقرير"],
+  "report.exported": ["Report exported", "تصدير تقرير"],
+  "digest.sent": ["Weekly digest sent", "انبعت الملخص الأسبوعي"],
+  "alert.created": ["Alert added", "انضاف تنبيه"],
+  "org.cleared": ["Business data cleared", "انمسحت بيانات المشروع"],
+  "branch.deleted": ["Branch removed", "انشال فرع"],
+  "branch.merged": ["Branches merged", "اندمجت فروع"],
+  "upload.created": ["File uploaded", "انرفع ملف"],
+  "upload.deleted": ["File removed", "انشال ملف"],
+  "batch.started": ["Import started", "بدأ استيراد"],
+  "batch.finalized": ["Import finished", "خلص استيراد"],
+  "batch.deleted": ["Import removed", "انشال استيراد"],
+  "cleaning.run": ["Data checked", "انفحصت البيانات"],
+  "cleaning.applied": ["Data cleaned", "انتظفت البيانات"],
+  "cleaning.undone": ["Cleaning undone", "تراجع عن تنظيف"],
+  "pos.connected": ["System connected", "انربط نظام"],
+  "pos.reconnected": ["System reconnected", "انربط نظام من جديد"],
+  "pos.disconnected": ["System disconnected", "انفصل نظام"],
+  "pos.removed": ["Connection removed", "انشال ربط"],
+  "pos.renamed": ["Connection renamed", "تغيّر اسم ربط"],
+  "pos.purge_refused": ["Removal refused", "انرفض حذف"],
+  "pos.sync": ["Sales updated", "تحدّثت المبيعات"],
+  "pos.sync_requested": ["Update requested", "طلب تحديث"],
+  "pos.reconciled": ["Records checked", "انفحصت السجلات"],
+  "pos.store_mapped": ["Store matched to a branch", "ربط متجر بفرع"],
+  "pos.stores_mapped": ["Stores matched to branches", "ربط متاجر بفروع"],
+  "pos.product_matched": ["Product matched", "ربط صنف"],
+  "pos.conflict_resolved": ["Question answered", "انجاب على سؤال"],
+  "pos.conflict_dismissed": ["Question dismissed", "تجاهل سؤال"],
+  "pos.inventory_authority_set": ["Stock source chosen", "تحدد مصدر المخزون"],
+  "pos.inventory_authority_cleared": ["Stock source cleared", "انشال مصدر المخزون"],
+  "pos.webhook_health": ["Live updates checked", "انفحصت التحديثات المباشرة"],
 };
 const toneFor = (a: string): "terra" | "olive" | "sky" | "saffron" | "neutral" =>
   a.startsWith("team.") ? "sky" : a.startsWith("settings.") || a.startsWith("org.") || a.startsWith("branch.") ? "terra" : a.startsWith("product.") || a.startsWith("purchase.") ? "saffron" : a.startsWith("clean") || a.startsWith("upload") ? "olive" : "neutral";
 
 function Details({ d }: { d: Record<string, unknown> | null }) {
-  if (!d || typeof d !== "object" || !Object.keys(d).length) return <span className="text-ink-3">—</span>;
+  const known = d && typeof d === "object" ? Object.entries(d).filter(([, v]) => v !== null && v !== "") : [];
+  if (!known.length) return <span className="text-ink-3">—</span>;
   return (
     <span className="flex flex-wrap gap-x-3 gap-y-0.5 text-[12px] text-ink-2">
-      {Object.entries(d).slice(0, 6).map(([k, v]) => (
+      {known.slice(0, 6).map(([k, v]) => (
         <span key={k}><span className="text-ink-3">{k.replace(/_/g, " ")}:</span> <span className="num">{typeof v === "object" ? JSON.stringify(v) : String(v)}</span></span>
       ))}
     </span>

@@ -297,11 +297,11 @@ async def leaks(org_id: str) -> list[dict]:
         from inventory_levels il join products p on p.id=il.product_id
         where il.org_id=$1 and il.quantity > 0 and p.created_at < now() - interval '60 days'
         group by 1,2,3 having sum(il.quantity*p.cost) > 5""", org_id, end),
-        db.fetch("""
-        select p.id, p.name, p.name_ar, sum((si.unit_cost - si.unit_price)*si.quantity) loss, sum(si.quantity) qty,
-               max(si.unit_cost) cost, max(si.unit_price) price, min(amman_date(s.sold_at)) since
+        db.fetch(f"""
+        select p.id, p.name, p.name_ar, sum((si.unit_cost - {N.UNIT_NET})*si.quantity) loss, sum(si.quantity) qty,
+               max(si.unit_cost) cost, max({N.UNIT_NET}) price, min(amman_date(s.sold_at)) since
         from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id
-        where si.org_id=$1 and s.status='completed' and si.unit_cost > si.unit_price and amman_date(s.sold_at) > $2::date - 90
+        where si.org_id=$1 and s.status='completed' and {N.SOLD_BELOW_COST} and amman_date(s.sold_at) > $2::date - 90
         group by 1,2,3 order by loss desc""", org_id, end),
         db.fetch(f"""
         select e.id, e.full_name, e.full_name_ar, b.name branch, b.name_ar branch_ar, count(*) filter (where s.status='completed') tx,
@@ -362,8 +362,8 @@ async def leaks(org_id: str) -> list[dict]:
         out.append(_finding("below_cost", "high", monthly,
                             f"{len(bc)} products are sold below cost — about JD {monthly:,.0f} lost every month",
                             f"{len(bc)} أصناف عم تنباع بأقل من سعر التكلفة — خسارة تقريباً {monthly:,.0f} د.أ كل شهر",
-                            "The supplier raised the cost but the shelf price was never updated. Update the selling price or renegotiate.",
-                            "المورد رفع السعر وسعر البيع ما تعدّل. عدّل سعر البيع أو فاوض المورد.",
+                            "Once sales tax is taken out, the price doesn't cover what the product costs you. Raise the selling price or renegotiate the cost.",
+                            "بعد ما تطلع ضريبة المبيعات، السعر ما بيغطي تكلفة الصنف عليك. ارفع سعر البيع أو فاوض المورد على التكلفة.",
                             "/app/products?filter=below_cost",
                             [{"id": x["id"], "name": x["name"], "name_ar": x["name_ar"], "cost": _r(x["cost"]), "price": _r(x["price"]), "loss_90d": _r(x["loss"]), "since": x["since"]} for x in bc]))
 

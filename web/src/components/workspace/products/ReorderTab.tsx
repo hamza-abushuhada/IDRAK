@@ -123,7 +123,7 @@ function SupplierCard({ g, first, defaultOpen, edits, setEdit, sent, onSent }: {
       const pos = r.purchase_orders || [];
       onSent(pos.map((p) => p.po_number));
       const failed = pos.filter((p) => !p.email?.ok);
-      const nums = pos.map((p) => p.po_number).join("، ");
+      const nums = pos.map((p) => p.po_number).join(tx(", ", "، "));
       if (!failed.length) {
         const to = pos[0]?.email?.delivered_to?.join(", ") || g.email || "";
         toast(tx(`Sent ${nums}`, `انبعتت ${nums}`), tx(`Emailed to ${to}`, `انبعتت عالإيميل ${to}`));

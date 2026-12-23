@@ -15,10 +15,16 @@ export const daysUntil = (d: string | null) => (d ? Math.ceil((new Date(d).getTi
 // cost" instead of a margin like -41438%.
 export const SUSPECT_COST_RATIO = 3;
 
+// The shelf price carries sales tax and the cost doesn't: take the tax out before
+// comparing the two. No recorded cost means no margin, never 100%.
+export const priceBeforeTax = (price: number, taxRate: number | null | undefined) => price / (1 + (taxRate || 0) / 100);
+export const listMargin = (price: number, cost: number, taxRate: number | null | undefined) =>
+  price > 0 && cost > 0 ? 100 - (100 * cost) / priceBeforeTax(price, taxRate) : null;
+
 // Same rules as the "filter" in api/app/routers/workspace.py (products).
 export function productFlags(p: ProductRow) {
   const exp = daysUntil(p.next_expiry);
-  const belowCost = p.price > 0 && p.cost > p.price;
+  const belowCost = p.price > 0 && p.cost > priceBeforeTax(p.price, p.tax_rate);
   return {
     // A product with no selling price (a raw material) isn't sold below cost.
     belowCost,

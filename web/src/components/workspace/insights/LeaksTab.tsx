@@ -186,7 +186,7 @@ function Items({ l }: { l: Leak }) {
   const text = (key: string, label: string): Col<LeakItem> => ({ key, label, render: (r) => <span className="text-ink-2">{s(r[key]) || "—"}</span> });
   const cols: Record<LeakKind, Col<LeakItem>[]> = {
     dead_stock: [product, qty("stock", tx("In stock", "بالمخزون")), qty("sold60", tx("Sold in 60 days", "انباع آخر 60 يوم")), money("value", tx("Value at cost", "القيمة بالتكلفة"))],
-    below_cost: [product, money("cost", tx("Cost", "التكلفة")), money("price", tx("Price", "سعر البيع")), money("loss_90d", tx("Lost in 90 days", "الخسارة آخر 90 يوم")),
+    below_cost: [product, money("cost", tx("Cost", "التكلفة")), money("price", tx("Price before tax", "السعر قبل الضريبة")), money("loss_90d", tx("Lost in 90 days", "الخسارة آخر 90 يوم")),
       { key: "since", label: tx("Since", "من"), render: (r) => <span className="num text-ink-2">{date(s(r.since), locale)}</span> }],
     cashier_anomaly: [{ key: "name", label: tx("Cashier", "الكاشير"), render: (r) => <LinkCell href={`/${locale}/app/employees?highlight=${s(r.employee_id)}`}>{s(r.name)}</LinkCell> },
       { key: "discount_rate", label: tx("Discount rate", "نسبة الخصم"), align: "end", render: (r) => <span className="num font-medium text-danger">{pct(n(r.discount_rate), 2)}</span> },

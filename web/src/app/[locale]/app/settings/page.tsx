@@ -210,7 +210,7 @@ function BranchesCard({ org, owner }: { org: OrgFull; owner: boolean }) {
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-[14px] text-ink">{name(br.name, br.name_ar)}</p>
-                <p className="mt-0.5 flex items-center gap-1 text-[12px] text-ink-3"><MapPin size={11} />{[br.area, br.city].filter(Boolean).join("، ") || "—"}</p>
+                <p className="mt-0.5 flex items-center gap-1 text-[12px] text-ink-3"><MapPin size={11} />{[br.area, br.city].filter(Boolean).join(tx(", ", "، ")) || "—"}</p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 {br.opened_at && <Badge>{tx("since", "من")} <span className="num">{date(br.opened_at, locale, { month: "short", year: "numeric" })}</span></Badge>}

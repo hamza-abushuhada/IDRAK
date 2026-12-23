@@ -85,7 +85,7 @@ async def products(q: str | None = None, category_id: str | None = None, filter:
                -- ومشان هيك margin_realised بتقول أي واحد رجع.
                -- وصنف بلا تكلفة مسجّلة ما إله هامش: لا ١٠٠٪ ولا غيره.
                case when sold.margin30 is not null then round(sold.margin30, 1)
-                    when p.price > 0 and p.cost > 0 then round((p.price - p.cost)/p.price*100, 1) end margin,
+                    when p.price > 0 and p.cost > 0 then round(100 - 100*p.cost/{N.PRICE_NET}, 1) end margin,
                sold.margin30 is not null margin_realised, coalesce(p.cost,0) > 0 cost_known
         from products p left join categories c on c.id=p.category_id left join suppliers su on su.id=p.supplier_id
         left join sold on sold.product_id=p.id left join st on st.product_id=p.id left join ex on ex.product_id=p.id
@@ -98,7 +98,7 @@ async def products(q: str | None = None, category_id: str | None = None, filter:
     # Same rules as web/src/components/workspace/products.ts (productFlags).
     if filter == "below_cost":
         # A product with no selling price (a raw material, an ingredient) isn't sold below cost.
-        rows = [r for r in rows if (r["price"] or 0) > 0 and (r["cost"] or 0) > r["price"]]
+        rows = [r for r in rows if (r["price"] or 0) > 0 and (r["cost"] or 0) > r["price"] / (1 + (r["tax_rate"] or 0) / 100)]
     elif filter == "low_stock":
         # No stock record at all means stock isn't tracked, not that it's out.
         rows = [r for r in rows if r["stock_known"] and r["stock"] <= r["reorder_level"]]
@@ -121,7 +121,7 @@ async def product(pid: str, ctx: Ctx = Depends(require("view_sales"))):
     p["stock"] = await db.fetch("""select b.name branch, b.name_ar branch_ar, il.quantity from inventory_levels il join branches b on b.id=il.branch_id where il.product_id=$1""", pid)
     p["batches"] = await db.fetch("""select b.name branch, ib.quantity, ib.expiry_date from inventory_batches ib join branches b on b.id=ib.branch_id where ib.product_id=$1 order by expiry_date""", pid)
     p["weekly"] = await db.fetch(f"""select date_trunc('week', amman_date(s.sold_at))::date w, sum(si.quantity*{N.SIGN}) q, sum({N.NET_LINE}*{N.SIGN}) rev,
-        avg(si.unit_cost) filter (where s.status='completed' and {N.KNOWN_COST}) cost, avg(si.unit_price) filter (where s.status='completed') price
+        avg(si.unit_cost) filter (where s.status='completed' and {N.KNOWN_COST}) cost, avg({N.UNIT_NET}) filter (where s.status='completed') price
         from sale_items si join sales s on s.id=si.sale_id join {N.line_gross("$2")} lg on lg.sale_id=si.sale_id
         where si.product_id=$1 and s.org_id=$2 and {N.COUNTED} group by 1 order by 1""", pid, ctx.org_id)
     end = await I.window_end(ctx.org_id)
@@ -197,7 +197,7 @@ async def supplier(sid: str, ctx: Ctx = Depends(require("view_sales"))):
         raise HTTPException(404)
     s["purchases"] = await db.fetch("""select pu.id, pu.po_number, pu.ordered_at, pu.received_at, pu.status, pu.total, b.name branch, pu.emailed_at
         from purchases pu left join branches b on b.id=pu.branch_id where pu.supplier_id=$1 order by ordered_at desc limit 40""", sid)
-    s["products"] = await db.fetch("select id, name, name_ar, cost, price from products where supplier_id=$1 order by name", sid)
+    s["products"] = await db.fetch("select id, name, name_ar, cost, price, tax_rate from products where supplier_id=$1 order by name", sid)
     s["cost_trend"] = await db.fetch("""select date_trunc('month', pu.ordered_at)::date m, sum(pi.line_total)/nullif(sum(pi.quantity),0) avg_cost
         from purchase_items pi join purchases pu on pu.id=pi.purchase_id where pu.supplier_id=$1 group by 1 order by 1""", sid)
     return s

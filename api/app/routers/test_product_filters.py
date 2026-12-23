@@ -24,7 +24,7 @@ CTX = types.SimpleNamespace(org_id="org-1", role="owner", user=types.SimpleNames
 
 
 def product(name, price, cost, stock=0, stock_known=True, reorder=10):
-    return {"id": name, "name": name, "name_ar": None, "sku": None, "barcode": None, "price": price, "cost": cost,
+    return {"id": name, "name": name, "name_ar": None, "sku": None, "barcode": None, "tax_rate": 0, "price": price, "cost": cost,
             "stock": stock, "stock_known": stock_known, "reorder_level": reorder, "category_id": None, "next_expiry": None}
 
 
