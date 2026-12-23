@@ -471,6 +471,14 @@ class HonestStateApiTests(unittest.TestCase):
         self.assertIn("cost", detail["unavailable"])
         self.assertEqual(detail["updates_by"], "polling")
 
+    def test_a_plan_that_shares_only_recent_sales_says_from_when(self):
+        self.as_role("owner")
+        row = {**self._row(), "cursor": {"history_from": "2026-11-23T00:00:00Z", "updated_at_min": "kept-private"}}
+        with patch.object(db, "fetch", new=AsyncMock(return_value=[row])):
+            r = self.client.get("/integrations/connections")
+        self.assertEqual(r.json()[0]["history_from"], "2026-11-23T00:00:00Z")
+        self.assertNotIn("kept-private", r.text)
+
     def test_the_browser_is_never_handed_a_token_a_cursor_or_a_percentage(self):
         self.as_role("owner")
         with patch.object(db, "fetch", new=AsyncMock(return_value=[self._row()])):
