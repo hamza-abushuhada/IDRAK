@@ -1,0 +1,20 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "schedules": {
+    "connect-sync": {
+      "schedule": "*/15 * * * *",
+      "path": "/integrations/cron/connect-sync",
+      "requestMethod": "GET"
+    },
+    "connect-maintenance": {
+      "schedule": "20 2 * * *",
+      "path": "/integrations/cron/connect-maintenance",
+      "requestMethod": "GET"
+    },
+    "store-catch-up": {
+      "schedule": "15 3 * * *",
+      "path": "/integrations/cron/store-catch-up",
+      "requestMethod": "GET"
+    }
+  }
+}
