@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from .. import db
-from ..services.branches import is_real, move_stock
+from ..services.branches import is_real, linked_stores, move_links, move_stock
 from ..auth import Ctx, User, current_user, org_ctx, require
 from ..config import settings
 from ..services import email
@@ -147,6 +147,10 @@ async def merge_branch(branch_id: str, body: MergeBranchIn, ctx: Ctx = Depends(r
     if not src or not dst:
         raise HTTPException(404, "Branch not found")
     async with db.transaction() as c:
+        if await linked_stores(c, ctx.org_id, branch_id) and await linked_stores(c, ctx.org_id, body.into):
+            raise HTTPException(409, "Both branches are linked to a store in a connected system, so their stock would overwrite each other. "
+                                     "Merge only a branch that isn't linked to a store.")
+        await move_links(c, ctx.org_id, branch_id, body.into)
         moved_sales = await c.execute("update sales set branch_id=$2 where branch_id=$1 and org_id=$3", branch_id, body.into, ctx.org_id)
         moved_emps = await c.execute("update employees set branch_id=$2 where branch_id=$1 and org_id=$3", branch_id, body.into, ctx.org_id)
         # الأهداف: لا يمكن أن يوجد هدفان لنفس الفرع ونفس الشهر، فنحذف
