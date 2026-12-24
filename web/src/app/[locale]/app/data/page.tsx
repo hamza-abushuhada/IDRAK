@@ -17,6 +17,16 @@ import { useSession } from "@/components/app/session";
 
 type Upload = { id: string; batch_id: string | null; file_name: string; source: string; entity: string; row_count: number; status: string; health_before: number | null; health_after: number | null; imported_rows: number | null; created_at: string; uploaded_by_name: string | null; last_run_id: string | null; has_data: boolean };
 type Rule = { id: string; column_kind: string; match_value: string; replace_value: string; times_applied: number; created_by_name: string | null; created_at: string };
+type FieldName = { key: string; en: string; ar: string };
+
+// What a remembered rule is about, in the owner's words: the table held the stored keys.
+const RULE_KINDS: Record<string, [string, string]> = {
+  column: ["Column heading", "عنوان عمود"], product: ["Item name", "اسم صنف"], person: ["Person's name", "اسم شخص"],
+  company: ["Supplier name", "اسم مورد"], branch: ["Branch name", "اسم فرع"], category: ["Category", "فئة"],
+  payment: ["Payment method", "طريقة دفع"], city: ["City", "مدينة"], area: ["Area", "منطقة"], gender: ["Gender", "الجنس"],
+  // Saved by older versions under these names (api/app/cleaning/context.py: KIND_ALIAS).
+  payment_method: ["Payment method", "طريقة دفع"], cashier: ["Person's name", "اسم شخص"],
+};
 
 const SAMPLES = [
   { file: "pos_export_messy.xlsx", en: "Messy POS export (Khalda, 660 rows)", ar: "تصدير كاشير فوضوي (خلدا، 660 صف)" },
@@ -35,6 +45,14 @@ export default function DataHub() {
   const [sheet, setSheet] = useState("");
   const uploads = useApiQuery<Upload[]>("/data/uploads");
   const rules = useApiQuery<Rule[]>("/data/rules");
+  const names = useApiQuery<{ fields: FieldName[] }>("/data/fields");
+  // A heading's rule stores the field it was matched to, or nothing when the owner left it out.
+  const written = (r: Rule) => {
+    if (r.column_kind !== "column") return r.replace_value;
+    if (!r.replace_value) return tx("Not used", "غير مستخدم");
+    const f = names.data?.fields.find((x) => x.key === r.replace_value);
+    return f ? tx(f.en, f.ar) : r.replace_value;
+  };
   const delRule = useApiMutation<string>("DELETE", (id) => `/data/rules/${id}`, { invalidate: ["/data/rules"] });
   const [pending, setPending] = useState<Upload | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -184,9 +202,9 @@ export default function DataHub() {
         subtitle={tx("Rules Idrak learned from your corrections. They're applied automatically to every new upload.", "قواعد تعلّمها إدراك من تصحيحاتك. بتنطبق تلقائياً على كل ملف جديد.")} bodyClass="p-0">
         <Table rows={rules.data} dense empty={tx("No rules yet. Approve merges or edit a cell during review and Idrak will remember.", "ما في قواعد لسا. وافق على الدمج أو عدّل خلية وقت المراجعة وإدراك رح يتذكر.")}
           cols={[
-            { key: "kind", label: tx("Column", "العمود"), render: (r) => <Badge>{r.column_kind}</Badge> },
-            { key: "from", label: tx("When we see", "لما نشوف"), render: (r) => <span className="font-mono text-[12.5px] text-danger/90">{r.match_value}</span> },
-            { key: "to", label: tx("We write", "منكتب"), render: (r) => <span className="font-mono text-[12.5px] text-olive">{r.replace_value}</span> },
+            { key: "kind", label: tx("About", "عن شو"), render: (r) => <Badge>{RULE_KINDS[r.column_kind] ? tx(...RULE_KINDS[r.column_kind]) : r.column_kind}</Badge> },
+            { key: "from", label: tx("When we see", "لما نشوف"), render: (r) => <span className="font-mono text-[12.5px] text-danger/90"><bdi>{r.match_value}</bdi></span> },
+            { key: "to", label: tx("We write", "منكتب"), render: (r) => <span className="font-mono text-[12.5px] text-olive"><bdi>{written(r)}</bdi></span> },
             { key: "n", label: tx("Applied", "انطبقت"), align: "end", render: (r) => <span className="num">{r.times_applied}×</span> },
             { key: "x", label: "", align: "end", render: (r) => can("manager") ? <button onClick={(e) => { e.stopPropagation(); delRule.mutate(r.id); }} className="text-ink-3 hover:text-danger"><Trash2 size={15} /></button> : null },
           ]} />
