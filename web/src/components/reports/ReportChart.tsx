@@ -1,11 +1,35 @@
 "use client";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
+import * as echarts from "echarts/core";
+import { SVGRenderer } from "echarts/renderers";
 import type { EChartsCoreOption } from "echarts/core";
 import { useLocale } from "@/i18n";
 import { date, num } from "@/lib/format";
-import Chart, { PALETTE, axisStyle } from "@/components/app/Chart";
+import Chart, { PALETTE, axisStyle, baseOption } from "@/components/app/Chart";
 import { formatValue, pick } from "./format";
 import type { Chart as ChartSpec } from "./types";
+
+echarts.use([SVGRenderer]);
+const PRINT_WIDTH = 760;
+
+/** The screen's canvas keeps the screen's width on paper and is cut off, so paper gets its own drawing. */
+function usePrintDrawing(option: EChartsCoreOption, height: number) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const draw = () => {
+      if (!box.current) return;
+      const chart = echarts.init(null, undefined, { renderer: "svg", ssr: true, width: PRINT_WIDTH, height });
+      chart.setOption({ ...baseOption(document.documentElement.dir === "rtl"), ...option, animation: false });
+      box.current.innerHTML = chart.renderToSVGString();
+      chart.dispose();
+    };
+    const clear = () => { if (box.current) box.current.innerHTML = ""; };
+    window.addEventListener("beforeprint", draw);
+    window.addEventListener("afterprint", clear);
+    return () => { window.removeEventListener("beforeprint", draw); window.removeEventListener("afterprint", clear); };
+  }, [option, height]);
+  return box;
+}
 
 // The chart draws the document's own numbers and nothing else: no smoothing,
 // no derived totals, no series the tables do not also carry. A reader who adds
@@ -40,6 +64,7 @@ export default function ReportChart({ spec, height = 260 }: { spec: ChartSpec; h
       // Largest at the top: a category axis counts upward from the bottom.
       const order = labels.map((_, i) => i).sort((a, b) => (values[a] ?? 0) - (values[b] ?? 0));
       return {
+        legend: { show: false }, // one series, named by the section title; it sat on the first bar
         grid: { left: 8, right: 56, top: 8, bottom: 8, containLabel: true },
         tooltip: { trigger: "axis", axis: "y", valueFormatter: fmt(0) },
         xAxis: { type: "value", ...axisStyle, axisLabel: { ...axisStyle.axisLabel, formatter: (v: number) => (Math.abs(v) >= 1000 ? `${num(v / 1000, 1)}k` : num(v)) } },
@@ -73,6 +98,13 @@ export default function ReportChart({ spec, height = 260 }: { spec: ChartSpec; h
     };
   }, [spec, locale]);
 
+  const paper = usePrintDrawing(option, height);
+
   if (!spec.x.length) return null;
-  return <Chart option={option} height={height} />;
+  return (
+    <div className="report-chart">
+      <div className="report-screen-only"><Chart option={option} height={height} /></div>
+      <div ref={paper} className="report-print-only" dir="ltr" />
+    </div>
+  );
 }

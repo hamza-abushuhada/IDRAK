@@ -7,6 +7,7 @@ import { date, dateTime } from "@/lib/format";
 import { Badge, Button, Card, Skeleton } from "@/components/ui";
 import { Delta } from "@/components/app/kit";
 import { formatValue, isolate, isTxt, pick } from "./format";
+import "./print.css";
 import type { Col, ReportDoc, Row, Section, Table as TableSpec } from "./types";
 
 // ECharts is the heaviest thing on this page by far, and a report of tables
@@ -59,9 +60,9 @@ export default function ReportView({ doc, onPage }: { doc: ReportDoc; onPage?: (
       )}
 
       {!!doc.kpis.length && (
-        <section className="report-block mt-6 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line bg-line sm:grid-cols-3">
+        <section className="report-block report-kpis mt-6 grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line bg-line sm:grid-cols-3 print:grid-cols-3">
           {doc.kpis.map((k) => (
-            <div key={k.key} className="bg-[#FFFCF7] px-4 py-3">
+            <div key={k.key} className="report-kpi bg-[#FFFCF7] px-4 py-3">
               <p className="text-[11.5px] text-ink-3">{pick(k.label, locale)}</p>
               {k.unavailable || k.value === null ? (
                 <p className="mt-1.5 text-[12px] leading-snug text-ink-3">
@@ -126,9 +127,9 @@ function SectionBlock({ section, onPage }: { section: Section; onPage?: (page: n
   const tx = useTx();
   const locale = useLocale();
   return (
-    <section className="report-block mt-8">
+    <section className="mt-8">
       <H>{pick(section.title, locale)}</H>
-      {section.note && <p className="mb-3 max-w-3xl text-[12.5px] leading-relaxed text-ink-3">{pick(section.note, locale)}</p>}
+      {section.note && <p className="report-section-note mb-3 max-w-3xl text-[12.5px] leading-relaxed text-ink-3">{pick(section.note, locale)}</p>}
 
       {section.chart && (
         <Suspense fallback={<Skeleton className="h-[260px] w-full" />}>
@@ -182,7 +183,7 @@ function DataTable({ table, onPage }: { table: TableSpec; onPage?: (page: number
 
   return (
     <>
-      <div className="overflow-x-auto">
+      <div className="report-table overflow-x-auto">
         <table className="w-full border-collapse text-[13px]">
           <thead>
             <tr className="border-b border-ink/70 text-[11.5px] text-ink-3">
@@ -232,11 +233,17 @@ function DataTable({ table, onPage }: { table: TableSpec; onPage?: (page: number
         </div>
       )}
       {pages > 1 && (
-        <p className="mt-2 flex items-center gap-1.5 text-[11.5px] text-ink-3">
-          <AlertTriangle size={12} />
-          {tx("Exported files carry every row, not just this page.",
-            "الملفات المصدَّرة تحتوي كل السطور، لا هذه الصفحة فقط.")}
-        </p>
+        <>
+          <p className="report-screen-only mt-2 flex items-center gap-1.5 text-[11.5px] text-ink-3">
+            <AlertTriangle size={12} />
+            {tx("Print and exported files carry every row, not just this page.",
+              "الطباعة والملفات المصدَّرة تحتوي كل السطور، لا هذه الصفحة فقط.")}
+          </p>
+          <p className="report-print-only mt-2 text-[11.5px] text-ink-3">
+            {tx(`Rows ${first}–${last} of ${table.total.toLocaleString("en-US")}. Use the Print button in Idrak to print them all.`,
+              `السطور ${first}–${last} من ${table.total.toLocaleString("en-US")}. استعمل زر الطباعة بإدراك لطباعتها كلها.`)}
+          </p>
+        </>
       )}
     </>
   );

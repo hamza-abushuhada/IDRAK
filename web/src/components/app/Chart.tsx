@@ -12,7 +12,7 @@ echarts.use([BarChart, LineChart, PieChart, HeatmapChart, ScatterChart, GridComp
 export const PALETTE = ["#C2593A", "#6B7A3A", "#D99A2B", "#4F7C8A", "#7A4B5C", "#A9462A", "#9AA66A", "#E3B866"];
 export const INK = "#2B211B", INK3 = "#8A786A", LINE = "#E2D6C3";
 
-const baseOption = (rtl: boolean): EChartsCoreOption => ({
+export const baseOption = (rtl: boolean): EChartsCoreOption => ({
   color: PALETTE,
   textStyle: { fontFamily: "IBM Plex Sans, IBM Plex Sans Arabic, sans-serif", color: INK },
   grid: { left: rtl ? 12 : 8, right: rtl ? 8 : 12, top: 28, bottom: 8, containLabel: true },

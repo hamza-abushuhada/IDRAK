@@ -18,19 +18,6 @@ import type { Catalog } from "@/components/reports/types";
 // opened. That is the whole performance story of this page.
 const ReportScreen = lazy(() => import("@/components/reports/ReportScreen"));
 
-const PRINT_CSS = `@page { size: A4; margin: 12mm; }
-@media print {
-  html, body { background: #fff !important; }
-  main { padding: 0 !important; }
-  .no-print { display: none !important; }
-  .report-sheet { border: 0 !important; box-shadow: none !important; padding: 0 !important; }
-  .report-block { break-inside: avoid; page-break-inside: avoid; }
-  table { break-inside: auto; }
-  tr { break-inside: avoid; page-break-inside: avoid; }
-  thead { display: table-header-group; }
-  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-}`;
-
 export default function ReportsPage() {
   return <Suspense fallback={<PageSkeleton />}><ReportsCentre /></Suspense>;
 }
@@ -68,8 +55,6 @@ function ReportsCentre() {
 
   return (
     <div>
-      <style>{PRINT_CSS}</style>
-
       {spec && cat.data ? (
         <>
           <div className="no-print mb-4">

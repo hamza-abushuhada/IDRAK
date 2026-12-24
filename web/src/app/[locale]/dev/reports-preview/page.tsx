@@ -14,13 +14,14 @@
  * It holds no logic of its own worth trusting: the authenticated page at
  * /app/reports is the real one, and the figures here are fiction.
  */
-import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { useTx } from "@/i18n";
 import { Button } from "@/components/ui";
 import { PageSkeleton } from "@/components/insights/common";
 import CatalogGrid from "@/components/reports/CatalogGrid";
 import ReportFilters from "@/components/reports/Filters";
 import ReportView, { ReportSkeleton } from "@/components/reports/ReportView";
+import { usePrintReport } from "@/components/reports/usePrintReport";
 import type { Catalog, ReportCard, ReportDoc, ReportQuery } from "@/components/reports/types";
 
 const PREVIEW_API = process.env.NEXT_PUBLIC_PREVIEW_API_URL || "http://127.0.0.1:8099";
@@ -74,29 +75,32 @@ function Harness() {
     return () => { alive = false; };
   }, [openId, search]);
 
+  const loadFull = useCallback(() => fetch(`${PREVIEW_API}/reports/view/${openId}?${search}&full=true`).then((r) => r.json() as Promise<ReportDoc>), [openId, search]);
+  const { shown, print, printing } = usePrintReport(doc, loadFull);
+
   if (error) return <p className="p-8 font-mono text-[13px] text-danger">{error}</p>;
   if (!catalog) return <PageSkeleton />;
 
   return (
-    <main className="mx-auto max-w-6xl px-5 py-8">
-      <p className="mb-5 rounded-lg border border-saffron/40 bg-saffron-soft px-3 py-1.5 text-[12px] text-ink-2">
+    <main className="mx-auto max-w-6xl px-5 py-8 print:max-w-none print:p-0">
+      <p className="no-print mb-5 rounded-lg border border-saffron/40 bg-saffron-soft px-3 py-1.5 text-[12px] text-ink-2">
         Development preview — invented figures, no database. The real page is /app/reports.
       </p>
 
-      {spec && doc ? (
+      {spec && shown ? (
         <>
-          <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+          <div className="no-print mb-4 flex flex-wrap items-end justify-between gap-3">
             <Button variant="ghost" size="sm" onClick={() => { setOpenId(""); setDoc(null); setQuery(BLANK); }}>
               {tx("All reports", "كل التقارير")}
             </Button>
             <Suspense fallback={null}>
-              <ExportMenu reportId={spec.id} query={search} />
+              <ExportMenu reportId={spec.id} query={search} onPrint={print} printing={printing} />
             </Suspense>
           </div>
           <ReportFilters spec={spec} value={query}
             onChange={(patch) => setQuery((q) => ({ ...q, ...patch, page: patch.page ?? 1 }))}
             branches={catalog.branches} dataRange={catalog.data_range} />
-          <ReportView doc={doc} onPage={(page) => setQuery((q) => ({ ...q, page }))} />
+          <ReportView doc={shown} onPage={(page) => setQuery((q) => ({ ...q, page }))} />
         </>
       ) : spec ? (
         <ReportSkeleton />

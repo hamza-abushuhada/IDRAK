@@ -1,12 +1,14 @@
 "use client";
 import { useCallback, useMemo } from "react";
 import { useTx } from "@/i18n";
+import { api } from "@/lib/api";
 import { useApiQuery } from "@/lib/useApi";
 import { ErrorBox } from "@/components/app/kit";
 import { useSetParams, useParamState } from "@/components/insights/common";
 import ExportMenu from "./ExportMenu";
 import ReportFilters, { type FilterPatch } from "./Filters";
 import ReportView, { ReportSkeleton } from "./ReportView";
+import { usePrintReport } from "./usePrintReport";
 import type { Catalog, ReportCard, ReportDoc, ReportQuery } from "./types";
 
 // One report, open. The filter state lives in the URL, so a report a merchant
@@ -72,6 +74,8 @@ export default function ReportScreen({ spec, catalog }: { spec: ReportCard; cata
 
   const q = useApiQuery<ReportDoc>(incomplete ? null : `/reports/view/${spec.id}?${search}`,
                                    { staleTime: 60_000, placeholderData: (p) => p });
+  const loadFull = useCallback(() => api<ReportDoc>(`/reports/view/${spec.id}?${exportSearch}&full=true`), [spec.id, exportSearch]);
+  const { shown, print, printing } = usePrintReport(q.data, loadFull);
 
   return (
     <div>
@@ -84,7 +88,7 @@ export default function ReportScreen({ spec, catalog }: { spec: ReportCard; cata
             {tx(spec.title.en, spec.title.ar)}
           </h1>
         </div>
-        <ExportMenu reportId={spec.id} query={exportSearch} disabled={!q.data} />
+        <ExportMenu reportId={spec.id} query={exportSearch} disabled={!q.data} onPrint={print} printing={printing} />
       </div>
 
       <ReportFilters spec={spec} value={query} onChange={setQuery}
@@ -97,11 +101,11 @@ export default function ReportScreen({ spec, catalog }: { spec: ReportCard; cata
         </p>
       ) : q.error ? (
         <ErrorBox error={q.error} retry={() => q.refetch()} />
-      ) : !q.data ? (
+      ) : !shown ? (
         <ReportSkeleton />
       ) : (
         <div className={q.isFetching ? "opacity-60 transition-opacity" : undefined}>
-          <ReportView doc={q.data} onPage={(page) => setQuery({ page })} />
+          <ReportView doc={shown} onPage={(page) => setQuery({ page })} />
         </div>
       )}
     </div>

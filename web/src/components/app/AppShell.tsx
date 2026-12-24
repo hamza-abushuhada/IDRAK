@@ -191,7 +191,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="flex min-h-dvh bg-paper">
+    <div className="flex min-h-dvh bg-paper print:block print:min-h-0 print:bg-white">
       <aside className="no-print sticky top-0 hidden h-dvh w-[252px] shrink-0 border-e border-line bg-paper-2/60 lg:block">{nav}</aside>
       {mobileNav && (
         <div className="fixed inset-0 z-50 lg:hidden">
@@ -199,7 +199,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <aside className="absolute inset-y-0 start-0 w-[270px] bg-paper shadow-xl">{nav}</aside>
         </div>
       )}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-w-0 flex-1 flex-col print:block">
         <header className="no-print sticky top-0 z-30 flex h-16 items-center gap-3 border-b border-line bg-paper/90 px-4 backdrop-blur sm:px-6">
           <button className="lg:hidden text-ink-2" onClick={() => setMobileNav(true)}><Menu size={20} /></button>
           <div className="ms-auto flex items-center gap-1.5">
@@ -218,8 +218,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         {onAssistant ? (
           <main className="min-w-0 flex-1">{children}</main>
         ) : (
-          <main className="min-w-0 flex-1 px-4 py-6 sm:px-8 sm:py-8">
-            <div className="mx-auto max-w-[1280px]">{children}</div>
+          <main className="min-w-0 flex-1 px-4 py-6 sm:px-8 sm:py-8 print:p-0">
+            <div className="mx-auto max-w-[1280px] print:max-w-none">{children}</div>
           </main>
         )}
       </div>
