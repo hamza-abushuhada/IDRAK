@@ -21,8 +21,9 @@ function BasketScreen() {
   const nm = useName();
   const [dRaw, setDays] = useParamState("days", "60");
   const days = oneOf(dRaw, WINDOWS, "60");
-  const q = useApiQuery<{ pairs: Pair[] }>(`/insights/basket?days=${days}`);
+  const q = useApiQuery<{ pairs: Pair[]; coverage?: { sales: number; min_sales: number; qualifies: boolean; threshold?: number } }>(`/insights/basket?days=${days}`);
   const pairs = q.data?.pairs;
+  const cover = q.data?.coverage;
   const maxLift = Math.max(1, ...(pairs || []).map((p) => p.lift));
 
   const idea = (p: Pair) => {
@@ -48,7 +49,9 @@ function BasketScreen() {
           {!pairs ? (
             <div className="grid gap-4 md:grid-cols-2">{[0, 1, 2, 3].map((i) => <Card key={i} className="p-5"><Skeleton className="h-5 w-3/4" /><Skeleton className="mt-4 h-3 w-full" /><Skeleton className="mt-3 h-3 w-1/2" /></Card>)}</div>
           ) : !pairs.length ? (
-            <Card><Empty title={tx("No strong pairs yet", "ما في أزواج واضحة لسّا")} body={tx("We need at least 25 receipts with the same two items. Try a longer window.", "بنحتاج 25 فاتورة عالأقل فيها نفس الصنفين. جرّب فترة أطول.")} /></Card>
+            <Card><Empty title={tx("No strong pairs yet", "ما في أزواج واضحة لسّا")} body={cover && !cover.qualifies
+              ? tx(`We need at least ${cover.min_sales} receipts to look for pairs, and this window has ${num(cover.sales)}. Try a longer window.`, `بنحتاج ${cover.min_sales} فاتورة عالأقل لندوّر على أزواج، وبهالفترة في ${num(cover.sales)}. جرّب فترة أطول.`)
+              : tx(`We need at least ${cover?.threshold ?? 25} receipts with the same two items. Try a longer window.`, `بنحتاج ${cover?.threshold ?? 25} فاتورة عالأقل فيها نفس الصنفين. جرّب فترة أطول.`)} /></Card>
           ) : (
             <>
               <div className="grid gap-4 md:grid-cols-2">

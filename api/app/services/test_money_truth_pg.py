@@ -395,3 +395,25 @@ class ProductTotalsCase(MoneyCase):
         self.assertEqual(len(named), 2)
         for q in named:
             self.assertLess(q.index('group by 1)'), q.index('join products'))
+
+
+class BoughtTogetherCase(MoneyCase):
+    """25 shared receipts are enough at any size of shop, which is what the page says."""
+
+    async def test_a_busy_shop_still_sees_its_pairs(self):
+        a, b, c, d = [await self.product(n) for n in ('Pasta', 'Sauce', 'Milk', 'Bread')]
+        when = dt.datetime.combine(self.today, dt.time(0, 5), dt.timezone(dt.timedelta(hours=3)))
+        baskets = [(a, b)] * 30 + [(c, d)] * 30 + [(c,)] * 1500 + [(d,)] * 1500
+        ids = [r['id'] for r in await self.pool.fetch(
+            """insert into sales(org_id,branch_id,invoice_number,sold_at,subtotal,total)
+               select $1,$2,'M'||n,$3,1,1 from generate_series(1,$4::int) n returning id""",
+            self.org, self.branch, when, len(baskets))]
+        await self.pool.executemany(
+            """insert into sale_items(org_id,sale_id,product_id,quantity,unit_price,unit_cost,line_total)
+               values($1,$2,$3,1,1,0,1)""",
+            [(self.org, sid, p) for sid, basket in zip(ids, baskets) for p in basket])
+        db.cache_clear()
+        found = await I.basket(str(self.org), 60)
+        self.assertEqual(found['coverage']['threshold'], 25)
+        # Milk and bread share as many receipts, but no more than chance would give.
+        self.assertEqual([{p['a_name'], p['b_name']} for p in found['pairs']], [{'Pasta', 'Sauce'}])

@@ -27,8 +27,9 @@ export default function CustomersOverviewTab({ onOpenTab }: { onOpenTab: (t: "cu
 
   const total = d?.segments.reduce((a, s) => a + s.count, 0) ?? 0;
   const revenue = d?.segments.reduce((a, s) => a + s.revenue, 0) ?? 0;
+  // The list carries the first few to call; the segment says how many there are.
   const atRisk = d?.at_risk ?? [];
-  const atRiskValue = atRisk.reduce((a, c) => a + (c.monetary || 0), 0);
+  const slipping = d?.segments.find((s) => s.key === "at_risk");
   const best = d?.customers.slice(0, 5) ?? [];
   const segName = (k: string) => { const s = d?.segments.find((x) => x.key === k); return s ? tx(s.en, s.ar) : k; };
 
@@ -39,18 +40,18 @@ export default function CustomersOverviewTab({ onOpenTab }: { onOpenTab: (t: "cu
           <>
             <Stat label={tx("Known customers", "زبائن معروفين")} value={<N v={total} />}
               hint={tx("sales linked to a name, phone or loyalty card", "مبيعات مربوطة باسم أو رقم أو بطاقة ولاء")} />
-            <Stat tone="olive" label={tx("Their spend, last 180 days", "صرفهم آخر 180 يوم")} value={<Money v={revenue} compact />} />
-            <Stat tone="terra" label={tx("Regulars slipping away", "زبائن دايمين عم تخسرهم")} value={<span className={atRisk.length ? "text-danger" : ""}><N v={atRisk.length} /></span>}
-              hint={<>{tx("they spent ", "صرفوا ")}<Money v={atRiskValue} compact /></>} />
+            <Stat tone="olive" label={tx("Their spend, last 90 days", "صرفهم آخر 90 يوم")} value={<Money v={revenue} compact />} />
+            <Stat tone="terra" label={tx("Regulars slipping away", "زبائن دايمين عم تخسرهم")} value={<span className={slipping?.count ? "text-danger" : ""}><N v={slipping?.count ?? 0} /></span>}
+              hint={<>{tx("they spent ", "صرفوا ")}<Money v={slipping?.revenue ?? 0} compact /></>} />
             <Stat label={tx("Average spend per customer", "متوسط الصرف للزبون")} value={<Money v={total ? revenue / total : null} decimals={0} />}
-              hint={tx("over the last 180 days", "آخر 180 يوم")} />
+              hint={tx("over the last 90 days", "آخر 90 يوم")} />
           </>
         ) : Array.from({ length: 4 }).map((_, i) => <StatSkeleton key={i} />)}
       </div>
 
       <div className="grid gap-5 lg:grid-cols-5">
         <Section className="lg:col-span-2" title={tx("How they split", "كيف بينقسموا")}
-          subtitle={tx("Share of spend by segment, last 180 days", "حصة كل فئة من الصرف، آخر 180 يوم")}
+          subtitle={tx("Share of spend by segment, last 90 days", "حصة كل فئة من الصرف، آخر 90 يوم")}
           action={<Button size="sm" variant="ghost" onClick={() => onOpenTab("insights")}>{tx("Full analysis", "التحليل الكامل")}<Arrow size={13} /></Button>}>
           {!d ? <div className="space-y-3">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-8 w-full" />)}</div>
             : !d.segments.length ? (
@@ -91,12 +92,12 @@ export default function CustomersOverviewTab({ onOpenTab }: { onOpenTab: (t: "cu
                 { key: "recency", label: tx("Last visit", "آخر زيارة"), render: (r) => (
                   <span><span className="num font-medium text-danger">{r.recency_days}</span> <span className="text-ink-3">{tx("days ago", "يوم")}</span>
                     {r.last_visit && <span className="num block text-[11.5px] text-ink-3">{date(r.last_visit, locale)}</span>}</span>) },
-                { key: "monetary", label: tx("Spent (180d)", "صرف (180 يوم)"), align: "end", render: (r) => <Money v={r.monetary} decimals={0} /> },
+                { key: "monetary", label: tx("Spent (90d)", "صرف (90 يوم)"), align: "end", render: (r) => <Money v={r.monetary} decimals={0} /> },
               ]} />
           </Section>
 
           <Section bodyClass="p-0" title={tx("Your best customers", "أحسن زباينك")}
-            subtitle={tx("Top 5 by spend in the last 180 days", "أعلى 5 بالصرف آخر 180 يوم")}
+            subtitle={tx("Top 5 by spend in the last 90 days", "أعلى 5 بالصرف آخر 90 يوم")}
             action={<Button size="sm" variant="ghost" onClick={() => onOpenTab("customers")}>{tx("All customers", "كل الزبائن")}<Arrow size={13} /></Button>}>
             {d && !best.length ? <Empty title={tx("No customer purchases yet", "لسا ما في مشتريات للزبائن")} /> : (
               <Table rows={d ? best : undefined} dense rowKey={(r) => r.id} cols={[

@@ -37,7 +37,10 @@ export default function CustomerInsightsTab() {
   const d = q.data;
   const totalRev = d?.segments.reduce((a, s) => a + s.revenue, 0) || 1;
   const totalCount = d?.segments.reduce((a, s) => a + s.count, 0) || 0;
-  const riskValue = d?.at_risk.reduce((a, c) => a + (c.monetary || 0), 0) || 0;
+  // The list carries the first few to call; the segment says how many there are.
+  const risk = d?.segments.find((s) => s.key === "at_risk");
+  const riskCount = risk?.count ?? 0, riskValue = risk?.revenue ?? 0;
+  const shown = d?.at_risk.length ?? 0;
   const shop = org ? (tx.isAr ? org.name_ar || org.name : org.name) : tx("our shop", "محلنا");
 
   const winBack = async (c: RfmCustomer) => {
@@ -55,8 +58,8 @@ export default function CustomerInsightsTab() {
     <div>
       <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
         <p className="max-w-2xl text-[14px] text-ink-2">
-          {tx("Customers grouped by how recently, how often and how much they buy (last 180 days) — so you know whom to thank and whom to win back.",
-            "الزباين مقسّمين حسب آخر زيارة، وكم مرة بيجوا، وقدّيش بيصرفوا (آخر 180 يوم) — عشان تعرف مين تشكر ومين ترجّع.")}
+          {tx("Customers grouped by how recently, how often and how much they buy (last 90 days) — so you know whom to thank and whom to win back.",
+            "الزباين مقسّمين حسب آخر زيارة، وكم مرة بيجوا، وقدّيش بيصرفوا (آخر 90 يوم) — عشان تعرف مين تشكر ومين ترجّع.")}
         </p>
         <AskIdrak q={tx("Which customers am I about to lose, and what should I offer them to come back?", "مين الزباين اللي رح أخسرهم، وشو أعرض عليهم عشان يرجعوا؟")} />
       </div>
@@ -85,8 +88,8 @@ export default function CustomerInsightsTab() {
           </div>
 
           <Section id="at-risk-list" className="mt-5" bodyClass="p-0" title={tx("Regulars you're about to lose", "زباين دايمين قرّبت تخسرهم")}
-            subtitle={d ? tx(`${d.at_risk.length} customers who spent ${jd(riskValue, locale, { decimals: 0 })} in the last 180 days but stopped coming`,
-              `${d.at_risk.length} زبون صرفوا ${jd(riskValue, locale, { decimals: 0 })} آخر 180 يوم وبطّلوا ييجوا`) : undefined}>
+            subtitle={d ? tx(`${num(riskCount)} customers who spent ${jd(riskValue, locale, { decimals: 0 })} in the last 90 days but stopped coming${shown < riskCount ? ` · the top ${shown} are below` : ""}`,
+              `${num(riskCount)} زبون صرفوا ${jd(riskValue, locale, { decimals: 0 })} آخر 90 يوم وبطّلوا ييجوا${shown < riskCount ? ` · أول ${shown} تحت` : ""}`) : undefined}>
             <Table rows={d?.at_risk} rowKey={(r) => r.id} empty={tx("No at-risk regulars right now", "ما في زباين معرّضين للخسارة هلأ")} cols={[
               { key: "name", label: tx("Customer", "الزبون"), render: (r) => (
                 <div className="min-w-[140px]">
@@ -96,8 +99,8 @@ export default function CustomerInsightsTab() {
               { key: "recency", label: tx("Last visit", "آخر زيارة"), render: (r) => (
                 <span><span className="num font-medium text-danger">{r.recency_days}</span> <span className="text-ink-3">{tx("days ago", "يوم")}</span>
                   <span className="num block text-[11.5px] text-ink-3">{date(r.last_visit, locale)}</span></span>) },
-              { key: "freq", label: tx("Visits (180d)", "زيارات (180 يوم)"), align: "end", render: (r) => <N v={r.freq} /> },
-              { key: "monetary", label: tx("Spent (180d)", "صرف (180 يوم)"), align: "end", render: (r) => <Money v={r.monetary} decimals={0} /> },
+              { key: "freq", label: tx("Visits (90d)", "زيارات (90 يوم)"), align: "end", render: (r) => <N v={r.freq} /> },
+              { key: "monetary", label: tx("Spent (90d)", "صرف (90 يوم)"), align: "end", render: (r) => <Money v={r.monetary} decimals={0} /> },
               { key: "lifetime", label: tx("Lifetime", "من البداية"), align: "end", className: "hidden md:table-cell", render: (r) => <Money v={r.lifetime} decimals={0} /> },
               { key: "act", label: "", align: "end", render: (r) => (
                 <Button size="sm" variant="secondary" onClick={() => winBack(r)} title={tx("Copies a WhatsApp-style message — nothing is sent", "بينسخ رسالة واتساب — ما بيبعت إشي")}>
@@ -106,7 +109,7 @@ export default function CustomerInsightsTab() {
             ]} />
           </Section>
 
-          <Section className="mt-5" bodyClass="p-0" title={tx("Your best customers", "أحسن زباينك")} subtitle={tx("Top 10 by spend in the last 180 days", "أعلى 10 بالصرف آخر 180 يوم")}>
+          <Section className="mt-5" bodyClass="p-0" title={tx("Your best customers", "أحسن زباينك")} subtitle={tx("Top 10 by spend in the last 90 days", "أعلى 10 بالصرف آخر 90 يوم")}>
             <Table dense rows={d?.customers.slice(0, 10)} rowKey={(r) => r.id} cols={[
               { key: "name", label: tx("Customer", "الزبون"), render: (r) => <LinkCell href={`/${locale}/app/customers/${r.id}`}>{nm(r.full_name, r.full_name_ar)}</LinkCell> },
               { key: "segment", label: tx("Segment", "الفئة"), render: (r) => {

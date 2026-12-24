@@ -788,14 +788,15 @@ async def basket(org_id: str, days: int = 60) -> dict:
     # فاتورة يعرض شاشة فارغة. نقرأ عدد الفواتير أولاً ونعيّر العتبة:
     # - أقلّ من 100 فاتورة: بيانات غير كافية.
     # - 100-500:  threshold = 5
-    # - > 500:    threshold = max(10, 1% من الفواتير)
+    # - > 500:    1% من الفواتير، بين 10 و 25. بلا سقف كان المحل الأكبر يحتاج
+    #   عدداً أكبر كل ما كبر، فتختفي أزواج واضحة وتطويل الفترة ما بيفيد.
     n_sales = await db.fetchval("""
         select count(*) from sales where org_id=$1 and status='completed'
           and amman_date(sold_at) > $2::date - $3::int""", org_id, end, days)
     if (n_sales or 0) < 100:
         return {"pairs": [], "coverage": {"sales": n_sales or 0, "min_sales": 100,
                                           "qualifies": False}}
-    threshold = 5 if n_sales < 500 else max(10, int(n_sales * 0.01))
+    threshold = 5 if n_sales < 500 else min(25, max(10, int(n_sales * 0.01)))
     rows = await db.fetch("""
         with s as (select id from sales where org_id=$1 and status='completed' and amman_date(sold_at) > $2::date - $3::int),
              it as (select distinct si.sale_id, si.product_id from sale_items si join s on s.id=si.sale_id),
@@ -806,6 +807,7 @@ async def basket(org_id: str, days: int = 60) -> dict:
                pairs.ab / n.n support, pairs.ab::float / pca.c conf_ab, (pairs.ab * n.n) / (pca.c * pcb.c) lift
         from pairs cross join n join pc pca on pca.product_id=pairs.a join pc pcb on pcb.product_id=pairs.b
         join products pa on pa.id=pairs.a join products pb on pb.id=pairs.b
+        where pairs.ab * n.n > pca.c * pcb.c  -- together more often than chance
         order by lift desc limit 20""", org_id, end, days, threshold)
     return {
         "pairs": [{**r, "support": _r(r["support"] * 100, 2),
