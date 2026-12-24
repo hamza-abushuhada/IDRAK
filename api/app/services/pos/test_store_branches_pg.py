@@ -5,6 +5,7 @@ its till was left with six branches: every store made a second one. These run th
 matching and the merge against a real database.
 """
 
+import asyncio
 import datetime as dt
 import types
 import unittest.mock as mock
@@ -85,6 +86,38 @@ class AStoreFindsItsBranch(StoreBranchCase):
         self.addAsyncCleanup(self.pool.execute, "delete from organizations where id=$1", other)
         theirs = await self.pool.fetchval("insert into branches(org_id,name) values($1,'Khalda') returning id", other)
         self.assertNotEqual((await self.map({"s1": "Khalda"}))["s1"], str(theirs))
+
+    async def test_a_connection_with_no_map_yet_is_not_an_error(self):
+        khalda = await self.branch("Khalda")
+        for config in ({"branch_map": None}, {"branch_map": []}, {}):
+            await self.pool.execute("update pos_connections set config=$2 where id=$1", self.connection_id, config)
+            async with db.transaction() as c:
+                self.assertEqual(await branches.linked_stores(c, str(self.org), khalda), 0)
+                await branches.move_links(c, str(self.org), khalda, await self.branch("Away"))
+        self.assertEqual(await self.map({"s1": "Khalda"}), {"s1": khalda})
+
+    async def test_two_systems_connecting_at_once_do_not_take_the_same_branch(self):
+        khalda = await self.branch("Khalda")
+        other = await self.pool.fetchval("""insert into pos_connections(org_id,provider_code,account_ref,display_name,status)
+                                            values($1,'loyverse','second','Second till','connected') returning id""", self.org)
+        async def connect(connection, store):
+            adp = types.SimpleNamespace(fetch_stores=lambda: {store: "Khalda"})
+            return await pipeline.refresh_stores(str(self.org), {"id": connection}, adp)
+        await asyncio.gather(*(self.pool.fetchval("select 1") for _ in range(4)))     # connections ready, so both start together
+        await asyncio.gather(connect(self.connection_id, "s1"), connect(other, "s2"))
+        used = [b for r in await self.pool.fetch("select config from pos_connections where org_id=$1", self.org)
+                for b in r["config"]["branch_map"].values()]
+        self.assertEqual(len(set(used)), 2)
+        self.assertIn(khalda, used)
+
+    async def test_a_store_already_linked_never_moves(self):
+        """What every connection live today looks like: its links stay exactly as they are."""
+        first, copy = await self.branch("Khalda", "خلدا"), await self.branch("Khalda")
+        await self.link({"s1": copy})
+        adp = types.SimpleNamespace(fetch_stores=lambda: {"s1": "Khalda"})
+        await pipeline.refresh_stores(str(self.org), {"id": self.connection_id}, adp)
+        self.assertEqual((await self.config())["branch_map"], {"s1": copy})
+        self.assertEqual(len(await self.names()), 2)
 
     async def test_a_sync_that_repeats_adds_nothing(self):
         await self.branch("Khalda", "خلدا")

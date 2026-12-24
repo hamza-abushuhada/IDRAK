@@ -9,9 +9,12 @@ against real transactions. Receipts are the synthetic fixtures of test_loyverse.
 import datetime as dt
 import unittest.mock as mock
 from decimal import Decimal
+from types import SimpleNamespace
 
 import httpx
 
+from app import db
+from app.routers import me
 from app.services.pos import jobs, loyverse, loyverse_oauth, pipeline
 from app.services.pos.pg_support import ConnectPostgresCase
 from app.services.pos.test_loyverse import DOC_RECEIPT, STORE, synthetic
@@ -141,6 +144,44 @@ class SyncPostgresTests(ConnectPostgresCase):
         self.assertTrue(await self.pool.fetchval(
             """select last_success_at is not null and last_error is null and sync_count=2
                from pos_connections where id=$1""", self.connection_id))
+
+    async def routed(self):
+        """Connect a store called Khalda to a shop that already listed Khalda, and read its stores."""
+        await self.pool.execute("update branches set name='Khalda', name_ar='خلدا' where id=$1", self.branch)
+        await self.pool.execute("""update pos_connections set config = config || '{"branch_map":{},"allowed_store_ids":[],"store_names":{}}'
+                                   where id=$1""", self.connection_id)
+        connection = dict(await self.pool.fetchrow("select * from pos_connections where id=$1", self.connection_id))
+        await pipeline.refresh_stores(str(self.org), connection, SimpleNamespace(fetch_stores=lambda: {STORE: "Khalda"}))
+
+    async def sold_at(self):
+        return {r["invoice_number"]: str(r["branch_id"]) for r in await self.pool.fetch(
+            "select invoice_number, branch_id from sales where org_id=$1", self.org)}
+
+    async def test_a_new_sale_lands_on_the_branch_listed_at_sign_up(self):
+        await self.routed()
+        self.assertEqual(await self.pool.fetchval("select count(*) from branches where org_id=$1", self.org), 1)
+        await jobs.enqueue(self.org, self.connection_id, kind="initial_import", trigger="initial")
+        await jobs.run_one()
+        self.assertEqual(await self.sold_at(), {"2-1008": str(self.branch)})
+        self.assertEqual((await self.counts())["pos_conflicts"], 0)
+
+    async def test_a_sale_after_a_merge_lands_on_the_branch_that_stayed(self):
+        """History on the branch, so the store got one of its own; the owner then joins them."""
+        await self.pool.execute("""insert into sales(org_id,branch_id,invoice_number,sold_at,subtotal,total)
+                                   values($1,$2,'old',now(),5,5)""", self.org, self.branch)
+        await self.routed()
+        copy = await self.pool.fetchval("select id from branches where org_id=$1 and id<>$2", self.org, self.branch)
+        self.assertIsNotNone(copy)
+        await jobs.enqueue(self.org, self.connection_id, kind="initial_import", trigger="initial")
+        await jobs.run_one()
+        self.assertEqual((await self.sold_at())["2-1008"], str(copy))
+        ctx = SimpleNamespace(org_id=str(self.org), user=SimpleNamespace(id=None))
+        with mock.patch.object(db, "audit", mock.AsyncMock()):
+            await me.merge_branch(str(copy), me.MergeBranchIn(into=str(self.branch)), ctx)
+        self.receipts.append(synthetic(receipt_number="2-1010", updated_at="2020-06-24T06:00:00.000Z"))
+        await jobs.run_one()
+        self.assertEqual(await self.sold_at(), {"old": str(self.branch), "2-1008": str(self.branch), "2-1010": str(self.branch)})
+        self.assertEqual((await self.counts())["pos_conflicts"], 0)
 
     async def test_a_sales_window_keeps_the_catalogue_and_stock_checkpoints(self):
         """A real shop found this: the sales pass replaced the whole cursor, wiping the
