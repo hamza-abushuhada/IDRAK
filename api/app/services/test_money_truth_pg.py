@@ -494,6 +494,19 @@ class StockAgeCase(MoneyCase):
         self.assertEqual(f['items'][0]['extra_45d'], 5.0)      # 10 units, half a dinar more each
 
 
+    async def test_expiry_is_counted_from_today_even_when_sales_have_paused(self):
+        from app.routers.insights import _evaluate
+        p = await self.product('Milk', cost='2')
+        await self.sale('s', [(p, '1', '3', '2')], days_ago=10)
+        for days in (7, 14, 15):
+            await self.pool.execute("insert into inventory_batches(org_id,branch_id,product_id,quantity,expiry_date) values($1,$2,$3,5,$4)",
+                                    self.org, self.branch, p, self.today + dt.timedelta(days))
+        r = await _evaluate(str(self.org), {'metric': 'expiring_items', 'operator': '>', 'threshold': 0})
+        self.assertEqual((r['current'], r['triggered']), (1, True))
+        f, = await self.found('expiring')
+        self.assertEqual(f['amount_jod'], 20.0)
+
+
 class BasketsAndGoalsCase(MoneyCase):
     async def test_a_branch_basket_is_the_average_ticket_like_the_shops(self):
         p = await self.product('Tea', cost='1')

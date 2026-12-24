@@ -339,7 +339,7 @@ async def leaks(org_id: str) -> list[dict]:
         db.fetch("""
         select p.id, p.name, p.name_ar, b.name branch, b.name_ar branch_ar, ib.quantity, ib.expiry_date, ib.quantity*p.cost value
         from inventory_batches ib join products p on p.id=ib.product_id join branches b on b.id=ib.branch_id
-        where ib.org_id=$1 and ib.quantity>0 and ib.expiry_date <= $2::date + 14 order by ib.expiry_date""", org_id, end),
+        where ib.org_id=$1 and ib.quantity>0 and ib.expiry_date <= $2::date + 14 order by ib.expiry_date""", org_id, today()),
         db.fetch("""
         with x as (select pu.supplier_id, pi.product_id,
                      avg(pi.unit_cost) filter (where amman_date(pu.ordered_at) >= $2::date - 45) new_c,
@@ -451,7 +451,7 @@ async def leaks(org_id: str) -> list[dict]:
 
     if exp:
         val = sum(x["value"] for x in exp)
-        expired = sum(1 for x in exp if x["expiry_date"] < end.isoformat())
+        expired = sum(1 for x in exp if x["expiry_date"] < today().isoformat())
         out.append(_finding("expiring", "medium" if val < 300 else "high", val,
                             f"{len(exp)} batches expire within 14 days (JD {val:,.0f} at cost)",
                             f"{len(exp)} دفعة بتنتهي صلاحيتها خلال 14 يوم ({val:,.0f} د.أ بسعر التكلفة)",
