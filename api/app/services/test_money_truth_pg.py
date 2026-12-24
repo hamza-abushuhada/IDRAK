@@ -348,3 +348,50 @@ class APriceIsComparedWithItsCostBeforeTax(MoneyCase):
         db.cache_clear()
         leak = next(l for l in await I.leaks(str(self.org)) if l['kind'] == 'below_cost')
         self.assertEqual([i['name'] for i in leak['items']], ['Phone'])
+
+
+class ProductTotalsCase(MoneyCase):
+    """Best sellers and the product report add up by product before naming it."""
+
+    async def test_best_sellers_and_the_report_agree_with_the_hand_count(self):
+        from app.services.reports import queries as Q
+        org = str(self.org)
+        rice, soap = await self.product('Rice', cost='6'), await self.product('Soap')
+        category = await self.pool.fetchval("insert into categories(org_id,name) values($1,'Grains') returning id", self.org)
+        await self.pool.execute('update products set category_id=$2 where id=$1', rice, category)
+        await self.sale('P1', [(rice, '2', '10', '6'), (soap, '4', '5', None)], discount='4')
+        await self.sale('P2', [(rice, '1', '10', '6')], status='returned')
+        await self.sale('P3', [(rice, '3', '10', '6')], status='void')
+        # A line whose product was deleted keeps its money but has no name to list.
+        gone = await self.sale('P4', [(soap, '1', '7', None)])
+        await self.pool.execute('update sale_items set product_id=null where sale_id=$1', gone)
+        db.cache_clear()
+        # P1: 40 of goods less 4, so each product keeps 18. One rice came back at 10.
+        want = {'Rice': (1, 8, 2), 'Soap': (4, 18, None)}
+        day = self.today
+        top = (await I.dashboard(org, 7, None, day, day))['top_products']
+        report = await Q.products(org, day, day)
+        for rows in (top, report):
+            got = {r['name']: tuple(None if r[k] is None else round(float(r[k]), 3) for k in ('qty', 'revenue', 'profit'))
+                   for r in rows}
+            self.assertEqual(got, want)
+            self.assertEqual([r['name'] for r in rows], ['Soap', 'Rice'])
+        self.assertEqual({r['name']: r['category'] for r in report}, {'Rice': 'Grains', 'Soap': None})
+        self.assertEqual([r['name'] for r in await Q.products(org, day, day, order='name')], ['Rice', 'Soap'])
+
+    async def test_products_are_named_only_after_the_lines_are_added_up(self):
+        from unittest import mock
+        from app.services.reports import queries as Q
+        seen, real = [], db.fetch
+
+        async def watch(sql, *args):
+            seen.append(' '.join(sql.split()))
+            return await real(sql, *args)
+
+        with mock.patch.object(db, 'fetch', watch):
+            await I.dashboard(str(self.org), 7)
+            await Q.products(str(self.org), self.today, self.today)
+        named = [q for q in seen if q.startswith('select p.id, p.name, p.name_ar') and 'from sale_items' in q]
+        self.assertEqual(len(named), 2)
+        for q in named:
+            self.assertLess(q.index('group by 1)'), q.index('join products'))

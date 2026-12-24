@@ -216,13 +216,17 @@ async def dashboard(org_id: str, days: int = 30, branch_id: str | None = None,
                {N.GROUP_PROFIT} profit, {N.GROUP_COSTED} costed
         from sales s cross join lateral {N.SALE_MONEY} where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
         group by 1 order by 1""", org_id, start, end, *bargs)
+    # Added up by product first, named after. Joined before the grouping, a year of
+    # one supermarket had every line read again for each of its products.
     q_top = db.fetch(f"""
-        select p.id, p.name, p.name_ar, sum(si.quantity*{N.SIGN}) qty, sum({N.NET_LINE}*{N.SIGN}) revenue,
-               sum({N.LINE_PROFIT}*{N.SIGN}) profit, {N.LINE_MARGIN} margin
-        from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id
-        join {N.line_gross()} lg on lg.sale_id=si.sale_id
-        where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
-        group by 1,2,3 order by revenue desc limit 10""", org_id, start, end, *bargs)
+        select p.id, p.name, p.name_ar, t.qty, t.revenue, t.profit, t.margin
+        from (select si.product_id, sum(si.quantity*{N.SIGN}) qty, sum({N.NET_LINE}*{N.SIGN}) revenue,
+                     sum({N.LINE_PROFIT}*{N.SIGN}) profit, {N.LINE_MARGIN} margin
+              from sale_items si join sales s on s.id=si.sale_id
+              join {N.line_gross()} lg on lg.sale_id=si.sale_id
+              where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
+              group by 1) t join products p on p.id=t.product_id
+        order by t.revenue desc limit 10""", org_id, start, end, *bargs)
     q_cats = db.fetch(f"""
         select coalesce(c.name,'Uncategorised') name, case when c.id is null then 'بلا فئة' else c.name_ar end name_ar,
                sum({N.NET_LINE}*{N.SIGN}) revenue, sum({N.LINE_PROFIT}*{N.SIGN}) profit, {N.LINE_MARGIN} margin

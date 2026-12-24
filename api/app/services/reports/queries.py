@@ -60,19 +60,22 @@ async def products(org_id: str, start: dt.date, end: dt.date, branch_id: str | N
     n = 4 + len(ba)
     return await db.fetch(f"""
         select p.id, p.name, p.name_ar, c.name category, c.name_ar category_ar,
-               sum(si.quantity*{N.SIGN}) qty,
-               sum({N.NET_LINE}*{N.SIGN}) revenue,
-               sum(si.unit_cost*si.quantity*{N.SIGN}) filter (where {N.KNOWN_COST}) cogs,
-               sum({N.LINE_PROFIT}*{N.SIGN}) profit,
-               {N.LINE_MARGIN} margin,
-               count(*) filter (where {N.SOLD_BELOW_COST} and s.status='completed') below_cost_lines
-        from sale_items si
-        join sales s on s.id=si.sale_id
-        join products p on p.id=si.product_id
+               t.qty, t.revenue, t.cogs, t.profit, t.margin, t.below_cost_lines
+        from (select si.product_id,
+                     sum(si.quantity*{N.SIGN}) qty,
+                     sum({N.NET_LINE}*{N.SIGN}) revenue,
+                     sum(si.unit_cost*si.quantity*{N.SIGN}) filter (where {N.KNOWN_COST}) cogs,
+                     sum({N.LINE_PROFIT}*{N.SIGN}) profit,
+                     {N.LINE_MARGIN} margin,
+                     count(*) filter (where {N.SOLD_BELOW_COST} and s.status='completed') below_cost_lines
+              from sale_items si
+              join sales s on s.id=si.sale_id
+              join {N.line_gross()} lg on lg.sale_id=si.sale_id
+              where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
+              group by 1) t
+        join products p on p.id=t.product_id
         left join categories c on c.id=p.category_id
-        join {N.line_gross()} lg on lg.sale_id=si.sale_id
-        where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
-        group by 1,2,3,4,5 order by {col} limit ${n} offset ${n + 1}""",
+        order by {col} limit ${n} offset ${n + 1}""",
         org_id, start, end, *ba, limit, offset)
 
 
