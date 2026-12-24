@@ -482,6 +482,30 @@ class Scenarios(RealDatabase):
                          f"old_costs the run recorded: {recorded!r}")
         self.assertEqual(await self.one("select price from products where id=$1", pid), Decimal("1.250"))
 
+    async def test_undo_takes_back_the_branch_the_file_added(self):
+        head = ["Receipt", "Date", "Product", "Qty", "Price", "Total", "Branch"]
+        fields = {"Receipt": "invoice_number", "Date": "date", "Product": "product", "Qty": "quantity",
+                  "Price": "unit_price", "Total": "total", "Branch": "branch"}
+        async def names():
+            return sorted(r["name"] for r in await self.many("select name from branches where org_id=$1", self.org))
+        async def load(no, branch):
+            run = await self.clean(await self.upload(head, [[no, "2026-06-01", "Rice", "1", "2.500", "2.500", branch]], fields, "sales", f"{no}.csv"))
+            await self.apply(run)
+            return run
+        first = await load("A-1", "Main")
+        before = await names()
+        run = await load("B-1", "West")
+        self.assertEqual(await names(), sorted([*before, "West"]))
+        self.assertEqual((await data.undo_run(run, self.ctx))["branches_removed"], 1)
+        self.assertEqual(await names(), before)
+        # Used by another file since: it stays.
+        run = await load("C-1", "West")
+        await load("D-1", "West")
+        self.assertEqual((await data.undo_run(run, self.ctx))["branches_removed"], 0)
+        self.assertIn("West", await names())
+        await data.undo_run(first, self.ctx)
+        self.assertTrue(await names())
+
     async def test_correcting_one_cell_changes_that_cell_only(self):
         head = ["Receipt", "Date", "Product", "Qty", "Price", "Total", "Branch"]
         fields = {"Receipt": "invoice_number", "Date": "date", "Product": "product", "Qty": "quantity",

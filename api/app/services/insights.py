@@ -446,7 +446,7 @@ async def leaks(org_id: str) -> list[dict]:
         val = sum(x["value"] for x in exp)
         expired = sum(1 for x in exp if x["expiry_date"] < today().isoformat())
         out.append(_finding("expiring", "medium" if val < 300 else "high", val,
-                            f"{len(exp)} batches expire within 14 days (JD {val:,.0f} at cost)",
+                            f"{len(exp)} {'batch expires' if len(exp) == 1 else 'batches expire'} within 14 days (JD {val:,.0f} at cost)",
                             f"{len(exp)} دفعة بتنتهي صلاحيتها خلال 14 يوم ({val:,.0f} د.أ بسعر التكلفة)",
                             f"{expired} are already past their date. Move them to the front, bundle them, or ask the supplier for a swap.",
                             f"منها {expired} منتهية فعلاً. قدّمها عالرف، اعمل عليها عرض، أو اطلب من المورد يبدّلها.",

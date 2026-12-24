@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from .. import db
+from ..cleaning.arabic import match_key, place_key
 from ..services.branches import is_real, linked_stores, move_links, move_stock
 from ..auth import Ctx, User, current_user, org_ctx, require
 from ..config import settings
@@ -128,6 +129,45 @@ async def add_branch(b: BranchIn, ctx: Ctx = Depends(require("manage_org"))):
     return {"id": str(bid)}
 
 
+@router.patch("/org/branches/{branch_id}")
+async def rename_branch(branch_id: str, b: BranchIn, ctx: Ctx = Depends(require("manage_org"))):
+    """Correct a branch's names or place. Its sales, stock and store links hang on its id."""
+    name, name_ar = b.name.strip(), (b.name_ar or "").strip() or None
+    if not name:
+        raise HTTPException(422, {"en": "A branch needs a name.", "ar": "الفرع لازمه اسم."})
+    async with db.transaction() as c:
+        rows = await c.fetch("select id, name, name_ar from branches where org_id=$1", ctx.org_id)
+        was = next((r for r in rows if str(r["id"]) == branch_id), None)
+        if not was:
+            raise HTTPException(404, "Branch not found")
+        old, new = [{n for n in pair if n} for pair in ((was["name"], was["name_ar"]), (name, name_ar))]
+        taken = {place_key(n) for r in rows if r is not was for n in (r["name"], r["name_ar"]) if n}
+        # A clash that was there before is not this edit's doing, and renaming is the way out of it.
+        if any(place_key(n) in taken for n in new - old):
+            raise HTTPException(409, {"en": "Another branch already has this name. If they are the same place, merge them instead.",
+                                      "ar": "في فرع ثاني بنفس الاسم. إذا هم نفس المكان، ادمجهم بدل هيك."})
+        await c.execute("update branches set name=$3, name_ar=$4, city=$5, area=$6 where id=$1 and org_id=$2",
+                        was["id"], ctx.org_id, name, name_ar, b.city, b.area)
+        keys = {match_key(n) for n in new}
+        # Files keep the old name: without this the next one would create the branch again.
+        await _follow_name(c, ctx, [n for n in old if match_key(n) not in keys and place_key(n) not in taken], name)
+        await c.execute("delete from cleaning_rules where org_id=$1 and column_kind='branch' and match_value=any($2::text[])", ctx.org_id, list(new))
+    db.cache_clear()
+    await db.audit(ctx.org_id, ctx.user.id, "branch.renamed", "branch", branch_id, {"from": was["name"], "to": name})
+    return {"ok": True}
+
+
+async def _follow_name(c, ctx: Ctx, names: list[str], to: str) -> None:
+    """From now on a file that says one of these names means the branch called `to`."""
+    await c.execute("update cleaning_rules set replace_value=$3 where org_id=$1 and column_kind='branch' and replace_value=any($2::text[])",
+                    ctx.org_id, names, to)
+    for alias in names:
+        await c.execute("""insert into cleaning_rules(org_id,column_kind,match_value,replace_value,created_by)
+                           values($1,'branch',$2,$3,$4)
+                           on conflict (org_id,column_kind,match_value) do update set replace_value=excluded.replace_value""",
+                        ctx.org_id, alias, to, ctx.user.id)
+
+
 class MergeBranchIn(BaseModel):
     into: str
 
@@ -166,11 +206,7 @@ async def merge_branch(branch_id: str, body: MergeBranchIn, ctx: Ctx = Depends(r
         # قواعد التنظيف: كل شكل استُخدم للمصدر يتحوّل لاسم الهدف.
         # A made-up branch is not a spelling of anything, so it teaches no rule.
         aliases = {src["name"], src["name_ar"] or ""} - {""} if is_real(src) else set()
-        for alias in aliases:
-            await c.execute("""insert into cleaning_rules(org_id,column_kind,match_value,replace_value,created_by)
-                               values($1,'branch',$2,$3,$4)
-                               on conflict (org_id,column_kind,match_value) do update set replace_value=excluded.replace_value""",
-                            ctx.org_id, alias, dst["name"], ctx.user.id)
+        await _follow_name(c, ctx, list(aliases), dst["name"])
     db.cache_clear()
     await db.audit(ctx.org_id, ctx.user.id, "branch.merged", "branch", branch_id,
                    {"into": body.into, "sales": _n(moved_sales), "employees": _n(moved_emps), "goals": _n(moved_goals)})

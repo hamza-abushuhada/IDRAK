@@ -176,11 +176,19 @@ def apply_file_memory(headers: list[str], rows: list[list], saved: dict | None) 
     out: dict[str, dict] = {}
     unused: set[str] = set()
     taken: set[str] = set()
+    held = {e.get("field") for e in cols.values() if isinstance(e, dict)}
     for i, h in enumerate(headers):
         entry = cols.get(header_key(h))
         if not isinstance(entry, dict):
             return None
         f = entry.get("field")
+        # "Stock Quantity" used to be read as the quantity sold, and that reading was saved.
+        # In a file of items (no date of sale) it is the stock: read so now, and shown to
+        # the user to confirm, since the saved answer is being changed.
+        if f == "quantity" and _EXACT.get(header_key(h)) == "stock" and not held & {"stock", "date", "invoice_number"}:
+            taken.add("stock")
+            out[h] = {"field": "stock", "confidence": 0.8, "source": "memory", "via": "file", "review": True, "evidence": None}
+            continue
         if f is None:
             out[h] = {"field": None, "confidence": 1.0, "source": "memory", "via": "file", "review": False, "evidence": None}
             unused.add(h)

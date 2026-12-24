@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { useRouter } from "@/lib/router";
-import { Combine, MapPin, Plus, Trash2 } from "lucide-react";
+import { Combine, MapPin, Pencil, Plus, Trash2 } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { api } from "@/lib/api";
 import { useApiMutation, useApiQuery } from "@/lib/useApi";
@@ -183,6 +183,12 @@ function BranchesCard({ org, owner }: { org: OrgFull; owner: boolean }) {
   const [merging, setMerging] = useState<string | null>(null);
   const [mergeInto, setMergeInto] = useState("");
   const [asking, setAsking] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ id: string; name: string; name_ar: string; city: string | null; area: string } | null>(null);
+  const rename = useApiMutation<{ name: string; name_ar: string | null; city: string | null; area: string | null }>("PATCH", () => `/org/branches/${editing?.id}`, {
+    invalidate: ["/org", "/ws/branches", "/insights/dashboard", "/ws/sales"],
+    errorTitle: tx("Couldn't save the branch", "ما قدرنا نحفظ الفرع"),
+    onSuccess: () => { toast(tx("Branch saved", "انحفظ الفرع"), tx("The old name is remembered for your next files.", "الاسم القديم انحفظ لملفاتك الجاية.")); setEditing(null); refresh(); },
+  });
   // حذف فرع فاضي فقط. لو عليه مبيعات بيرفض السيرفر ويطلب الدمج بدلاً منه.
   const removeBranch = useApiMutation<{ id: string }>("DELETE", (b) => `/org/branches/${b.id}`, {
     invalidate: ["/org", "/ws/branches", "/insights/dashboard"],
@@ -215,7 +221,14 @@ function BranchesCard({ org, owner }: { org: OrgFull; owner: boolean }) {
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 {br.opened_at && <Badge>{tx("since", "من")} <span className="num">{date(br.opened_at, locale, { month: "short", year: "numeric" })}</span></Badge>}
-                {owner && org.branches.length > 1 && !merging && !asking && (
+                {owner && !merging && !asking && !editing && (
+                  <button onClick={() => setEditing({ id: br.id, name: br.name, name_ar: br.name_ar || "", city: br.city, area: br.area || "" })}
+                    className="rounded p-1.5 text-ink-3 transition hover:bg-sand hover:text-ink"
+                    title={tx("Rename this branch", "غيّر اسم هالفرع")}>
+                    <Pencil size={14} />
+                  </button>
+                )}
+                {owner && org.branches.length > 1 && !merging && !asking && !editing && (
                   <>
                     <button onClick={() => { setMerging(br.id); setMergeInto(""); }}
                       className="rounded p-1.5 text-ink-3 transition hover:bg-sand hover:text-ink"
@@ -231,6 +244,18 @@ function BranchesCard({ org, owner }: { org: OrgFull; owner: boolean }) {
                 )}
               </div>
             </div>
+            {editing?.id === br.id && (
+              <form className="mt-3 space-y-3 rounded-lg border border-line bg-paper-2/70 p-3"
+                onSubmit={(e) => { e.preventDefault(); if (editing.name.trim()) rename.mutate({ name: editing.name.trim(), name_ar: editing.name_ar.trim() || null, city: editing.city, area: editing.area.trim() || null }); }}>
+                <Field label={tx("Name (English)", "الاسم (إنجليزي)")}><Input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} required dir="auto" /></Field>
+                <Field label={tx("Name (Arabic)", "الاسم (عربي)")}><Input value={editing.name_ar} onChange={(e) => setEditing({ ...editing, name_ar: e.target.value })} dir="rtl" /></Field>
+                <Field label={tx("Area / street", "المنطقة / الشارع")}><Input value={editing.area} onChange={(e) => setEditing({ ...editing, area: e.target.value })} /></Field>
+                <div className="flex gap-2">
+                  <Button type="submit" size="sm" loading={rename.isPending} disabled={!editing.name.trim()}>{tx("Save", "احفظ")}</Button>
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(null)}>{tx("Cancel", "إلغاء")}</Button>
+                </div>
+              </form>
+            )}
             {asking === br.id && (
               <div role="alertdialog" aria-label={tx("Delete this branch", "احذف هالفرع")} className="mt-3 rounded-lg border border-danger/25 bg-paper-2/70 p-3">
                 <p className="text-[12.5px] text-ink-2">

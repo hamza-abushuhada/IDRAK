@@ -930,6 +930,16 @@ class FileFingerprints(unittest.IsolatedAsyncioTestCase):
         bad["columns"]["qty"]["field"] = "salary"                    # a field Idrak no longer has
         self.assertIsNone(learning.apply_file_memory(h, rows, bad))
 
+    def test_a_saved_stock_quantity_column_is_read_as_stock_again(self):
+        h, rows = ["Item", "Stock Quantity"], [["Rice", "5"], ["Tea", "7"]]
+        def saved(**more):
+            return {"columns": {**{learning.header_key(c): {"field": f, "fit": 1.0} for c, f in {"Item": "product", "Stock Quantity": "quantity", **more}.items()}}}
+        out, _ = learning.apply_file_memory(h, rows, saved())
+        self.assertEqual((out["Stock Quantity"]["field"], out["Stock Quantity"]["review"]), ("stock", True))
+        # A sales file's own answer stands.
+        out, _ = learning.apply_file_memory(h + ["Date"], [r + ["2026-06-01"] for r in rows], saved(Date="date"))
+        self.assertEqual((out["Stock Quantity"]["field"], out["Stock Quantity"]["review"]), ("quantity", False))
+
     async def test_nothing_personal_in_file_memory(self):
         h = ["Item", "Phone", "Email"]
         rows = _rows(ITEMS, PHONES, [f"user{i}@gmail.com" for i in range(8)])

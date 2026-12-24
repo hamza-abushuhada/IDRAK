@@ -106,7 +106,7 @@ function Total({ d }: { d?: Leaks }) {
           </p>
         </div>
         <div className="p-6">
-          <p className="mb-3 text-[13px] text-ink-3">{tx(`${d.items.length} findings · monthly leak by type`, `${d.items.length} ملاحظة · التسريب الشهري حسب النوع`)}</p>
+          <p className="mb-3 text-[13px] text-ink-3">{tx(`${d.items.length} ${d.items.length === 1 ? "finding" : "findings"} · monthly leak by type`, `${d.items.length} ملاحظة · التسريب الشهري حسب النوع`)}</p>
           {byKind.length ? (
             <ul className="space-y-3">
               {byKind.map(([k, v]) => (

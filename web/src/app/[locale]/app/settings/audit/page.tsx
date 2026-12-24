@@ -15,6 +15,7 @@ const ACTIONS: Record<string, [string, string]> = {
   "org.created": ["Business created", "انعمل المشروع"],
   "settings.updated": ["Settings changed", "تغيّرت الإعدادات"],
   "branch.created": ["Branch added", "انضاف فرع"],
+  "branch.renamed": ["Branch renamed", "تغيّر اسم فرع"],
   "team.invited": ["Invited a teammate", "دعوة عضو"],
   "team.joined": ["Joined the team", "انضم للفريق"],
   "team.role_changed": ["Role changed", "تغيّرت صلاحية"],

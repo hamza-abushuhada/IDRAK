@@ -99,7 +99,7 @@ export default function RunPage() {
   async function undo() {
     setBusy("undo");
     try {
-      const res = await api<{ sales_removed: number; customers_removed: number; products_removed: number; employees_removed?: number; categories_removed?: number }>(`/data/runs/${id}/undo`, { method: "POST" });
+      const res = await api<{ sales_removed: number; customers_removed: number; products_removed: number; employees_removed?: number; categories_removed?: number; branches_removed?: number }>(`/data/runs/${id}/undo`, { method: "POST" });
       setResult(null);
       setAskUndo(false);
       refresh();
@@ -107,6 +107,7 @@ export default function RunPage() {
       const extra = [
         res.employees_removed ? tx(`${res.employees_removed} staff`, `${res.employees_removed} موظف`) : "",
         res.categories_removed ? tx(`${res.categories_removed} categories`, `${res.categories_removed} فئة`) : "",
+        res.branches_removed ? tx(`${res.branches_removed} ${res.branches_removed === 1 ? "branch" : "branches"}`, `${res.branches_removed} فرع`) : "",
       ].filter(Boolean).map((x) => tx(`, ${x}`, `، ${x}`)).join("");
       toast(tx("Import undone", "تم التراجع عن الاستيراد"), tx(`Removed: ${res.sales_removed} sales, ${res.customers_removed} customers, ${res.products_removed} products${extra}`, `انحذف: ${res.sales_removed} عملية بيع، ${res.customers_removed} زبون، ${res.products_removed} صنف${extra}`), "info");
     } catch (e) {
@@ -247,7 +248,7 @@ export default function RunPage() {
         })()}
         {(() => {
           const created = result?.branches_created ?? r?.stats.branches_created ?? [];
-          if (!created.length) return null;
+          if (!created.length || !imported) return null;
           return (
             <div className="border-t border-sky/30 bg-sky/10 px-6 py-3 text-[13.5px] text-ink">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-2">

@@ -126,6 +126,42 @@ class DeletingABranch(Shop):
         self.assertFalse(await self.pool.fetchval("select exists(select 1 from branches where id=$1)", self.spare))
 
 
+class RenamingABranch(Shop):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.b = str(await self.pool.fetchval("insert into branches(org_id,name) values($1,'Wst') returning id", self.org))
+        await self.pool.execute("insert into auth.users(id) values($1) on conflict do nothing", self.ctx.user.id)
+
+    async def rules(self):
+        return {r["match_value"]: r["replace_value"] for r in await self.pool.fetch(
+            "select match_value, replace_value from cleaning_rules where org_id=$1 and column_kind='branch'", self.org)}
+
+    async def test_the_old_name_still_finds_it(self):
+        await self.pool.execute("insert into cleaning_rules(org_id,column_kind,match_value,replace_value) values($1,'branch','W.','Wst'),($1,'branch','West','Wst')", self.org)
+        await me.rename_branch(self.b, me.BranchIn(name=" West ", name_ar="الغربي"), self.ctx)
+        row = await self.pool.fetchrow("select name, name_ar from branches where id=$1", uuid.UUID(self.b))
+        self.assertEqual(tuple(row), ("West", "الغربي"))
+        self.assertEqual(await self.rules(), {"W.": "West", "Wst": "West"})
+
+    async def test_two_branches_cannot_end_up_with_one_name(self):
+        await self.pool.execute("insert into branches(org_id,name,name_ar) values($1,'Khalda','خلدا')", self.org)
+        for name in ("Khalda", "فرع خلدا"):
+            with self.assertRaises(HTTPException) as e:
+                await me.rename_branch(self.b, me.BranchIn(name=name), self.ctx)
+            self.assertEqual(e.exception.status_code, 409)
+        for name, status, bid in (("  ", 422, self.b), ("New", 404, str(uuid.uuid4()))):
+            with self.assertRaises(HTTPException) as e:
+                await me.rename_branch(bid, me.BranchIn(name=name), self.ctx)
+            self.assertEqual(e.exception.status_code, status)
+
+    async def test_another_shop_cannot_rename_it(self):
+        other = await self.pool.fetchval("insert into organizations(name) values('Other') returning id")
+        theirs = await self.pool.fetchval("insert into branches(org_id,name) values($1,'Theirs') returning id", other)
+        with self.assertRaises(HTTPException) as e:
+            await me.rename_branch(str(theirs), me.BranchIn(name="Mine"), self.ctx)
+        self.assertEqual(e.exception.status_code, 404)
+
+
 class ACutOffLink(Shop):
     async def test_the_database_error_is_the_one_we_answer(self):
         with self.assertRaises(DataError) as e:

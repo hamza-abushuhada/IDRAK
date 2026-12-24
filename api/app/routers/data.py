@@ -2143,6 +2143,8 @@ async def undo_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
         await _remove_imported_purchases(c, ctx.org_id, st)
         # The staff and categories it created go too: an undone test file left its cashier on the staff count.
         made = await _undo_staff_and_categories(c, ctx.org_id, run)
+        # And its branches: the page promised that what the file added is removed.
+        made["branches_removed"] = await branch_upkeep.remove_unused(c, ctx.org_id, st.get("branch_ids_created") or [])
         await c.execute("update cleaning_runs set status='reverted', reverted_at=now() where id=$1", run_id)
         await c.execute("update uploads set status='cleaned', imported_rows=0 where id=$1", run["upload_id"])
     db.cache_clear()
