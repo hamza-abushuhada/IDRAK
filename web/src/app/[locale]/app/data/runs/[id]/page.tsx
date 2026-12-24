@@ -301,7 +301,9 @@ export default function RunPage() {
             {flags.map((f) => (
               <Card key={f.key} className="p-4">
                 <p className="flex items-center gap-2 font-medium text-ink"><AlertTriangle size={16} className="text-saffron" />{tx(f.title_en, f.title_ar)} <span className="num text-ink-3">· {f.count}</span></p>
-                <p className="mt-1 text-[12.5px] text-ink-3">{tx("Idrak won't guess these. Fix them in the before/after grid or at the source.", "إدراك ما بيخمّن هدول. صلّحهم من جدول قبل/بعد أو من المصدر.")}</p>
+                <p className="mt-1 text-[12.5px] text-ink-3">{f.key === "negative_qty"
+                  ? tx("Imported as returns and kept apart from your sales. Fix one only if it wasn't a return.", "بينحسبوا مرتجعات، منفصلين عن مبيعاتك. صلّح بس اللي ما كان مرتجع.")
+                  : tx("Idrak won't guess these. Fix them in the before/after grid or at the source.", "إدراك ما بيخمّن هدول. صلّحهم من جدول قبل/بعد أو من المصدر.")}</p>
                 <div className="mt-3 flex flex-wrap gap-1.5">{f.examples.map((e, k) => <span key={k} className="rounded bg-saffron-soft px-1.5 py-0.5 font-mono text-[12px] text-[#8a5d0e]">{e.column}: {e.before || "∅"}</span>)}</div>
               </Card>
             ))}

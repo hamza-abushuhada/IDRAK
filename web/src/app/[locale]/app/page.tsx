@@ -58,7 +58,7 @@ function DashboardScreen() {
     ? tx(`vs the ${(d?.range.days ?? 0)} days before`, `مقارنة بالـ ${d?.range.days ?? 0} يوم اللي قبل`)
     : tx(`vs previous ${days} days`, `مقارنة بالـ ${days} يوم اللي قبل`);
 
-  const rangeLabel = d ? `${date(d.range.start, locale, { day: "numeric", month: "short" })} – ${date(d.range.end, locale)}` : "";
+  const rangeLabel = d ? `${date(d.range.start, locale, d.range.start.slice(0, 4) === d.range.end.slice(0, 4) ? { day: "numeric", month: "short" } : undefined)} – ${date(d.range.end, locale)}` : "";
   const branchName = branch ? nm(orgQ.data?.branches.find((b) => b.id === branch)?.name, orgQ.data?.branches.find((b) => b.id === branch)?.name_ar) : null;
 
   return (
