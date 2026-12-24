@@ -13,7 +13,7 @@ import { BackLink, DetailSkeleton, KV, SEGMENT_TONE, useHref } from "@/component
 type Customer = {
   id: string; full_name: string; full_name_ar: string | null; phone: string | null; email: string | null; gender: string | null; city: string | null; area: string | null;
   loyalty_card: string | null; loyalty_points: number | null; first_seen: string | null; first_visit?: string | null;
-  sales: { id: string; invoice_number: string; sold_at: string; total: number; branch: string | null }[];
+  sales: { id: string; invoice_number: string; sold_at: string; total: number; branch: string | null; branch_ar: string | null; }[];
   favorites: { name: string; name_ar: string | null; q: number; rev: number }[];
   monthly: { m: string; rev: number; n: number }[];
 };
@@ -57,7 +57,7 @@ export default function CustomerDetail() {
   const saleCols: Col<Customer["sales"][number]>[] = [
     { key: "invoice_number", label: tx("Invoice", "الفاتورة"), render: (s) => <span className="num font-medium">{s.invoice_number}</span> },
     { key: "sold_at", label: tx("Time", "الوقت"), render: (s) => <span className="num whitespace-nowrap text-ink-2">{dateTime(s.sold_at, locale)}</span> },
-    { key: "branch", label: tx("Branch", "الفرع"), render: (s) => s.branch || "—" },
+    { key: "branch", label: tx("Branch", "الفرع"), render: (s) => name(s.branch || "—", s.branch_ar) },
     { key: "total", label: tx("Total", "المجموع"), align: "end", render: (s) => <Money v={s.total} decimals={3} /> },
   ];
 

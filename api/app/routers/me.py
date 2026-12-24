@@ -209,7 +209,7 @@ async def merge_branch(branch_id: str, body: MergeBranchIn, ctx: Ctx = Depends(r
         await _follow_name(c, ctx, list(aliases), dst["name"])
     db.cache_clear()
     await db.audit(ctx.org_id, ctx.user.id, "branch.merged", "branch", branch_id,
-                   {"into": body.into, "sales": _n(moved_sales), "employees": _n(moved_emps), "goals": _n(moved_goals)})
+                   {"from": src["name"], "to": dst["name"], "sales": _n(moved_sales), "employees": _n(moved_emps), "goals": _n(moved_goals)})
     return {"ok": True, "moved": {"sales": _n(moved_sales), "employees": _n(moved_emps), "goals": _n(moved_goals)}}
 
 

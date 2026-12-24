@@ -12,7 +12,7 @@ import { Badge, Empty } from "@/components/ui";
 import { BackLink, DetailSkeleton, KV, useHref } from "@/components/workspace/common";
 import { listMargin } from "@/components/workspace/products";
 
-type Purchase = { id: string; po_number: string; ordered_at: string; received_at: string | null; status: string; total: number; branch: string | null; emailed_at: string | null };
+type Purchase = { id: string; po_number: string; ordered_at: string; received_at: string | null; status: string; total: number; branch: string | null; branch_ar: string | null; emailed_at: string | null };
 type Supplier = {
   id: string; name: string; name_ar: string | null; contact_name: string | null; phone: string | null; email: string | null; payment_terms_days: number | null; category: string | null;
   purchases: Purchase[];
@@ -67,7 +67,7 @@ export default function SupplierDetail() {
     { key: "po_number", label: tx("PO", "رقم الطلبية"), render: (p) => <span className="num font-medium">{p.po_number}</span> },
     { key: "ordered_at", label: tx("Ordered", "تاريخ الطلب"), render: (p) => <span className="num whitespace-nowrap">{date(p.ordered_at, locale)}</span> },
     { key: "received_at", label: tx("Received", "تاريخ الاستلام"), render: (p) => <span className="num whitespace-nowrap text-ink-2">{date(p.received_at, locale)}</span> },
-    { key: "branch", label: tx("Branch", "الفرع"), render: (p) => p.branch || "—" },
+    { key: "branch", label: tx("Branch", "الفرع"), render: (p) => name(p.branch || "—", p.branch_ar) },
     { key: "status", label: tx("Status", "الحالة"), render: (p) => { const m = PO_STATUS[p.status as keyof typeof PO_STATUS]; return <Badge tone={m?.tone}>{m ? tx(m.en, m.ar) : p.status}</Badge>; } },
     { key: "total", label: tx("Total", "المجموع"), align: "end", render: (p) => <Money v={p.total} /> },
   ];

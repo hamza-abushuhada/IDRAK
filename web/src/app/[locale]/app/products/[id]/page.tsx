@@ -24,7 +24,7 @@ type Product = {
   cost: number; price: number; tax_rate: number; reorder_level: number; is_perishable: boolean; shelf_life_days: number | null; is_active: boolean;
   category: string | null; category_ar: string | null; supplier: string | null; supplier_id: string | null;
   stock: { branch: string; branch_ar: string | null; quantity: number }[];
-  batches: { branch: string; quantity: number; expiry_date: string }[];
+  batches: { branch: string; branch_ar: string | null; quantity: number; expiry_date: string }[];
   weekly: { w: string; q: number; rev: number | null; cost: number | null; price: number | null }[];
   aliases: { alias: string; source: string }[];
   forecast: {
@@ -136,11 +136,11 @@ export default function ProductDetail() {
     <div>
       <BackLink href={href("/app/products")}>{tx("All products", "كل الأصناف")}</BackLink>
       <PageHeader
-        eyebrow={<>{name(p.category, p.category_ar)}{p.sku && <span className="num ms-2 normal-case tracking-normal text-ink-3">{p.sku}</span>}</>}
+        eyebrow={<>{name(p.category, p.category_ar)}{p.sku && <> <span className="num ms-1 normal-case tracking-normal text-ink-3">{p.sku}</span></>}</>}
         title={name(p.name, p.name_ar)}
         subtitle={<>
           {[p.brand, p.size].filter(Boolean).join(" · ")}
-          {p.supplier && <> · {tx("Supplier", "المورد")}: {p.supplier_id ? <LinkCell href={href(`/app/suppliers/${p.supplier_id}`)}>{p.supplier}</LinkCell> : p.supplier}</>}
+          {p.supplier && <>{(p.brand || p.size) && " · "}{tx("Supplier", "المورد")}: {p.supplier_id ? <LinkCell href={href(`/app/suppliers/${p.supplier_id}`)}>{p.supplier}</LinkCell> : p.supplier}</>}
           {p.is_perishable && <Badge tone="saffron" className="ms-2">{tx("Perishable", "بيخرب")}</Badge>}
           {!p.is_active && <Badge className="ms-2">{tx("Inactive", "موقوف")}</Badge>}
         </>}
@@ -229,7 +229,7 @@ export default function ProductDetail() {
                 const d = daysUntil(b.expiry_date);
                 return (
                   <li key={i} className="flex items-center justify-between gap-3 px-5 py-2.5 text-[13.5px]">
-                    <div><span className="num text-ink">{date(b.expiry_date, locale)}</span><span className="block text-[12px] text-ink-3">{b.branch} · <N v={b.quantity} /> {tx("units", "حبة")}</span></div>
+                    <div><span className="num text-ink">{date(b.expiry_date, locale)}</span><span className="block text-[12px] text-ink-3">{name(b.branch, b.branch_ar)} · <N v={b.quantity} /> {tx("units", "حبة")}</span></div>
                     {d !== null && <Badge tone={d < 0 ? "danger" : d <= 14 ? "saffron" : "neutral"}>{d < 0 ? tx("Expired", "منتهي") : tx(`${d} days`, `${d} يوم`)}</Badge>}
                   </li>
                 );

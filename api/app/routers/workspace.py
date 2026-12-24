@@ -124,7 +124,7 @@ async def product(pid: str, ctx: Ctx = Depends(require("view_sales"))):
     if not p:
         raise HTTPException(404)
     p["stock"] = await db.fetch("""select b.name branch, b.name_ar branch_ar, il.quantity from inventory_levels il join branches b on b.id=il.branch_id where il.product_id=$1""", pid)
-    p["batches"] = await db.fetch("""select b.name branch, ib.quantity, ib.expiry_date from inventory_batches ib join branches b on b.id=ib.branch_id where ib.product_id=$1 order by expiry_date""", pid)
+    p["batches"] = await db.fetch("""select b.name branch, b.name_ar branch_ar, ib.quantity, ib.expiry_date from inventory_batches ib join branches b on b.id=ib.branch_id where ib.product_id=$1 order by expiry_date""", pid)
     p["weekly"] = await db.fetch(f"""select date_trunc('week', amman_date(s.sold_at))::date w, sum(si.quantity*{N.SIGN}) q, sum({N.NET_LINE}*{N.SIGN}) rev,
         avg(si.unit_cost) filter (where s.status='completed' and {N.KNOWN_COST}) cost, avg({N.UNIT_NET}) filter (where s.status='completed') price
         from sale_items si join sales s on s.id=si.sale_id join {N.line_gross("$2")} lg on lg.sale_id=si.sale_id
@@ -175,7 +175,7 @@ async def customer(cid: str, ctx: Ctx = Depends(require("view_sales"))):
     c = await db.fetchrow("select * from customers where id=$1 and org_id=$2", cid, ctx.org_id)
     if not c:
         raise HTTPException(404)
-    c["sales"] = await db.fetch(f"""select s.id, s.invoice_number, s.sold_at, {N.COLLECTED} total, b.name branch from sales s left join branches b on b.id=s.branch_id
+    c["sales"] = await db.fetch(f"""select s.id, s.invoice_number, s.sold_at, {N.COLLECTED} total, b.name branch, b.name_ar branch_ar from sales s left join branches b on b.id=s.branch_id
         where s.customer_id=$1 and s.status='completed' order by s.sold_at desc limit 50""", cid)
     c["favorites"] = await db.fetch(f"""select p.name, p.name_ar, sum(si.quantity*{N.SIGN}) q, sum({N.NET_LINE}*{N.SIGN}) rev from sale_items si join sales s on s.id=si.sale_id
         join {N.line_gross("$2")} lg on lg.sale_id=si.sale_id
@@ -215,7 +215,7 @@ async def supplier(sid: str, ctx: Ctx = Depends(require("view_sales"))):
     if not s:
         raise HTTPException(404)
     _given_terms(s)
-    s["purchases"] = await db.fetch("""select pu.id, pu.po_number, pu.ordered_at, pu.received_at, pu.status, pu.total, b.name branch, pu.emailed_at
+    s["purchases"] = await db.fetch("""select pu.id, pu.po_number, pu.ordered_at, pu.received_at, pu.status, pu.total, b.name branch, b.name_ar branch_ar, pu.emailed_at
         from purchases pu left join branches b on b.id=pu.branch_id where pu.supplier_id=$1 order by ordered_at desc limit 40""", sid)
     s["products"] = await db.fetch("select id, name, name_ar, cost, price, tax_rate from products where supplier_id=$1 order by name", sid)
     s["cost_trend"] = await db.fetch("""select date_trunc('month', pu.ordered_at)::date m, sum(pi.line_total)/nullif(sum(pi.quantity),0) avg_cost
