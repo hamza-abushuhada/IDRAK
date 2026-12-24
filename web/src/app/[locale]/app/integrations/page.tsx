@@ -469,6 +469,11 @@ function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onCl
                 {" · "}{tx(`${conn.sync_count} syncs`, `${conn.sync_count} مزامنة`)}
                 {!!conn.open_errors && <> · <span className="text-danger">{tx(`${conn.open_errors} records need review`, `${conn.open_errors} سجلّ يحتاج مراجعة`)}</span></>}
               </p>
+              {/* The shop answers again, but the merchant still has to approve access: say so,
+                  or "passed" beside "needs reconnection" reads as a contradiction. */}
+              {t === true && conn.status_detail?.state === "needs_reconnection" && <p className="mt-1 text-[12px] text-ink-2">
+                {tx("This system can be reached again. Connect it again below to restart updates.", "صار في وصول لهذا النظام. أعد ربطه من تحت لترجع التحديثات.")}
+              </p>}
               {conn.history_from && <p className="mt-1 text-[12px] text-ink-2">
                 {tx(`${conn.provider_name} shares this account's sales from ${date(conn.history_from, tx.locale)}. For older sales, upload a file in Data hub.`,
                     `${conn.provider_name_ar || conn.provider_name} بيشارك مبيعات هالحساب من ${date(conn.history_from, tx.locale)}. للمبيعات الأقدم، ارفع ملف من مركز البيانات.`)}

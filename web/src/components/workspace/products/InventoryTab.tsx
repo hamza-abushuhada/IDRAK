@@ -38,12 +38,13 @@ export default function InventoryTab() {
   const all = useApiQuery<ProductsResp>("/ws/products");
 
   const totals = useMemo(() => {
-    const t = { value: 0, tracked: 0, untracked: 0, low: 0, dead: 0, expiring: 0, deadValue: 0 };
+    const t = { value: 0, tracked: 0, untracked: 0, uncosted: 0, low: 0, dead: 0, expiring: 0, deadValue: 0 };
     for (const p of all.data?.items || []) {
       const f = productFlags(p);
       if (p.stock_known === false) t.untracked++;
       else {
         t.tracked++;
+        if (p.cost_known === false && p.stock > 0) t.uncosted++;
         t.value += Math.max(0, p.stock) * p.cost;
         if (f.dead) t.deadValue += Math.max(0, p.stock) * p.cost;
       }
@@ -87,7 +88,9 @@ export default function InventoryTab() {
     { key: "sold30", label: tx("Sold 30d", "مبيع 30 يوم"), align: "end", render: (p) => <N v={p.sold30} /> },
     {
       key: "value", label: tx("Value at cost", "القيمة بالكلفة"), align: "end",
-      render: (p) => p.stock_known === false ? <span className="text-ink-3">—</span> : <Money v={Math.max(0, p.stock) * p.cost} />,
+      render: (p) => p.stock_known === false ? <span className="text-ink-3">—</span>
+        // Goods on the shelf whose cost nobody recorded are not worth nothing.
+        : p.cost_known === false ? <span className="text-[12px] text-ink-3">{tx("no cost", "بلا تكلفة")}</span> : <Money v={Math.max(0, p.stock) * p.cost} />,
     },
     { key: "next_expiry", label: tx("Next expiry", "أقرب انتهاء"), render: (p) => p.next_expiry ? <span className="num whitespace-nowrap">{date(p.next_expiry, locale)}</span> : <span className="text-ink-3">—</span> },
     {
@@ -112,8 +115,8 @@ export default function InventoryTab() {
         {all.data ? (
           <>
             <Stat tone="terra" label={tx("Stock value at cost", "قيمة المخزون بالكلفة")} value={<Money v={totals.value} compact />}
-              hint={tx(`${num(totals.tracked)} tracked products${totals.untracked ? ` · ${num(totals.untracked)} with no stock count` : ""}`,
-                       `${num(totals.tracked)} صنف عليه جرد${totals.untracked ? ` · ${num(totals.untracked)} بدون جرد` : ""}`)} />
+              hint={tx(`${num(totals.tracked)} tracked products${totals.untracked ? ` · ${num(totals.untracked)} with no stock count` : ""}${totals.uncosted ? ` · ${num(totals.uncosted)} with no cost, left out` : ""}`,
+                       `${num(totals.tracked)} صنف عليه جرد${totals.untracked ? ` · ${num(totals.untracked)} بدون جرد` : ""}${totals.uncosted ? ` · ${num(totals.uncosted)} بلا تكلفة ومش محسوبة` : ""}`)} />
             <Stat label={tx("At or below reorder level", "وصلت حد إعادة الطلب")} value={<span className={totals.low ? "text-danger" : ""}><N v={totals.low} /></span>}
               hint={tx("order these before they run out", "اطلبها قبل ما تخلص")} />
             <Stat label={tx("No sales in 30 days", "ما انباعت من 30 يوم")} value={<N v={totals.dead} />}
