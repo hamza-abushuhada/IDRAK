@@ -314,14 +314,7 @@ async def leaks(org_id: str) -> list[dict]:
           coalesce((select sum(si.quantity*{N.SIGN}) from sale_items si join sales s on s.id=si.sale_id
                     where si.product_id=p.id and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 60),0) sold60
         from inventory_levels il join products p on p.id=il.product_id
-        where il.org_id=$1 and il.quantity > 0
-          -- On the shelf for 60 days: known to IDRAK that long, or bought or sold that long
-          -- ago. The day the file was imported says nothing about how old the stock is.
-          and (amman_date(p.created_at) <= $2::date - 60
-               or exists (select 1 from purchase_items pi join purchases pu on pu.id=pi.purchase_id
-                          where pi.product_id=p.id and pu.org_id=$1 and amman_date(pu.ordered_at) <= $2::date - 60)
-               or exists (select 1 from sale_items si join sales s on s.id=si.sale_id
-                          where si.product_id=p.id and s.org_id=$1 and amman_date(s.sold_at) <= $2::date - 60))
+        where il.org_id=$1 and il.quantity > 0 and {N.ON_SHELF_60_DAYS}
         group by 1,2,3 having sum(il.quantity*p.cost) > 5""", org_id, end),
         db.fetch(f"""
         select p.id, p.name, p.name_ar, sum((si.unit_cost - {N.UNIT_NET})*si.quantity) loss, sum(si.quantity) qty,

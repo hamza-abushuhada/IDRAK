@@ -474,6 +474,8 @@ class StockAgeCase(MoneyCase):
         f, = await self.found('dead_stock')
         self.assertEqual(sorted(i['name'] for i in f['items']), ['Bought', 'Old'])
         self.assertEqual(f['amount_jod'], 140.0)
+        rows = await Q.slow_movers(str(self.org), await I.data_end(str(self.org)))
+        self.assertEqual(sorted(r['name'] for r in rows), ['Bought', 'Old'])     # the report agrees
 
     async def purchase(self, supplier, product, cost, *, days_ago, end=None):
         sup = await self.pool.fetchval("select id from suppliers where org_id=$1 and name=$2", self.org, supplier) or await self.pool.fetchval(
