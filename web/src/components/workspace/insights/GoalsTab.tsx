@@ -80,7 +80,7 @@ function MonthCard({ month, goals: gs, isCurrent, today: t }: { month: string; g
         <ul className="space-y-5">
           {gs.map((g) => {
             const done = g.target ? (100 * g.actual) / g.target : 0;
-            const pace = isCurrent ? (g.actual / elapsed) * dim : g.actual;
+            const pace = g.pace;
             const paceP = g.target ? (100 * pace) / g.target : 0;
             const ok = isCurrent ? pace >= g.target : g.actual >= g.target;
             const needDaily = isCurrent ? Math.max(0, (g.target - g.actual) / Math.max(1, dim - elapsed)) : 0;

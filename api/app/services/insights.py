@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import calendar
 import datetime as dt
 import math
 import statistics
@@ -113,6 +114,19 @@ async def data_end(org_id: str) -> dt.date:
         return c
     v = await db.fetchval("select max(amman_date(sold_at)) from sales where org_id=$1 and amman_date(sold_at) < amman_date(now())", org_id)
     return db.cache_set(("data_end", org_id), dt.date.fromisoformat(v) if v else today())
+
+
+def month_pace(actual: float, today_so_far: float, end: dt.date) -> float:
+    """Where a month's sales land if its finished days are a guide.
+
+    Today is left out until it is over: half a day counted as a whole one makes every
+    morning look like a bad month. One rule, for the dashboard and the Goals screen."""
+    whole = calendar.monthrange(end.year, end.month)[1]
+    if end < today():
+        return actual / end.day * whole
+    if end.day == 1:
+        return actual * whole
+    return max(actual, (actual - today_so_far) / (end.day - 1) * whole)
 
 
 def _r(x, n=3):
@@ -255,6 +269,7 @@ async def dashboard(org_id: str, days: int = 30, branch_id: str | None = None,
     q_branches = db.fetch(f"""
         select b.id, b.name, b.name_ar,
           coalesce(sum({N.NET_SALE}*{N.SIGN}) filter (where amman_date(s.sold_at) between $2 and $3),0) revenue,
+          coalesce(sum({N.NET_SALE}) filter (where s.status='completed' and amman_date(s.sold_at) between $2 and $3),0) gross_sales,
           count(*) filter (where s.status='completed' and amman_date(s.sold_at) between $2 and $3) tx,
           coalesce(sum({N.NET_SALE}*{N.SIGN}) filter (where amman_date(s.sold_at) between $4 and $5),0) prev_revenue
         from branches b left join sales s on s.branch_id=b.id and {N.COUNTED} and amman_date(s.sold_at) between $4 and $3
@@ -263,20 +278,20 @@ async def dashboard(org_id: str, days: int = 30, branch_id: str | None = None,
     q_goals = db.fetch(f"""
         select g.branch_id, b.name, b.name_ar, g.target,
           (select coalesce(sum({N.NET_SALE}*{N.SIGN}),0) from sales s where s.branch_id=g.branch_id and s.org_id=g.org_id and {N.COUNTED}
-             and amman_date(s.sold_at) between $2 and $3) actual
+             and amman_date(s.sold_at) between $2 and $3) actual,
+          (select coalesce(sum({N.NET_SALE}*{N.SIGN}),0) from sales s where s.branch_id=g.branch_id and s.org_id=g.org_id and {N.COUNTED}
+             and amman_date(s.sold_at) = amman_date(now())) today_so_far
         from goals g join branches b on b.id=g.branch_id and b.org_id=g.org_id where g.org_id=$1 and g.period_month=$2""", org_id, month, end)
     cur, prev, series, top, cats, heat, pay, branches, goals, channels = await asyncio.gather(
         kpis(start, end), kpis(pstart, pend), q_series, q_top, q_cats, q_heat, q_pay, q_branches, q_goals, q_channels)
     for b in branches:
-        b["basket"] = b["revenue"] / b["tx"] if b["tx"] else 0
+        b["basket"] = b["gross_sales"] / b["tx"] if b["tx"] else 0   # the average ticket, as in headline()
         b["growth"] = _growth(b["revenue"], b["prev_revenue"])
 
     def delta(k):
         return _growth(cur[k], prev[k])
-    import calendar
-    dim = calendar.monthrange(end.year, end.month)[1]
     for g in goals:
-        g["pace"] = g["actual"] / end.day * dim if end.day else 0
+        g["pace"] = month_pace(g["actual"], g.pop("today_so_far"), end)
     return {
         "range": {"start": start.isoformat(), "end": end.isoformat(), "days": days},
         "kpis": {k: _r(v) for k, v in cur.items()},
@@ -299,7 +314,7 @@ async def leaks(org_id: str) -> list[dict]:
           coalesce((select sum(si.quantity*{N.SIGN}) from sale_items si join sales s on s.id=si.sale_id
                     where si.product_id=p.id and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 60),0) sold60
         from inventory_levels il join products p on p.id=il.product_id
-        where il.org_id=$1 and il.quantity > 0 and p.created_at < now() - interval '60 days'
+        where il.org_id=$1 and il.quantity > 0 and {N.ON_SHELF_60_DAYS}
         group by 1,2,3 having sum(il.quantity*p.cost) > 5""", org_id, end),
         db.fetch(f"""
         select p.id, p.name, p.name_ar, sum((si.unit_cost - {N.UNIT_NET})*si.quantity) loss, sum(si.quantity) qty,
@@ -317,12 +332,12 @@ async def leaks(org_id: str) -> list[dict]:
         db.fetch("""
         select p.id, p.name, p.name_ar, b.name branch, b.name_ar branch_ar, ib.quantity, ib.expiry_date, ib.quantity*p.cost value
         from inventory_batches ib join products p on p.id=ib.product_id join branches b on b.id=ib.branch_id
-        where ib.org_id=$1 and ib.quantity>0 and ib.expiry_date <= $2::date + 14 order by ib.expiry_date""", org_id, end),
+        where ib.org_id=$1 and ib.quantity>0 and ib.expiry_date <= $2::date + 14 order by ib.expiry_date""", org_id, today()),
         db.fetch("""
         with x as (select pu.supplier_id, pi.product_id,
-                     avg(pi.unit_cost) filter (where pu.ordered_at >= ($2::date - 45)) new_c,
-                     avg(pi.unit_cost) filter (where pu.ordered_at < ($2::date - 60) and pu.ordered_at >= ($2::date - 150)) old_c,
-                     sum(pi.quantity) filter (where pu.ordered_at >= ($2::date - 45)) q
+                     avg(pi.unit_cost) filter (where amman_date(pu.ordered_at) >= $2::date - 45) new_c,
+                     avg(pi.unit_cost) filter (where amman_date(pu.ordered_at) < $2::date - 60 and amman_date(pu.ordered_at) >= $2::date - 150) old_c,
+                     sum(pi.quantity) filter (where amman_date(pu.ordered_at) >= $2::date - 45) q
                    from purchase_items pi join purchases pu on pu.id=pi.purchase_id where pu.org_id=$1 group by 1,2)
         select su.id, su.name, su.name_ar, count(*) items, avg((new_c-old_c)/old_c)*100 pct, sum((new_c-old_c)*q) extra
         from x join suppliers su on su.id=x.supplier_id where old_c > 0 and new_c > old_c * 1.04 group by 1,2,3 order by extra desc""", org_id, end),
@@ -429,7 +444,7 @@ async def leaks(org_id: str) -> list[dict]:
 
     if exp:
         val = sum(x["value"] for x in exp)
-        expired = sum(1 for x in exp if x["expiry_date"] < end.isoformat())
+        expired = sum(1 for x in exp if x["expiry_date"] < today().isoformat())
         out.append(_finding("expiring", "medium" if val < 300 else "high", val,
                             f"{len(exp)} batches expire within 14 days (JD {val:,.0f} at cost)",
                             f"{len(exp)} دفعة بتنتهي صلاحيتها خلال 14 يوم ({val:,.0f} د.أ بسعر التكلفة)",
@@ -575,7 +590,10 @@ async def forecast(org_id: str, product_id: str | None = None, category_id: str 
     mf = {k: (statistics.mean(v) / m_year if m_year else 1) for k, v in mo.items()}
     cur_mf = mf.get(end.month, 1) or 1
     ram = [v for d, v in zip(days, q) if in_ramadan(d)]
-    pre = [v for d, v in zip(days, q) if any(a - dt.timedelta(days=60) <= d < a for a, b in RAMADAN)]
+    # Only the run-up to a Ramadan this shop has traded through: the weeks before the next
+    # one have no Ramadan to be compared with yet, and would dilute the last one's.
+    lived = [(a, b) for a, b in RAMADAN if days and a <= days[-1] and b >= days[0]]
+    pre = [v for d, v in zip(days, q) if any(a - dt.timedelta(days=60) <= d < a for a, b in lived)]
     uplift = (statistics.mean(ram) / statistics.mean(pre)) if ram and pre and statistics.mean(pre) > 0 else 1.0
     resid = [v - base * wf.get(d.weekday(), 1) for d, v in normal[-56:]]
     sd = statistics.pstdev(resid) if len(resid) > 2 else base * 0.3

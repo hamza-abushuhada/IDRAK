@@ -419,6 +419,6 @@ async def slow_movers(org_id: str, anchor: dt.date, branch_id: str | None = None
                          where si.product_id=p.id and {N.COUNTED}
                            and amman_date(s.sold_at) > $2::date - $3::int),0) sold
         from inventory_levels il join products p on p.id=il.product_id
-        where il.org_id=$1 and il.quantity > 0 and p.created_at < now() - interval '60 days' {bf}
+        where il.org_id=$1 and il.quantity > 0 and {N.ON_SHELF_60_DAYS} {bf}
         group by 1,2,3 having sum(il.quantity*p.cost) > 5
         order by value desc limit {int(limit)}""", org_id, anchor, days, *ba)

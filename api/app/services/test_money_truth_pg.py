@@ -455,3 +455,117 @@ class NewCustomersCase(MoneyCase):
         # The customer report counts the same way: Old bought before the last 30 days.
         month = await Q.customer_totals(str(self.org), self.today - dt.timedelta(29), self.today)
         self.assertEqual((month['known'], month['new_customers']), (2, 1))
+
+
+class StockAgeCase(MoneyCase):
+    """How long stock has sat is read from what happened to it, not from the day its file was imported."""
+
+    async def found(self, kind):
+        db.cache_clear()
+        return [f for f in await I.leaks(str(self.org)) if f['kind'] == kind]
+
+    async def test_old_stock_from_a_file_uploaded_today_is_dead_stock(self):
+        old, bought, fresh = await self.product('Old', cost='3'), await self.product('Bought', cost='4'), await self.product('Fresh', cost='5')
+        await self.sale('o', [(old, '1', '5', '3')], days_ago=90)
+        await self.sale('f', [(fresh, '1', '8', '5')], days_ago=10)
+        await self.purchase('Dairy', bought, '4', days_ago=90)
+        for p in (old, bought, fresh):
+            await self.pool.execute("insert into inventory_levels(org_id,branch_id,product_id,quantity) values($1,$2,$3,20)", self.org, self.branch, p)
+        f, = await self.found('dead_stock')
+        self.assertEqual(sorted(i['name'] for i in f['items']), ['Bought', 'Old'])
+        self.assertEqual(f['amount_jod'], 140.0)
+        rows = await Q.slow_movers(str(self.org), await I.data_end(str(self.org)))
+        self.assertEqual(sorted(r['name'] for r in rows), ['Bought', 'Old'])     # the report agrees
+
+    async def purchase(self, supplier, product, cost, *, days_ago, end=None):
+        sup = await self.pool.fetchval("select id from suppliers where org_id=$1 and name=$2", self.org, supplier) or await self.pool.fetchval(
+            "insert into suppliers(org_id,name) values($1,$2) returning id", self.org, supplier)
+        when = dt.datetime.combine((end or self.today) - dt.timedelta(days_ago), dt.time(0, 0), dt.timezone(dt.timedelta(hours=3)))
+        pid = await self.pool.fetchval("insert into purchases(org_id,supplier_id,ordered_at) values($1,$2,$3) returning id", self.org, sup, when)
+        await self.pool.execute("insert into purchase_items(org_id,purchase_id,product_id,quantity,unit_cost,line_total) values($1,$2,$3,10,$4::numeric,$4::numeric*10)",
+                                self.org, pid, product, D(cost))
+
+    async def test_a_dear_order_on_the_first_day_of_the_window_counts(self):
+        """Midnight in Amman is still yesterday in UTC, which dropped that day's orders."""
+        p = await self.product('Milk', cost='1')
+        await self.sale('s', [(p, '1', '2', '1')], days_ago=1)
+        end = await I.data_end(str(self.org))
+        await self.purchase('Dairy', p, '1.0', days_ago=100, end=end)
+        await self.purchase('Dairy', p, '1.5', days_ago=45, end=end)
+        f, = await self.found('supplier_price')
+        self.assertEqual(f['items'][0]['extra_45d'], 5.0)      # 10 units, half a dinar more each
+
+
+    async def test_expiry_is_counted_from_today_even_when_sales_have_paused(self):
+        from app.routers.insights import _evaluate
+        p = await self.product('Milk', cost='2')
+        await self.sale('s', [(p, '1', '3', '2')], days_ago=10)
+        for days in (7, 14, 15):
+            await self.pool.execute("insert into inventory_batches(org_id,branch_id,product_id,quantity,expiry_date) values($1,$2,$3,5,$4)",
+                                    self.org, self.branch, p, self.today + dt.timedelta(days))
+        r = await _evaluate(str(self.org), {'metric': 'expiring_items', 'operator': '>', 'threshold': 0})
+        self.assertEqual((r['current'], r['triggered']), (1, True))
+        f, = await self.found('expiring')
+        self.assertEqual(f['amount_jod'], 20.0)
+
+
+class BasketsAndGoalsCase(MoneyCase):
+    async def test_a_branch_basket_is_the_average_ticket_like_the_shops(self):
+        p = await self.product('Tea', cost='1')
+        await self.sale('a', [(p, '1', '10', '1')])
+        await self.sale('b', [(p, '1', '20', '1')])
+        await self.sale('r', [(p, '1', '10', '1')], status='returned', connected=True)
+        d = await I.dashboard(str(self.org), 30)
+        card = next(b for b in d['branches'] if str(b['id']) == str(self.branch))
+        page = next(b for b in (await W.branches(ctx=self.ctx))['items'] if str(b['id']) == str(self.branch))
+        self.assertEqual((float(d['kpis']['basket']), float(card['basket']), float(page['basket'])), (15.0, 15.0, 15.0))
+
+    async def test_the_dashboard_and_the_goals_screen_expect_the_same_month(self):
+        from app.routers import insights as R
+        p = await self.product('Tea', cost='1')
+        await self.sale('a', [(p, '1', '10', '1')])
+        if self.today.day > 1:
+            await self.sale('y', [(p, '1', '90', '1')], days_ago=1)
+        await self.pool.execute("insert into goals(org_id,branch_id,period_month,target) values($1,$2,$3,500)",
+                                self.org, self.branch, self.today.replace(day=1))
+        db.cache_clear()
+        home, = (await I.dashboard(str(self.org), 30))['goals']
+        page, = await R.goals(ctx=self.ctx)
+        self.assertEqual(float(home['pace']), float(page['pace']))
+        self.assertNotIn('today_so_far', home)
+
+
+class CustomerPageCase(MoneyCase):
+    async def test_a_customer_goes_back_to_the_first_purchase_not_to_the_import(self):
+        p = await self.product('Tea', cost='1')
+        cid = await self.pool.fetchval("insert into customers(org_id,full_name,first_seen) values($1,'Dana',$2) returning id", self.org, self.today)
+        await self.sale('a', [(p, '1', '10', '1')], days_ago=200)
+        await self.sale('b', [(p, '1', '10', '1')])
+        await self.pool.execute("update sales set customer_id=$2 where org_id=$1", self.org, cid)
+        c = await W.customer(str(cid), self.ctx)
+        self.assertEqual(str(c['first_visit']), (self.today - dt.timedelta(200)).isoformat())
+
+
+class AnotherServerCopySeesTheChange(MoneyCase):
+    """Production, Dec 2026: right after an import the dashboard showed the day's figures from before it."""
+    async def test_a_change_made_elsewhere_ends_the_cached_figures(self):
+        rice = await self.product('Rice', '5')
+        await self.sale('A-1', [(rice, 1, 10, 5)])
+        self.assertEqual((await I.dashboard(self.org, 30))["kpis"]["revenue"], 10)
+        # Another copy imports: this one's cache_clear() is never called (sale() calls it, so put it back).
+        kept = dict(db._cache), dict(db._versions)
+        await self.sale('A-2', [(rice, 2, 10, 5)])
+        db._cache.update(kept[0]), db._versions.update(kept[1])
+        self.assertEqual((await I.dashboard(self.org, 30))["kpis"]["revenue"], 10)
+        await db.audit(self.org, None, "cleaning.applied", "upload", "x", {})
+        db._versions.clear()  # the two seconds a version is remembered for
+        self.assertEqual((await I.dashboard(self.org, 30))["kpis"]["revenue"], 30)
+
+    async def test_another_shops_change_leaves_these_figures_cached(self):
+        rice = await self.product('Rice', '5')
+        await self.sale('A-1', [(rice, 1, 10, 5)])
+        first = await I.dashboard(self.org, 30)
+        other = await self.pool.fetchval("insert into organizations(name,slug) values('Other','other-'||gen_random_uuid()) returning id")
+        await db.audit(other, None, "cleaning.applied", "upload", "x", {})
+        db._versions.clear()
+        self.assertIs(await I.dashboard(self.org, 30), first)

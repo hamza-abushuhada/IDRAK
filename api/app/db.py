@@ -141,18 +141,52 @@ def cache_evict(key) -> None:
 
 
 def cache_clear(prefix=None):
+    _versions.clear()
     for k in list(_cache):
         if prefix is None or (isinstance(k, tuple) and k[0] == prefix):
             _cache.pop(k, None)
 
 
+_versions: dict = {}  # org -> (asked at, version)
+_VERSION_FOR = 2.0
+
+
+async def data_version(org_id):
+    """When this business's data last changed, as the database knows it.
+
+    Each server copy keeps its own cache, so cache_clear() after an import reaches only
+    the copy that ran it; the others went on showing the figures from before the import
+    for minutes. Every import, undo, edit and sync leaves an audit row or touches its
+    connection, so the newest of those is one mark all copies can see."""
+    if _pool is None:
+        return None
+    seen = _versions.get(org_id)
+    if seen and _time.monotonic() - seen[0] < _VERSION_FOR:
+        return seen[1]
+    v = await fetchval(
+        """select greatest((select created_at from audit_log where org_id=$1 order by created_at desc limit 1),
+                           (select max(updated_at) from pos_connections where org_id=$1))""", org_id)
+    if seen and seen[1] != v:
+        for k in [k for k in _cache if org_id in k]:
+            _cache.pop(k, None)
+    if len(_versions) >= _CACHE_MAX:
+        _versions.clear()
+    _versions[org_id] = (_time.monotonic(), v)
+    return v
+
+
 def cached(ttl: float):
+    """Keep a business's answer for `ttl` seconds, or until its data changes. The
+    first argument is the business."""
     import functools
 
     def deco(fn):
         @functools.wraps(fn)
         async def wrapper(*args, **kwargs):
-            key = (fn.__name__, args, tuple(sorted(kwargs.items())))
+            org_id = args[0] if args else kwargs.get("org_id")
+            # The version is read before the work: figures worked out while an import was
+            # landing are filed under the old version and never served after it.
+            key = (fn.__name__, org_id, await data_version(org_id), args, tuple(sorted(kwargs.items())))
             hit = cache_get(key, ttl)
             if hit is not None:
                 return hit

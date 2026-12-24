@@ -27,6 +27,15 @@ LAB_FLIP = """(s.status='returned' and s.pos_connection_id is not null
 # +1 sale, -1 return document, 0 void / legacy Lab whole-order refund.
 SIGN = f"(case when s.status='completed' then 1 when s.status='returned' and not {LAB_FLIP} then -1 else 0 end)"
 
+# On the shelf for 60 days before $2: known to IDRAK that long, or bought or sold that long
+# ago. The day the file was imported says nothing about how old the stock is. The leak
+# finding and the inventory report both use it ($1 = business, p = products).
+ON_SHELF_60_DAYS = """(amman_date(p.created_at) <= $2::date - 60
+       or exists (select 1 from purchase_items api join purchases apu on apu.id=api.purchase_id
+                  where api.product_id=p.id and apu.org_id=$1 and amman_date(apu.ordered_at) <= $2::date - 60)
+       or exists (select 1 from sale_items asi join sales asa on asa.id=asi.sale_id
+                  where asi.product_id=p.id and asa.org_id=$1 and amman_date(asa.sold_at) <= $2::date - 60))"""
+
 # A product's reorder level is one number for the whole business: that is how it is
 # asked for and shown. Needs `il` (inventory_levels) and `p` (products). Comparing
 # it with a single branch's shelf made the same shop "low" on one page and not on
