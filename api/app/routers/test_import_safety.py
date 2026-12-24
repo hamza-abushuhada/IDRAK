@@ -367,7 +367,7 @@ class UndoPutsBackWhatItOverwrote(unittest.IsolatedAsyncioTestCase):
     BID = str(uuid.uuid4())
 
     def _run(self, stats):
-        return {"imported_at": data.dt.datetime(2026, 2, 1), "reverted_at": None,
+        return {"id": "r1", "imported_at": data.dt.datetime(2026, 2, 1), "reverted_at": None,
                 "upload_id": str(uuid.uuid4()), "stats": stats}
 
     async def _undo(self, stats, conn=None):
