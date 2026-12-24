@@ -176,8 +176,12 @@ class SyncPostgresTests(ConnectPostgresCase):
         await jobs.run_one()
         self.assertEqual((await self.sold_at())["2-1008"], str(copy))
         ctx = SimpleNamespace(org_id=str(self.org), user=SimpleNamespace(id=None))
-        with mock.patch.object(db, "audit", mock.AsyncMock()):
+        for branch, name in ((copy, "The copy"), (self.branch, "The original")):
+            await self.pool.execute("update branches set name=$2 where id=$1", branch, name)
+        with mock.patch.object(db, "audit", mock.AsyncMock()) as log:
             await me.merge_branch(str(copy), me.MergeBranchIn(into=str(self.branch)), ctx)
+        said = log.await_args.args[-1]
+        self.assertEqual((said["from"], said["to"]), ("The copy", "The original"), "the activity log names both branches")
         self.receipts.append(synthetic(receipt_number="2-1010", updated_at="2020-06-24T06:00:00.000Z"))
         await jobs.run_one()
         self.assertEqual(await self.sold_at(), {"old": str(self.branch), "2-1008": str(self.branch), "2-1010": str(self.branch)})
