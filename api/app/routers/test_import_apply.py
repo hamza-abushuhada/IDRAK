@@ -71,9 +71,9 @@ def mapping_of(fields: dict[str, str], entity: str | None = None) -> dict:
     return m
 
 
-async def import_rows(headers, rows, mapping, entity):
+async def import_rows(headers, rows, mapping, entity, stats=None):
     conn = FakeConn()
-    run_row = {"columns": headers, "mapping": mapping, "entity": entity, "stats": {"entity": entity},
+    run_row = {"columns": headers, "mapping": mapping, "entity": entity, "stats": {"entity": entity, **(stats or {})},
                "imported_at": None, "reverted_at": None, "upload_id": str(uuid.uuid4()), "file_name": "f.csv",
                "batch_id": None, "score_before": {"score": 50}, "score_after": {"score": 90},
                "content_hash": data.content_hash(headers, rows)}
@@ -130,6 +130,32 @@ class Sales(unittest.IsolatedAsyncioTestCase):
         fries = [p for p in self.conn.copies["products"] if p["name"] == "Fries"]
         self.assertEqual(len(fries), 1)
         self.assertEqual(fries[0]["cost"], Decimal("0.600"))
+
+
+class LeftOut(unittest.IsolatedAsyncioTestCase):
+    """What a sales import leaves out is listed row by row."""
+
+    async def test_every_row_of_a_held_receipt_is_listed_and_the_wrong_one_comes_first(self):
+        rows = [["1", "2026-01-05", "Khalda", "Zinger", "2", "3.250", "1.350", "cash", "", ""],
+                ["2", "2026-01-05", "Khalda", "Pepsi", "1", "0.500", "0.220", "cash", "", ""],
+                ["2", "2026-01-05", "Khalda", "Fries", "abc", "1.750", "0.600", "cash", "", ""],
+                ["2", "2026-01-05", "Khalda", "Zinger", "1", "3.250", "1.350", "cash", "", ""]]
+        res, conn = await import_rows(Sales.H, rows, mapping_of(Sales.FIELDS), "sales",
+                                      {"blocking_all": [[2, "Qty", "invalid_number"]]})
+        self.assertEqual([s["invoice_number"] for s in conn.copies["sales"]], ["1"])
+        left = res["skipped"]["sample"]
+        self.assertEqual([x["row"] for x in left], [2, 1, 3])
+        self.assertEqual(left[0]["reason"], "Number can't be read")
+        for waiting in left[1:]:
+            self.assertIn("row 3", waiting["reason"])
+            self.assertIn("3", waiting["reason_ar"])
+
+    async def test_a_quantity_too_large_to_read_is_reported_not_dropped_quietly(self):
+        rows = [["1", "2026-01-05", "Khalda", "Zinger", "2", "3.250", "1.350", "cash", "", ""],
+                ["1", "2026-01-05", "Khalda", "Pepsi", "250", "0.500", "0.220", "cash", "", ""]]
+        res, conn = await import_rows(Sales.H, rows, mapping_of(Sales.FIELDS), "sales")
+        self.assertEqual(conn.copies["sales"][0]["total"], Decimal("6.500"))
+        self.assertEqual([(x["row"], "250" in x["reason"]) for x in res["skipped"]["sample"]], [(1, True)])
 
 
 class Purchases(unittest.IsolatedAsyncioTestCase):

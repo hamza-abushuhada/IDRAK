@@ -1468,10 +1468,18 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 # لو أي سطر بالفاتورة عليه علم مالي (تاريخ مستقبلي/إجمالي
                 # ناقص...) نتخطّى الفاتورة كاملة مع السبب، بدل ما توقف
                 # الملف. فاتورة نصفها مشكوك فيه ما بتنستورد نصّها.
-                hit = next((blocked_reasons[row_map[ri]] for ri, _r in lines
-                            if ri < len(row_map) and row_map[ri] in blocked_reasons), None)
-                if hit:
-                    _skip(row_map[ri0], r0, hit[0], hit[1])
+                held = [(row_map[ri] if ri < len(row_map) else ri, r) for ri, r in lines]
+                wrong = [row for row, _r in held if row in blocked_reasons]
+                if wrong:
+                    # The whole receipt waits, so every row of it is listed: the ones to fix
+                    # first, then the good ones that have to come back with them. Naming only
+                    # the receipt's first row sent people to a row with nothing wrong in it,
+                    # and re-uploading "just the fixed rows" lost the rest of the receipt.
+                    for row, r in sorted(held, key=lambda x: x[0] not in blocked_reasons):
+                        why = blocked_reasons.get(row) or (
+                            f"Nothing wrong here: it waits with row {wrong[0] + 1} of the same receipt",
+                            f"ما فيه غلط، بس ناطر مع الصف {wrong[0] + 1} من نفس الفاتورة")
+                        _skip(row, r, why[0], why[1])
                     continue
                 try:
                     inv = g(r0, "invoice_number")
@@ -1553,6 +1561,11 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                             ret_total += rlt
                             continue
                         if not name or q is None or q <= 0 or q > 200:
+                            if name and q:
+                                # Left out of the receipt's total, so it's said out loud.
+                                _skip(row_map[_ri] if _ri < len(row_map) else _ri, r,
+                                      f"Quantity {q:g} is outside what Idrak reads on one row (200 at most)",
+                                      f"الكمية {q:g} برّا الحد اللي بيقرأه إدراك بالصف الواحد (200 بالكثير)")
                             continue
                         if p is None and t is not None:
                             p = t / q
@@ -2248,7 +2261,9 @@ async def skipped_csv(run_id: str, ctx: Ctx = Depends(require("view_dashboard"))
     w.writerow(["row_index", "reason_ar", "reason_en", *cols])
     for it in items:
         data = it.get("data") or {}
-        w.writerow([it.get("row", ""), it.get("reason_ar", ""), it.get("reason", ""),
+        # Numbered like the screen: the first row under the headers is 1.
+        row = it.get("row")
+        w.writerow([row + 1 if isinstance(row, int) else "", it.get("reason_ar", ""), it.get("reason", ""),
                     *(data.get(c, "") for c in cols)])
     buf.seek(0)
     fn = (run["fn"] or "import").rsplit(".", 1)[0]

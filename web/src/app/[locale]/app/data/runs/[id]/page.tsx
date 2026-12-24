@@ -82,7 +82,7 @@ export default function RunPage() {
       qc.invalidateQueries();
       const sk = res.skipped?.count || 0;
       toast(tx("Clean data imported", "تم استيراد البيانات النظيفة"),
-        sk ? tx(`${sk} rows were skipped — download the list to fix and re-upload`,
+        sk ? tx(`${sk} rows were left out. Download the list to fix them`,
                 `انتخطّى ${sk} صفّ — نزّل القائمة وصلحها وارفعها مرة ثانية`)
            : tx(`Idrak learned ${res.learned_rules} new rules`, `إدراك تعلّم ${res.learned_rules} قاعدة جديدة`));
     } catch (e) {
@@ -224,9 +224,9 @@ export default function RunPage() {
             <div className="border-t border-saffron/40 bg-saffron/10 px-6 py-3 text-[13.5px] text-ink">
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                 <AlertTriangle size={15} className="text-saffron" />
-                <span className="font-medium">{tx(`${sk} rows were skipped`, `انتخطّى ${sk} صفّ`)}</span>
-                <span className="text-ink-3">{tx("The clean rows were imported. Download the list below, fix the issues, and re-upload just the fixed rows.",
-                                                "الصفوف السليمة انستوردت. نزّل القائمة تحت، صلّح الأخطاء، وارفع بس الصفوف المصلّحة.")}</span>
+                <span className="font-medium">{tx(`Left out: ${sk} ${sk === 1 ? "row" : "rows"}`, `صفوف ما انستوردت: ${sk}`)}</span>
+                <span className="text-ink-3">{tx("Everything else was imported. A receipt with an unreadable row waits as a whole, so its total is never short. Download the list, fix the marked rows, and upload the whole list again.",
+                                                "الباقي كله انستورد. الفاتورة اللي فيها صف مش مقروء بتستنى كلها، عشان ما ينقص مجموعها. نزّل القائمة، صلّح الصفوف المعلّمة، وارفع القائمة كلها مرة ثانية.")}</span>
                 <button onClick={async () => {
                   try { await downloadFile(`/data/runs/${id}/skipped.csv`, `skipped_${id.slice(0, 8)}.csv`); }
                   catch (e) { toast(tx("Couldn't download", "ما قدرنا ننزّل"), (e as Error).message, "error"); }
