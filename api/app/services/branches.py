@@ -148,6 +148,25 @@ async def linked_stores(c, org_id: str, branch_id: str) -> int:
     return await c.fetchval(f"select count(*) from {_LINKS} where pc.org_id=$1 and m.branch=$2", org_id, str(branch_id))
 
 
+async def remove_unused(c, org_id: str, ids: list[str]) -> int:
+    """Delete these branches where nothing at all points at them, a connected store included."""
+    gone = 0
+    for bid in ids:
+        if await linked_stores(c, org_id, bid):
+            continue
+        gone += await c.fetchval("""
+            with d as (delete from branches b where b.org_id=$1 and b.id=$2
+                and not exists (select 1 from sales where branch_id=b.id)
+                and not exists (select 1 from purchases where branch_id=b.id)
+                and not exists (select 1 from employees where branch_id=b.id)
+                and not exists (select 1 from inventory_levels where branch_id=b.id)
+                and not exists (select 1 from inventory_batches where branch_id=b.id)
+                and not exists (select 1 from goals where branch_id=b.id)
+                and not exists (select 1 from alert_rules where branch_id=b.id) returning 1)
+            select count(*) from d""", org_id, bid)
+    return gone
+
+
 async def move_links(c, org_id: str, source: str, target: str) -> None:
     """A merged branch's store, stock authority and alerts follow it to the target.
 

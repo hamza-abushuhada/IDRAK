@@ -1127,6 +1127,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
         file_costs = {k: sorted(v)[len(v) // 2] for k, v in by_name.items()}
     # الفروع اللي أنشأها الاستيراد تلقائياً (اسم الفرع ظهر بالملف وما كان موجود).
     branches_created: list[str] = []
+    branch_ids: list[str] = []
     # المرتجعات (كمية سالبة) لا تُستورد: قيمتها سالبة وتقلب الإيراد والربح،
     # والمحل يحتاج يشوفها بحسابه على حدة. نعدّها ونبلّغ عنها بصراحة.
     returns = {"lines": 0, "invoices": 0, "value": Decimal("0")}
@@ -1282,6 +1283,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 return branches[k]
             bid = await c.fetchval(
                 "insert into branches(org_id,name) values($1,$2) returning id", ctx.org_id, name)
+            branch_ids.append(str(bid))
             branches[k] = bid
             branches_created.append(name)
             return bid
@@ -1972,6 +1974,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                  "old_batches": stats.get("old_batches", []), "batches_written": stats.get("batches_written", []),
                                  "employees_created": employees_created, "categories_created": categories_created,
                                  "employee_ids_created": employee_ids, "category_ids_created": category_ids,
+                                 "branch_ids_created": branch_ids,
                                  "returns": {"lines": returns["lines"], "invoices": returns["invoices"],
                                              "value": float(returns["value"]), "imported": True}})
         await c.execute("update uploads set status='imported', imported_rows=$2 where id=$1", upload_id, imported)
@@ -2171,34 +2174,11 @@ async def delete_upload(upload_id: str, ctx: Ctx = Depends(require("upload_data"
     if not exists:
         raise HTTPException(404, "Upload not found")
     batch_id = exists["batch_id"]
-    # نقرأ أسماء الفروع/الموظفين/الفئات اللي أنشأها هذا الاستيراد قبل ما
-    # ينحذف سجلّ التنظيف (بينحذف مع الملف). بدونها كانت تبقى معلّقة
-    # بصفحات الفروع والموظفين والأصناف بعد حذف الملف.
-    run_stats = await db.fetchval(
-        "select stats from cleaning_runs where upload_id=$1 and org_id=$2 order by started_at desc limit 1",
-        upload_id, ctx.org_id) or {}
-    made_branches = [b for b in (run_stats.get("branches_created") or []) if b]
-    made_emps = [e for e in (run_stats.get("employees_created") or []) if e]
-    made_cats = [c for c in (run_stats.get("categories_created") or []) if c]
-    # ملفات قديمة (رُفعت قبل ما نسجّل هذه الأسماء): نستخرجها من بيانات
-    # الملف نفسه. بدونها تبقى فروع وموظفون معلّقون للأبد بعد الحذف.
-    if not (made_branches and made_emps):
-        raw = await db.fetchval("select raw_rows from upload_data where upload_id=$1", upload_id)
-        cols = exists["columns"] or []
-        m = exists["mapping"] or {}
-        idx = {field: i for i, h in enumerate(cols) if (field := (m.get(h) or {}).get("field"))}
-        def _names(field):
-            i = idx.get(field)
-            if i is None or not raw:
-                return []
-            return sorted({str(r[i]).strip() for r in raw
-                           if i < len(r) and r[i] not in (None, "")})
-        if not made_branches:
-            made_branches = _names("branch")
-        if not made_emps:
-            made_emps = _names("cashier")
-        if not made_cats:
-            made_cats = _names("category")
+    # Read before the run is deleted with its file: it says what the import created.
+    run = await db.fetchrow(
+        "select id, stats from cleaning_runs where upload_id=$1 and org_id=$2 order by started_at desc limit 1",
+        upload_id, ctx.org_id) or {"id": None, "stats": None}
+    run_stats = run["stats"] or {}
     async with db.transaction() as c:
         sales_n = await c.execute("delete from sales where upload_id=$1 and org_id=$2", upload_id, ctx.org_id)
         await _remove_imported_purchases(c, ctx.org_id, run_stats)
@@ -2210,26 +2190,11 @@ async def delete_upload(upload_id: str, ctx: Ctx = Depends(require("upload_data"
                  and not exists (select 1 from sale_items si where si.product_id=p.id)
                  and not exists (select 1 from purchase_items pi where pi.product_id=p.id)""",
             upload_id, ctx.org_id)
-        # الفروع/الموظفون/الفئات التي وُلدت من هذا الملف، وبقيت بلا أي
-        # ارتباط — تنحذف معه. أي واحدة عندها مبيعات أو أهداف تبقى.
-        br_n = emp_n = cat_n = "DELETE 0"
-        if made_branches:
-            br_n = await c.execute(
-                """delete from branches b where b.org_id=$1 and b.name = any($2::text[])
-                     and not exists (select 1 from sales s where s.branch_id=b.id)
-                     and not exists (select 1 from employees e where e.branch_id=b.id)
-                     and not exists (select 1 from goals g where g.branch_id=b.id)""",
-                ctx.org_id, made_branches)
-        if made_emps:
-            emp_n = await c.execute(
-                """delete from employees e where e.org_id=$1 and e.full_name = any($2::text[])
-                     and not exists (select 1 from sales s where s.employee_id=e.id)""",
-                ctx.org_id, made_emps)
-        if made_cats:
-            cat_n = await c.execute(
-                """delete from categories cc where cc.org_id=$1 and cc.name = any($2::text[])
-                     and not exists (select 1 from products p where p.category_id=cc.id)""",
-                ctx.org_id, made_cats)
+        # Only what this import itself created, by id, and only while nothing uses it. The
+        # names in the file were used here before: deleting a file that was never imported
+        # took away an idle cashier, and a till's own branch, that merely shared a name.
+        made = await _undo_staff_and_categories(c, ctx.org_id, run)
+        br_n = await branch_upkeep.remove_unused(c, ctx.org_id, run_stats.get("branch_ids_created") or [])
         # upload_data / cleaning_runs / cleaning_changes تُحذف بـ cascade.
         await c.execute("delete from uploads where id=$1 and org_id=$2", upload_id, ctx.org_id)
         # لو الدفعة صارت فاضية، نشيلها كمان حتى ما تظل صفوف يتيمة.
@@ -2240,7 +2205,7 @@ async def delete_upload(upload_id: str, ctx: Ctx = Depends(require("upload_data"
     db.cache_clear()
     await _forget_file_memory(ctx.org_id, [exists["columns"] or []])
     counts = {"sales": _rowcount(sales_n), "customers": _rowcount(cust_n), "products": _rowcount(prod_n),
-              "branches": _rowcount(br_n), "employees": _rowcount(emp_n), "categories": _rowcount(cat_n)}
+              "branches": br_n, "employees": made["employees_removed"], "categories": made["categories_removed"]}
     await db.audit(ctx.org_id, ctx.user.id, "upload.deleted", "upload", upload_id, counts)
     return {"ok": True, "deleted": counts}
 
