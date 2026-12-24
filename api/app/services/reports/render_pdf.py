@@ -13,6 +13,7 @@ disagree with the table under it.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from fpdf import FPDF
@@ -49,6 +50,11 @@ LRI, PDI = "\u2066", "\u2069"
 
 def ltr(s: str, rtl: bool) -> str:
     return f"{LRI}{s}{PDI}" if rtl and s else s
+
+
+def ltr_dates(s: str, rtl: bool) -> str:
+    """The same for dates inside a sentence."""
+    return re.sub(r"\d{4}-\d\d-\d\d(?: – \d{4}-\d\d-\d\d)?", lambda m: ltr(m[0], rtl), s)
 
 
 TABLE_START = 22      # a table's header row and its first rows
@@ -553,7 +559,7 @@ def _section(pdf: ReportPDF, s: Section) -> None:
     table_next = bool(s.table and s.table.rows and not (s.note or s.chart or s.findings))
     pdf.heading(pick(s.title, pdf.locale), keep=TABLE_START if table_next else 0)
     if s.note:
-        pdf.paragraph(pick(s.note, pdf.locale), 7.6, INK3, space=1.4)
+        pdf.paragraph(ltr_dates(pick(s.note, pdf.locale), pdf.rtl), 7.6, INK3, space=1.4)
     if s.chart:
         pdf.chart_block(s.chart)
     if s.findings:

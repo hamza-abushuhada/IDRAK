@@ -390,14 +390,24 @@ async def sales_performance(org_id: str, f: Filters, granularity: str = "day",
 
     d.summary = [_no_sales_line(f)] if _nothing_sold(cur) else [
         t(f"Gross sales JD {_n(cur['gross_sales']):,.0f} less returns JD {_n(cur['returns_value']):,.0f} "
-          f"gives net sales of JD {_n(cur['revenue']):,.0f} over {f.period.days} days.",
+          f"gives net sales of JD {_n(cur['revenue']):,.0f} over {f.period.days} {'day' if f.period.days == 1 else 'days'}.",
           f"مبيعات إجمالية {_n(cur['gross_sales']):,.0f} د.أ ناقص مرتجعات {_n(cur['returns_value']):,.0f} د.أ "
-          f"= صافي مبيعات {_n(cur['revenue']):,.0f} د.أ خلال {f.period.days} يوماً.")]
+          f"= صافي مبيعات {_n(cur['revenue']):,.0f} د.أ خلال {_ar_days(f.period.days)}.")]
     d.notes = [NET_SALES_NOTE, RETURNS_NOTE, GROSS_PROFIT_NOTE]
     nocost = _cost_coverage_note(cur)
     if nocost:
         d.notes.append(nocost)
     return d.prune()
+
+
+def _ar_days(n: int) -> str:
+    """Arabic counts one, two, three to ten, and the rest each in its own way."""
+    if n == 1:
+        return "يوم واحد"
+    if n == 2:
+        return "يومين"
+    tail = n % 100
+    return f"{n} " + ("أيام" if 3 <= tail <= 10 else "يوماً" if tail > 10 else "يوم")
 
 
 def _comparison_section(cur: dict, prev: dict, f: Filters) -> Section:
@@ -412,8 +422,8 @@ def _comparison_section(cur: dict, prev: dict, f: Filters) -> Section:
             ("basket", t("Average basket", "متوسط السلة"), "money3")]
     # Each row carries a different kind of figure — money, a count, a basket to
     # three decimals — and one column cannot hold one format for all of them.
-    # So the two value columns are pre-formatted here, in both languages, and
-    # every renderer prints the same string.
+    # So the two value columns are pre-formatted here, in both languages, for the
+    # screen and the PDF; a spreadsheet takes the number itself and its format.
     from .document import fmt_value
     rows = []
     for k, lbl, fmt in keys:
@@ -423,7 +433,7 @@ def _comparison_section(cur: dict, prev: dict, f: Filters) -> Section:
             "current": {"en": fmt_value(c, fmt, "en"), "ar": fmt_value(c, fmt, "ar")},
             "previous": {"en": fmt_value(p, fmt, "en"), "ar": fmt_value(p, fmt, "ar")},
             "change": delta_pct(c, p),
-            "current_value": c, "previous_value": p,
+            "current_value": c, "previous_value": p, "format": fmt,
         })
     return Section("comparison",
                    t("Period comparison", "مقارنة الفترات"),

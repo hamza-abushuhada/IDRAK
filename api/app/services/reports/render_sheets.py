@@ -42,7 +42,14 @@ def csv_safe(v) -> str:
     return s
 
 
+def _fmt(row: dict, col):
+    """The kind of figure in this cell: a row that mixes kinds names its own."""
+    return row["format"] if "format" in row and f"{col.key}_value" in row else col.fmt
+
+
 def _cell(row: dict, col, locale: str):
+    if _fmt(row, col) != col.fmt:       # worded for the screen, kept as a number for a spreadsheet
+        return raw_value(row[f"{col.key}_value"], row["format"])
     v = row.get(col.key)
     if isinstance(v, dict) and ("en" in v or "ar" in v):
         return pick(v, locale)
@@ -82,7 +89,7 @@ def to_csv(doc: Document, locale: str = "en") -> bytes:
     w.writerow([])
 
     w.writerow([csv_safe("Key figures / المؤشرات")])
-    w.writerow(["Measure", "Value", "Change %"])
+    w.writerow(["Measure / المؤشر", "Value / القيمة", "Change % / التغير"])
     for k in doc.kpis:
         # The figure goes in as a NUMBER, exactly as the detail tables below do
         # and as the workbook does, so the file can be summed and so no
@@ -246,12 +253,13 @@ def to_xlsx(doc: Document, locale: str = "en") -> bytes:
         for data in table.rows:
             for ci, col in enumerate(table.columns, start=1):
                 v = _cell(data, col, locale)
-                cell = sh.cell(row, ci, raw_value(v, col.fmt))
-                nf = xlsx_number_format(col.fmt, col.decimals)
+                fmt = _fmt(data, col)
+                cell = sh.cell(row, ci, raw_value(v, fmt))
+                nf = xlsx_number_format(fmt, col.decimals)
                 if nf and isinstance(cell.value, (int, float)):
                     cell.number_format = nf
                 cell.border = _BORDER
-                if col.fmt in ("text", "date"):
+                if fmt in ("text", "date"):
                     cell.alignment = Alignment(horizontal="right" if rtl else "left")
             row += 1
         if table.totals_row:

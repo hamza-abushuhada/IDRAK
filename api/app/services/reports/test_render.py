@@ -349,6 +349,41 @@ class Exports(unittest.TestCase):
         ar = render_sheets.to_csv(self.docs["customers"], "ar").decode("utf-8-sig")
         self.assertRegex(ar, r"[\u0600-\u06FF]")
 
+    def test_the_comparison_is_numbers_in_a_spreadsheet_and_to_the_fils(self):
+        """It was written as the screen words it: "JD 116.6", which cannot be summed and drops two decimals."""
+        from openpyxl import load_workbook
+        doc = build("sales_performance")
+        want = {pick["label"]["en"]: pick for s in doc.sections if s.key == "comparison" for pick in s.table.rows}
+        self.assertEqual(len(want), 9)
+        wb = load_workbook(io.BytesIO(render_sheets.to_xlsx(doc, "en")))
+        got = {r[0].value: r for r in wb["Period comparison"].iter_rows() if r[0].value in want}
+        text = render_sheets.to_csv(doc, "en").decode("utf-8-sig").split("Period comparison", 1)[1]
+        lines = {r[0]: r for r in csv.reader(io.StringIO(text)) if r and r[0] in want}
+        for name, row in want.items():
+            for i, key in ((1, "current_value"), (2, "previous_value")):
+                with self.subTest(row=name, column=key):
+                    exact = round(float(row[key]), 3)
+                    self.assertIsInstance(got[name][i].value, (int, float))
+                    self.assertAlmostEqual(got[name][i].value, exact, places=3)
+                    self.assertAlmostEqual(float(lines[name][i]), exact, places=3)
+                    self.assertEqual(got[name][i].number_format, "#,##0" if name == "Receipts" else "#,##0.000")
+
+    def test_the_csv_names_its_columns_in_arabic_too(self):
+        self.assertIn("Measure / المؤشر,Value / القيمة,Change % / التغير",
+                      render_sheets.to_csv(self.docs["sales_performance"], "ar").decode("utf-8-sig"))
+
+    def test_dates_in_an_arabic_note_read_as_written(self):
+        note = "مقارنة بـ 2026-10-20 – 2026-11-18."
+        self.assertEqual(render_pdf.ltr_dates(note, True), "مقارنة بـ \u20662026-10-20 – 2026-11-18\u2069.")
+        self.assertEqual(render_pdf.ltr_dates(note, False), note)
+
+    def test_one_day_is_not_one_days(self):
+        self.assertEqual([B._ar_days(n) for n in (1, 2, 3, 10, 11, 30, 101, 103, 365)],
+                         ["يوم واحد", "يومين", "3 أيام", "10 أيام", "11 يوماً", "30 يوماً", "101 يوم", "103 أيام", "365 يوماً"])
+        one, thirty = build("sales_performance", period="today"), build("sales_performance")
+        self.assertTrue(one.summary[0]["en"].endswith("over 1 day.") and one.summary[0]["ar"].endswith("خلال يوم واحد."))
+        self.assertTrue(thirty.summary[0]["en"].endswith("over 30 days.") and thirty.summary[0]["ar"].endswith("خلال 30 يوماً."))
+
     def test_a_csv_cannot_carry_a_formula_into_a_spreadsheet(self):
         for danger in ("=cmd|'/c calc'!A1", "+1+1", "-1+1", "@SUM(A1)", "\tx", "\rx"):
             safe = render_sheets.csv_safe(danger)
@@ -382,7 +417,16 @@ class Exports(unittest.TestCase):
                 rows = {tuple(r) for r in csv.reader(io.StringIO(text))}
                 flat = {c for row in rows for c in row}
                 checked = 0
+                # A row that mixes kinds of figure is worded on screen and a number in
+                # the file: worded the same way, that number has to be the screen's.
+                for row in (r for sec in doc.sections if sec.table for r in sec.table.rows if "format" in r):
+                    for key in ("current", "previous"):
+                        exact = D.raw_value(row[f"{key}_value"], row["format"])
+                        self.assertIn(str(exact), flat, f"{rid}: {row['label']['en']}")
+                        self.assertEqual(D.fmt_value(exact, row["format"], "en"), row[key]["en"])
                 for _title, col, raw in cells(doc):
+                    if isinstance(raw, dict) and col.key in ("current", "previous"):
+                        continue
                     shown = D.fmt_value(raw, col.fmt, "en") if not isinstance(raw, dict) \
                         else raw.get("en", "")
                     if shown in ("—", ""):
