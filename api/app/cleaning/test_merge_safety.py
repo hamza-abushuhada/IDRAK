@@ -245,6 +245,21 @@ class CustomersAreNotMergedByName(unittest.TestCase):
         self.assertIn(["Mohammad Ahmad"], g)
 
 
+    def merges(self, *rows):
+        res = engine.run(["Customer Name", "Phone"], [list(r) for r in rows],
+                         {"Customer Name": "customer_name", "Phone": "phone"}, entity="customers")
+        return {(c["old"], c["new"]) for c in res["changes"] if c["rule"] == "person_match"}
+
+    def test_two_phones_are_two_people(self):
+        self.assertEqual(self.merges(("Ahmad Bani Hani", "+962791234567"), ("Amjad Bani Hani", "+962781234567")), set())
+
+    def test_one_phone_written_two_ways_is_still_offered(self):
+        self.assertTrue(self.merges(("Mohannad Fakhouri", "0791234567"), ("Mohannad Fakhoury", "+962 79 123 4567")))
+
+    def test_a_name_with_no_phone_is_still_offered(self):
+        self.assertTrue(self.merges(("Mohannad Fakhouri", ""), ("Mohannad Fakhoury", "+962 79 123 4567")))
+
+
 class InvoiceNumbersAreNotIdentity(unittest.TestCase):
 
     def test_the_same_number_on_two_days_is_two_invoices(self):

@@ -388,6 +388,20 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
                     per.setdefault(f, set()).add(cell)
         return out
 
+    def _phones_of(name_col: str) -> dict[str, dict[str, set[str]]]:
+        """The phones each customer name is written with, as their last nine digits, so
+        "0791234567" and "+962 79 123 4567" are one phone."""
+        cols = [col_idx[h] for h, f in fields.items() if f == "phone" and h in col_idx]
+        out: dict[str, dict[str, set[str]]] = {}
+        ci = col_idx[name_col]
+        for ri in range(n):
+            if ri in blank or not cols:
+                continue
+            digits = "".join(str(int(ch)) for ch in raw[ri][cols[0]] if ch.isdigit())[-9:]
+            if len(digits) == 9:
+                out.setdefault(raw[ri][ci], {}).setdefault("phone", set()).add(digits)
+        return out
+
     def number(ri, ci):
         cell = rows[ri][ci] if ci < len(rows[ri]) else None
         return P.parse_number(cell if isinstance(cell, (int, float)) else raw[ri][ci])[0]
@@ -569,7 +583,11 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
             elif kind == "person" and f == "cashier" and ctx.employees:
                 matcher = Matcher(ctx.employees)
             ident = _identity_of(h) if kind == "product" else {}
-            fallback = (cluster_values(counts, kind, ident)
+            # Two customers with two phones are two people, however alike the names read
+            # ("Ahmad" / "Amjad Bani Hani"): not worth asking about. Only the suggestion is
+            # held back; who a customer is comes from the phone at import, as before.
+            people = _phones_of(h) if f == "customer_name" else {}
+            fallback = (cluster_values(counts, kind, ident or people)
                         if kind in ("product", "person", "branch", "area", "category", "company") else {})
             # Names the file's own identity columns keep apart: reported, so the user
             # sees why two look-alike items were not joined.
