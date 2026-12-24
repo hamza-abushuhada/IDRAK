@@ -94,7 +94,8 @@ class MappingRefusesWhatCannotBeUndone(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as e:
             await self._call(connection=connection, branch={"id": BRANCH, "name": "central"})
         self.assertEqual(e.exception.status_code, 409)
-        self.assertIn("split its history", e.exception.detail)
+        self.assertIn("split its history", e.exception.detail["en"])
+        self.assertIn("مربوط من قبل", e.exception.detail["ar"])
 
     async def test_mapping_a_store_to_the_branch_it_already_has_is_not_an_error(self):
         """Pressing the same button twice is not a history-splitting remap."""

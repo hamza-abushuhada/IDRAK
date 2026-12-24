@@ -563,7 +563,8 @@ class ServerRefusesUnconfirmedType(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(data.db, "fetchrow", mock.AsyncMock(return_value=run_row)):
             with self.assertRaises(HTTPException) as e:
                 await data.apply_run("r1", CTX)
-        self.assertIn("changed after", e.exception.detail)
+        self.assertIn("changed after", e.exception.detail["en"])
+        self.assertIn("نوع الملف تغيّر", e.exception.detail["ar"])
 
     async def test_set_mapping_saves_the_confirmation(self):
         cur = auto_map(self.H)
