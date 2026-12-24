@@ -214,6 +214,7 @@ async def branches(ctx: Ctx = Depends(require("view_sales"))):
     rows = await db.fetch(f"""
         select b.id, b.name, b.name_ar, b.city, b.area, b.lat, b.lng, b.opened_at,
           coalesce(sum({N.NET_SALE}*{N.SIGN}) filter (where amman_date(s.sold_at) > $2::date - 30),0) revenue30,
+          coalesce(sum({N.NET_SALE}) filter (where s.status='completed' and amman_date(s.sold_at) > $2::date - 30),0) gross30,
           count(s.*) filter (where s.status='completed' and amman_date(s.sold_at) > $2::date - 30) tx30,
           coalesce(sum({N.NET_SALE}*{N.SIGN}) filter (where amman_date(s.sold_at) between $2::date - 60 and $2::date - 31),0) prev30,
           coalesce(sum({N.SALE_DISCOUNT}) filter (where s.status='completed' and amman_date(s.sold_at) > $2::date - 30),0) disc30,
@@ -228,7 +229,7 @@ async def branches(ctx: Ctx = Depends(require("view_sales"))):
         from sale_items si join sales s on s.id=si.sale_id join {N.line_gross()} lg on lg.sale_id=si.sale_id
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 30 group by 1""", ctx.org_id, end)}
     for r in rows:
-        r["basket"] = round(r["revenue30"] / r["tx30"], 3) if r["tx30"] else 0
+        r["basket"] = round(r["gross30"] / r["tx30"], 3) if r["tx30"] else 0
         r["growth"] = round(100 * (r["revenue30"] - r["prev30"]) / r["prev30"], 1) if r["prev30"] else None
         m = margins.get(str(r["id"]))
         r["margin"] = None if m is None else round(m, 1)

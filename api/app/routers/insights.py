@@ -174,10 +174,17 @@ async def goals(ctx: Ctx = Depends(require("view_dashboard"))):
     # b.org_id=g.org_id و s.org_id=g.org_id يمنعان قراءة اسم أو إيرادات فرع
     # لا ينتمي إلى مؤسسة المتصل، حتى لو كان صفّ هدف ملوّث قد خُزّن سابقاً
     # (انظر add_goal أدناه).
-    return await db.fetch(f"""select g.id, g.branch_id, b.name branch, b.name_ar branch_ar, g.metric, g.period_month, g.target,
+    rows = await db.fetch(f"""select g.id, g.branch_id, b.name branch, b.name_ar branch_ar, g.metric, g.period_month, g.target,
         (select coalesce(sum({N.NET_SALE}*{N.SIGN}),0) from sales s where s.branch_id=g.branch_id and s.org_id=g.org_id and {N.COUNTED}
-           and date_trunc('month', amman_date(s.sold_at)) = g.period_month and amman_date(s.sold_at) <= $2) actual
+           and date_trunc('month', amman_date(s.sold_at)) = g.period_month and amman_date(s.sold_at) <= $2) actual,
+        (select coalesce(sum({N.NET_SALE}*{N.SIGN}),0) from sales s where s.branch_id=g.branch_id and s.org_id=g.org_id and {N.COUNTED}
+           and amman_date(s.sold_at) = amman_date(now())) today_so_far
         from goals g left join branches b on b.id=g.branch_id and b.org_id=g.org_id where g.org_id=$1 order by g.period_month desc, b.name""", ctx.org_id, end)
+    for g in rows:
+        so_far = g.pop("today_so_far")
+        this_month = str(g["period_month"])[:7] == end.isoformat()[:7]
+        g["pace"] = I.month_pace(g["actual"], so_far, end) if this_month else g["actual"]
+    return rows
 
 
 class GoalIn(BaseModel):

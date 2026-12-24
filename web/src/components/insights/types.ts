@@ -72,7 +72,7 @@ export type Pair = { a_name: string; a_name_ar: string | null; b_name: string; b
 export type SimSide = { qty: number; revenue: number; profit: number | null; margin: number | null };
 export type SimResult = { baseline: SimSide; scenario: SimSide; elasticity: number; period_days: number; cost_coverage_pct?: number | null };
 
-export type Goal = { id: string; branch_id: string; branch: string | null; branch_ar: string | null; metric: string; period_month: string; target: number; actual: number };
+export type Goal = { id: string; branch_id: string; branch: string | null; branch_ar: string | null; metric: string; period_month: string; target: number; actual: number; pace: number };
 
 export type AlertMetric = "stock_below_reorder" | "daily_sales_drop_pct" | "discount_rate_pct" | "expiring_items" | "revenue_below";
 export type AlertRule = {

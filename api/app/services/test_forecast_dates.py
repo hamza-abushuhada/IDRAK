@@ -48,5 +48,29 @@ class ForecastDates(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((r["avg_daily"], r["next30_qty"]), (0, 0))
 
 
+    async def test_ramadan_uplift_ignores_the_weeks_before_the_next_ramadan(self):
+        """10 a day before Ramadan 2026 and 20 during it is double, however quiet December is."""
+        db.cache_clear()
+        end, start = dt.date(2027, 1, 20), dt.date(2025, 12, 20)
+        rows = []
+        for i in range((end - start).days + 1):
+            d = start + dt.timedelta(i)
+            q = 20 if I.in_ramadan(d) else 10 if d < dt.date(2026, 2, 18) else 4
+            rows.append({"d": d.isoformat(), "q": q, "rev": q})
+        with patch.object(I, "today", return_value=end), patch.object(I, "data_end", new=AsyncMock(return_value=end)), \
+                patch.object(db, "fetch", new=AsyncMock(return_value=rows)):
+            r = await I.forecast("org-ramadan")
+        self.assertEqual(r["uplift_ramadan"], 2.0)
+
+    def test_a_month_lands_where_its_finished_days_point(self):
+        day = dt.date(2026, 12, 24)
+        with patch.object(I, "today", return_value=day):
+            self.assertEqual(I.month_pace(2300, 0, day), 3100)          # 23 finished days, 100 a day
+            self.assertEqual(I.month_pace(2350, 50, day), 3100)         # this morning's sales do not lift it
+            self.assertEqual(I.month_pace(5000, 4000, day), 5000)       # never less than is already in
+            self.assertAlmostEqual(I.month_pace(2000, 0, dt.date(2026, 12, 20)), 3100)   # an old import that stops on the 20th
+        with patch.object(I, "today", return_value=dt.date(2026, 12, 1)):
+            self.assertEqual(I.month_pace(100, 100, dt.date(2026, 12, 1)), 3100)
+
 if __name__ == "__main__":
     unittest.main()
