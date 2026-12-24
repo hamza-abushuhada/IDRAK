@@ -11,7 +11,9 @@ export type Pending = { intent: string; state: string; org: string; user: string
                         /** Months of history the owner chose before leaving (T2.4). */
                         import_months?: number;
                         /** The WooCommerce store this tab asked to link (host[:port]), for the return check. */
-                        store?: string };
+                        store?: string;
+                        /** The language the owner started in: Loyverse always returns to one registered address. */
+                        locale?: string };
 export type Flash = { name: string; ok: boolean };
 
 export type Provider = "lab" | "loyverse" | "woocommerce";
@@ -22,6 +24,19 @@ function keyFor(provider: Provider) {
 
 export function savePending(value: Pending, provider: Provider = "lab") {
   sessionStorage.setItem(keyFor(provider), JSON.stringify(value));
+}
+
+/**
+ * Where to continue when the return page is in another language than the one the
+ * owner started in, or null to stay. Loyverse accepts a single registered return
+ * address (/ar/...), so an owner working in English came back to Arabic screens.
+ * The pending request is only looked at here: takePending still consumes it once.
+ */
+export function returnInOwnLanguage(provider: Provider, here: string, loc: { pathname: string; search: string; hash: string }): string | null {
+  let started: unknown;
+  try { started = JSON.parse(sessionStorage.getItem(keyFor(provider)) || "null")?.locale; } catch { return null; }
+  if ((started !== "ar" && started !== "en") || started === here || !loc.pathname.startsWith(`/${here}/`)) return null;
+  return `/${started}${loc.pathname.slice(here.length + 1)}${loc.search}${loc.hash}`;
 }
 
 /** Returns the pending request once and removes it, so a return can't be replayed. */

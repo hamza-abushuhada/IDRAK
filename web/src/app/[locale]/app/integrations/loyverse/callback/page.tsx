@@ -7,7 +7,7 @@ import { useRouter } from "@/lib/router";
 import { useSession } from "@/components/app/session";
 import { Button, Card } from "@/components/ui";
 import { friendlyError } from "@/components/app/connect/model";
-import { readOAuthReturn, setFlash, takePending, type OAuthDiag, type Pending } from "@/components/app/connect/pending";
+import { readOAuthReturn, returnInOwnLanguage, setFlash, takePending, type OAuthDiag, type Pending } from "@/components/app/connect/pending";
 
 type View = { kind: "working" } | { kind: "denied" } | { kind: "error"; message: string; diag?: OAuthDiag };
 
@@ -21,14 +21,17 @@ export default function LoyverseCallbackPage() {
   const [view, setView] = useState<View>({ kind: "working" });
   const captured = useRef<{ code: string; state: string; denied: boolean; diag: OAuthDiag; pending: Pending | null } | null>(null);
   const started = useRef(false);
+  const leaving = useRef(false);
   const home = `/${tx.locale}/app/integrations`;
 
   useEffect(() => {
-    if (captured.current) return;
+    if (captured.current || leaving.current) return;
+    const own = returnInOwnLanguage("loyverse", tx.locale, window.location);
+    if (own) { leaving.current = true; window.location.replace(own); return; }  // nothing is consumed yet
     const ret = readOAuthReturn(window.location.search, window.location.hash);
     window.history.replaceState(null, "", window.location.pathname);  // drop the code from the address bar/history
     captured.current = { ...ret, pending: takePending("loyverse") };
-  }, []);
+  }, [tx.locale]);
 
   useEffect(() => {
     if (loading || !session || started.current || !captured.current) return;

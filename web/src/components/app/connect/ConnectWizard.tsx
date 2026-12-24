@@ -109,7 +109,7 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
         "/integrations/loyverse/authorize", { method: "POST", json: { locale: tx.isAr ? "ar" : "en" } });
       const target = new URL(r.authorize_url);
       if (target.origin !== "https://api.loyverse.com" || target.pathname !== "/oauth/authorize") throw new ApiError(503, "loyverse origin");
-      savePending({ intent: r.intent, state: r.state, org, user, expires_at: r.expires_at, import_months: months }, "loyverse");
+      savePending({ intent: r.intent, state: r.state, org, user, expires_at: r.expires_at, import_months: months, locale: tx.locale }, "loyverse");
       window.location.assign(r.authorize_url);
     } catch (e) { fail(e); setBusy(false); }
   }

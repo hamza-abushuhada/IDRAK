@@ -195,3 +195,36 @@ test('a system that cannot sync never says its updates arrive', async () => {
   assert.match(code(page), /updates === "off"[\s\S]{0,120}updates === "paused"[\s\S]{0,220}Updates arrive on their own/);
   assert.match(code(page), /updates === "paused"[\s\S]{0,320}autoSync \? tx\("New sales, refunds/);
 });
+
+test('an owner comes back from Loyverse in the language they started in', async () => {
+  // Loyverse returns to one registered address, under /ar. An owner who started in
+  // English landed on Arabic screens without having changed anything.
+  const store = new Map();
+  globalThis.sessionStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+  try {
+    const { returnInOwnLanguage, savePending, takePending } = await import(new URL('../src/components/app/connect/pending.ts', import.meta.url));
+    const back = { pathname: '/ar/app/integrations/loyverse/callback', search: '?code=a%2Bb&state=s', hash: '#x' };
+    const started = (locale) => savePending({ intent: 'i', state: 's', org: 'o', user: 'u', expires_at: Date.now() / 1000 + 600, locale }, 'loyverse');
+
+    started('en');
+    // The code travels on untouched, and the request is still there to be consumed once.
+    assert.equal(returnInOwnLanguage('loyverse', 'ar', back), '/en/app/integrations/loyverse/callback?code=a%2Bb&state=s#x');
+    assert.equal(returnInOwnLanguage('loyverse', 'en', { ...back, pathname: '/en/app/integrations/loyverse/callback' }), null);
+    assert.equal(takePending('loyverse').state, 's');
+    assert.equal(takePending('loyverse'), null);
+
+    started('ar');
+    assert.equal(returnInOwnLanguage('loyverse', 'ar', back), null);
+    // Nothing saved, an older request without a language, or an odd value: stay, never go elsewhere.
+    for (const odd of [undefined, '/evil.example', 'fr', 7]) {
+      started(odd);
+      assert.equal(returnInOwnLanguage('loyverse', 'ar', back), null);
+    }
+    store.clear();
+    assert.equal(returnInOwnLanguage('loyverse', 'ar', back), null);
+  } finally { delete globalThis.sessionStorage; }
+  const callback = code(readFileSync(new URL('../src/app/[locale]/app/integrations/loyverse/callback/page.tsx', import.meta.url), 'utf8'));
+  // Asked before the request is consumed or the code leaves the address bar.
+  assert.ok(callback.indexOf('returnInOwnLanguage("loyverse"') < callback.indexOf('takePending("loyverse")'));
+  assert.match(code(wizard), /locale: tx\.locale \}, "loyverse"\)/);
+});
