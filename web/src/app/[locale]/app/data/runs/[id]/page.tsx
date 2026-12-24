@@ -92,11 +92,11 @@ export default function RunPage() {
   async function undo() {
     setBusy("undo");
     try {
-      const res = await api<{ sales_removed: number; customers_removed: number }>(`/data/runs/${id}/undo`, { method: "POST" });
+      const res = await api<{ sales_removed: number; customers_removed: number; products_removed: number }>(`/data/runs/${id}/undo`, { method: "POST" });
       setResult(null);
       refresh();
       qc.invalidateQueries();
-      toast(tx("Import undone", "تم التراجع عن الاستيراد"), tx(`${res.sales_removed} sales and ${res.customers_removed} customers removed`, `انحذفت ${res.sales_removed} عملية بيع و ${res.customers_removed} زبون`), "info");
+      toast(tx("Import undone", "تم التراجع عن الاستيراد"), tx(`Removed: ${res.sales_removed} sales, ${res.customers_removed} customers, ${res.products_removed} products`, `انحذف: ${res.sales_removed} عملية بيع، ${res.customers_removed} زبون، ${res.products_removed} صنف`), "info");
     } catch (e) {
       toast(tx("Undo failed", "فشل التراجع"), (e as Error).message, "error");
     } finally { setBusy(null); }
