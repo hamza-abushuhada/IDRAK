@@ -684,20 +684,21 @@ MIN_FOR_SEGMENTS = 20
 async def rfm(org_id: str) -> dict:
     end = await data_end(org_id)
     # LEFT JOIN عشان الزبائن المسجّلين اللي ما اشتروا بعد يظهروا — كانوا
-    # يختفون كلياً مع JOIN العادي. created_at تُستخدم لتمييز "بانتظار أول
-    # شراء" عن "جديد". الحدث الاكتسابي = created_at. المبيعات المُلغاة
+    # يختفون كلياً مع JOIN العادي. "جديد" يعني أول شراء قريب، مش تاريخ
+    # إضافته للنظام: استيراد سنة مبيعات بيضيف كل الزبائن اليوم. المبيعات المُلغاة
     # (void) تُستبعد من lifetime_tx و lifetime لأن الزبون الذي ألغى
     # ليس زبوناً.
     # الإنفاق صافٍ: قبل الضريبة وبعد المرتجعات، بنفس تعريف التقارير.
     rows = await db.fetch(f"""
         select c.id, c.full_name, c.full_name_ar, c.phone, c.area, c.loyalty_points,
-               c.created_at, b.last_visit, coalesce(b.freq_90,0) freq_90,
+               c.created_at, b.first_visit, b.last_visit, coalesce(b.freq_90,0) freq_90,
                coalesce(b.monetary_90,0) monetary_90, coalesce(b.lifetime_tx,0) lifetime_tx,
                coalesce(b.lifetime,0) lifetime
         from customers c left join (
             -- Grouped before the join, and from this business's sales only: joining
             -- first walked every business's sales to find one's.
             select s.customer_id,
+                   min(amman_date(s.sold_at)) filter (where s.status='completed') first_visit,
                    max(amman_date(s.sold_at)) filter (where s.status='completed') last_visit,
                    count(*) filter (where s.status='completed' and amman_date(s.sold_at) > $2::date - 90) freq_90,
                    sum({N.NET_SALE}*{N.SIGN}) filter (where {N.COUNTED} and amman_date(s.sold_at) > $2::date - 90) monetary_90,
@@ -728,11 +729,11 @@ async def rfm(org_id: str) -> dict:
     for r in rows:
         last = r["last_visit"]
         rd = (end - dt.date.fromisoformat(last)).days if last else None
-        acquired_days = (end - dt.date.fromisoformat(str(r["created_at"])[:10])).days if r["created_at"] else None
+        # From the first purchase, not created_at: importing a year of sales adds
+        # every customer today, and an old customer is not a new one.
+        acquired_days = (end - dt.date.fromisoformat(r["first_visit"])).days if r["first_visit"] else None
         if last is None:
-            # لم يشترِ قطّ. ثلاث حالات: مُسجَّل حديثاً (بانتظار)، أو جديد
-            # متأخّر، أو لم نحسبه. created_at دائماً موجود (NOT NULL).
-            seg = "awaiting" if acquired_days is not None and acquired_days > 7 else "new"
+            seg = "awaiting"  # registered, never bought
         elif rd > 90:
             seg = "lost"
         elif rd > 30 and r["lifetime_tx"] >= 5:
@@ -750,7 +751,7 @@ async def rfm(org_id: str) -> dict:
         else:
             seg = "regular"
         out.append({
-            **{k: v for k, v in r.items() if k != "created_at"},
+            **{k: v for k, v in r.items() if k not in ("created_at", "first_visit")},
             "recency_days": rd,
             "acquired_days": acquired_days,
             "freq": r["freq_90"],

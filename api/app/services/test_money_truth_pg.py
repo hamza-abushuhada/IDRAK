@@ -417,3 +417,23 @@ class BoughtTogetherCase(MoneyCase):
         self.assertEqual(found['coverage']['threshold'], 25)
         # Milk and bread share as many receipts, but no more than chance would give.
         self.assertEqual([{p['a_name'], p['b_name']} for p in found['pairs']], [{'Pasta', 'Sauce'}])
+
+
+class NewCustomersCase(MoneyCase):
+    """New means a first purchase in the last 30 days, however recently the file was imported."""
+
+    async def test_an_imported_history_does_not_make_everyone_new(self):
+        async def customer(name, *days_ago):
+            cid = await self.pool.fetchval("insert into customers(org_id,full_name) values($1,$2) returning id", self.org, name)
+            for n in days_ago:
+                when = dt.datetime.combine(self.today - dt.timedelta(n), dt.time(0, 5), dt.timezone(dt.timedelta(hours=3)))
+                await self.pool.execute(
+                    """insert into sales(org_id,branch_id,customer_id,invoice_number,sold_at,subtotal,total)
+                       values($1,$2,$3,$4,$5,1,1)""", self.org, self.branch, cid, f"{name}-{n}", when)
+        await customer('Old', 80, 5)
+        await customer('First', 5, 0)
+        await customer('Never')
+        db.cache_clear()
+        found = await I.rfm(str(self.org))
+        self.assertEqual({c['full_name']: c['segment'] for c in found['customers']},
+                         {'Old': 'regular', 'First': 'new', 'Never': 'awaiting'})
