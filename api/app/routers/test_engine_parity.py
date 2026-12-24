@@ -298,9 +298,10 @@ class EngineParity(Fixture):
 class CoverageDerivation(Fixture):
     """T5.2 at the engine's edge: what the UI is told, against real connections."""
 
-    async def test_a_woocommerce_link_reports_no_cost_and_partial_stock(self):
+    async def test_a_woocommerce_link_reports_partial_cost_and_partial_stock(self):
         cov = coverage.data_coverage({'provider_code': 'woocommerce'})
-        self.assertEqual(cov['cost'], coverage.NO)
+        self.assertEqual(cov['cost'], coverage.PARTIAL)
+        self.assertEqual(cov['employees'], coverage.NO)
         self.assertEqual(cov['inventory'], coverage.PARTIAL)
         self.assertEqual(cov['sales'], coverage.YES)
         self.assertEqual(cov['expenses'], coverage.NO)
@@ -322,7 +323,8 @@ class CoverageDerivation(Fixture):
         summary = coverage.summary({'provider_code': 'woocommerce', 'status': 'connected',
                                     'last_success_at': dt.datetime.now(dt.timezone.utc),
                                     'config': {'auto_sync': True}})
-        self.assertIn('cost', summary['unavailable'])
+        self.assertIn('employees', summary['unavailable'])
+        self.assertIn('cost', summary['partial'])
         self.assertIn('inventory', summary['partial'])
         self.assertNotIn('percent', str(summary))
         self.assertEqual(summary['updates_by'], 'polling')
