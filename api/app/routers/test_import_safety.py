@@ -250,9 +250,17 @@ class ApprovalIsNotImplied(unittest.IsolatedAsyncioTestCase):
         await run_import(conn, changes=[change(0, "Item", "Whole Milk 1L ", "Whole Milk 1L", "whitespace")])
         self.assertEqual([p["name"] for p in conn.copies["products"]], ["Whole Milk 1L"])
 
-    async def test_an_unapproved_fils_conversion_does_not_restate_the_amount(self):
+    async def test_an_unanswered_fils_question_stops_the_import(self):
+        """Left open it used to go in as written: 8950 fils became JD 8,950."""
         conn = Answering()
-        await run_import(conn, changes=[change(0, "Unit Price", "1.250", "0.00125", "fils_detected")])
+        with self.assertRaises(HTTPException) as stopped:
+            await run_import(conn, changes=[change(0, "Unit Price", "8950", "8.950", "fils_detected")])
+        self.assertEqual((stopped.exception.status_code, stopped.exception.detail["code"]), (409, "amounts_unanswered"))
+        self.assertFalse(conn.copies.get("sales"))
+
+    async def test_a_refused_fils_conversion_does_not_restate_the_amount(self):
+        conn = Answering()
+        await run_import(conn, changes=[change(0, "Unit Price", "1.250", "0.00125", "fils_detected", "rejected")])
         self.assertEqual([Decimal(str(i["unit_price"])) for i in conn.copies["sale_items"]][0], Decimal("1.250"))
 
 
@@ -273,12 +281,12 @@ class FilsIsOneUnitPerLine(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(Decimal(str(line["unit_price"])), Decimal("1.250"))
         self.assertEqual(Decimal(str(line["unit_cost"])), Decimal("0.900"))
 
-    async def test_one_amount_left_unanswered_holds_the_whole_line(self):
+    async def test_one_amount_left_unanswered_stops_the_import(self):
         conn = Answering()
-        await run_import(conn, rows=self.ROWS, changes=self._fils("approved", "proposed"))
-        line = conn.copies["sale_items"][0]
-        self.assertEqual(Decimal(str(line["unit_price"])), Decimal("1250"))
-        self.assertEqual(Decimal(str(line["unit_cost"])), Decimal("900"))
+        with self.assertRaises(HTTPException) as stopped:
+            await run_import(conn, rows=self.ROWS, changes=self._fils("approved", "proposed"))
+        self.assertEqual(stopped.exception.detail["count"], 1)
+        self.assertFalse(conn.copies.get("sale_items"))
 
     async def test_one_amount_rejected_holds_the_whole_line(self):
         conn = Answering()

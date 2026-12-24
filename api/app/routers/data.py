@@ -988,6 +988,18 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
         raise HTTPException(409, "The file type changed after this file was cleaned. Clean it again before importing.")
     d = await db.fetchrow("select raw_rows from upload_data where upload_id=$1", run["upload_id"])
     changes = await db.fetch("select * from cleaning_changes where run_id=$1", run_id)
+    # An amount that looks like fils is a question, and importing is not an answer to it:
+    # left open, 8950 went in as JD 8,950 and one test day of JD 676 showed JD 35,760.
+    # Converting them unasked would be a guess too, so the import waits for a yes or a no.
+    unanswered = sum(1 for ch in changes if ch["rule"] in safety.ALL_OR_NOTHING and ch["status"] == "proposed")
+    if unanswered:
+        raise HTTPException(409, {
+            "code": "amounts_unanswered",
+            "en": f"Amounts that look like fils: {unanswered}. On the fix \"Amounts written in fils\", "
+                  "press ✓ to convert them to dinars or ✕ to keep them as written. Then import.",
+            "ar": f"مبالغ شكلها بالفلس: {unanswered}. عند \"مبالغ مكتوبة بالفلس\" "
+                  "اضغط ✓ لتحويلها لدينار أو ✕ لتبقى متل ما هي، وبعدين استورد.",
+            "count": unanswered})
     headers = run["columns"]
     rows = _materialize(headers, d["raw_rows"], changes)
     # Merges and row drops nobody approved: not written, and said so in the result

@@ -28,7 +28,7 @@ type Run = {
     branches_created?: string[];
     returns?: { lines: number; invoices: number; value: number; imported?: boolean } };
   rule_status: Record<string, { proposed: number; approved: number; rejected: number }>; totals: { proposed: number; approved: number; rejected: number };
-  imported_at: string | null; reverted_at: string | null; batch_id: string | null;
+  safety_tiers?: Record<string, string>; imported_at: string | null; reverted_at: string | null; batch_id: string | null;
 };
 type Cell = { v: string; change: { id: string; new_value: string; rule: string; status: string; confidence: number } | null; flag: string | null };
 type Grid = { columns: string[]; total: number; rows: { i: number; cells: Cell[]; row_change: { rule: string; new_value: string; status: string } | null }[] };
@@ -106,6 +106,8 @@ export default function RunPage() {
   const fixes = r?.stats.issues.filter((i) => i.kind === "fix") || [];
   const flags = r?.stats.issues.filter((i) => i.kind === "flag") || [];
   const imported = !!r?.imported_at && !r?.reverted_at;
+  // Fixes the import won't make without a yes. The amounts stop it; the rest go in as written.
+  const open = imported ? [] : fixes.filter((i) => r?.safety_tiers?.[i.key] === "review_required" && (r?.rule_status[i.key]?.proposed ?? 0) > 0);
   const totalFixes = r ? r.totals.proposed + r.totals.approved + r.totals.rejected : 0;
 
   return (
@@ -120,6 +122,17 @@ export default function RunPage() {
               : <Button size="lg" onClick={apply} loading={busy === "apply"} data-basira="apply-button" disabled={!can("manager")}><CheckCheck size={16} />{tx("Apply & import", "طبّق واستورد")}</Button>}
           </>
         )} />
+
+      {open.length > 0 && can("manager") && (
+        <div className="no-print mb-4 rounded-xl border border-saffron/40 bg-saffron/10 px-4 py-3 text-[13.5px] text-ink">
+          <p className="font-medium"><AlertTriangle size={15} className="me-1.5 inline text-saffron" />{tx("Waiting for your answer", "بانتظار جوابك")}</p>
+          <ul className="mt-1 list-disc ps-5 text-ink-2">
+            {open.map((i) => <li key={i.key}>{tx(i.title_en, i.title_ar)}: <span className="num">{r!.rule_status[i.key].proposed.toLocaleString()}</span></li>)}
+          </ul>
+          <p className="mt-1 text-ink-3">{tx("Press ✓ or ✕ on each one under Fixes. Anything left open is imported as the file wrote it, except amounts in fils, which must be answered first.",
+            "اضغط ✓ أو ✕ على كل وحدة تحت التعديلات. اللي بيضل بدون جواب بينستورد متل ما هو بالملف، إلا المبالغ بالفلس لازم تجاوب عليها أول.")}</p>
+        </div>
+      )}
 
       {r && <BatchNav batchId={r.batch_id} uploadId={r.upload_id} done={imported} />}
 
