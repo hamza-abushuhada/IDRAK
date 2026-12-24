@@ -263,6 +263,39 @@ class Exports(unittest.TestCase):
                     self.assertTrue(blob.startswith(b"%PDF-"))
                     self.assertGreater(len(blob), 8000, "suspiciously empty PDF")
 
+    def test_no_indicator_text_runs_out_of_its_box(self):
+        """A long note used to print on one line, across the box beside it."""
+        cell = render_pdf.ReportPDF.cell
+        wide = []
+
+        def measured(pdf, w=None, h=None, text="", *a, **k):
+            if w and text and pdf.get_string_width(text) > w:
+                wide.append(text)
+            return cell(pdf, w, h, text, *a, **k)
+
+        for rid, doc in self.docs.items():
+            for loc in LOCALES:
+                pdf = render_pdf.ReportPDF(doc, loc)
+                pdf.add_page()
+                with mock.patch.object(render_pdf.ReportPDF, "cell", measured):
+                    pdf.kpi_grid()
+        self.assertEqual(wide, [])
+
+    def test_a_heading_stays_with_the_table_it_names(self):
+        section = next(s for s in self.docs["money_leaks"].sections
+                       if s.table and s.table.rows and not (s.note or s.chart or s.findings))
+        for loc in LOCALES:
+            for room in range(12, 60, 4):          # whatever is left of the page
+                pdf = render_pdf.ReportPDF(self.docs["money_leaks"], loc)
+                pdf.add_page()
+                pdf.set_y(render_pdf.A4_H - 20 - room)
+                seen = []
+                table = pdf.table
+                with mock.patch.object(pdf, "multi_cell", side_effect=lambda *a, _m=pdf.multi_cell, **k: (seen.append(pdf.page_no()), _m(*a, **k))[1]), \
+                     mock.patch.object(pdf, "table", side_effect=lambda *a, **k: (seen.append(pdf.page_no()), table(*a, **k))[1]):
+                    render_pdf._section(pdf, section)
+                self.assertEqual(seen[0], seen[1], f"{loc}, {room} mm left")
+
     def test_a_pdf_numbers_its_pages_rather_than_printing_the_alias(self):
         """fpdf's {nb} alias cannot survive text shaping, so we count pages ourselves."""
         for loc in LOCALES:

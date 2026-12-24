@@ -51,6 +51,9 @@ def ltr(s: str, rtl: bool) -> str:
     return f"{LRI}{s}{PDI}" if rtl and s else s
 
 
+TABLE_START = 22      # a table's header row and its first rows
+
+
 class ReportPDF(FPDF):
     def __init__(self, doc: Document, locale: str, total_pages: int = 0):
         super().__init__(orientation="P", unit="mm", format="A4")
@@ -175,8 +178,9 @@ class ReportPDF(FPDF):
             lines.append((self._tx("Tax number", "الرقم الضريبي"), ltr(str(o["tax_number"]), self.rtl)))
         return lines
 
-    def heading(self, text: str, size: float = 11.5, space: float = 3.0) -> None:
-        self._break_if_needed(14)
+    def heading(self, text: str, size: float = 11.5, space: float = 3.0, keep: float = 0) -> None:
+        """`keep` is the room what follows asks for, so a heading never ends a page alone."""
+        self._break_if_needed(14 + keep)
         self.ln(space)
         self.set_font("plex", "B", size)
         self.set_text_color(*INK)
@@ -197,6 +201,29 @@ class ReportPDF(FPDF):
         if self.get_y() + needed > A4_H - 20:
             self.add_page()
 
+    def _kpi_foot(self, k) -> str:
+        bits = []
+        if k.delta is not None:
+            # Not ▲/▼: the Arabic font has no glyph for them and they print as
+            # nothing at all.
+            sign = "+" if k.delta >= 0 else "−"
+            bits.append(ltr(f"{sign}{abs(k.delta):.1f}%", self.rtl))
+        if k.note:
+            bits.append(pick(k.note, self.locale))
+        return " · ".join(bits)
+
+    def _kpi_height(self, k, width: float) -> float:
+        """What the box needs, measured with the font it will be printed in."""
+        if k.unavailable is not None or k.value is None:
+            self.set_font("plex", "", 7.2)
+            text, top, line = pick(k.unavailable, self.locale) if k.unavailable else "", 6.2, 3.4
+        else:
+            self.set_font("plex", "", 6.6)
+            text, top, line = self._kpi_foot(k), 12.6, 2.9
+        if not text:
+            return 0.0
+        return top + line * len(self.multi_cell(width, line, text, dry_run=True, output="LINES")) + 0.6
+
     # KPIs ──────────────────────────────────────────────────────────────────
     def kpi_grid(self) -> None:
         kpis = self.doc.kpis
@@ -206,7 +233,9 @@ class ReportPDF(FPDF):
         box_w = CONTENT_W / per_row
         rows = [kpis[i:i + per_row] for i in range(0, len(kpis), per_row)]
         for row in rows:
-            height = 19.0
+            # Two lines fit under the figure; a longer note makes its row taller
+            # instead of running over the neighbouring box.
+            height = max([19.0] + [self._kpi_height(k, box_w - 6) for k in row])
             self._break_if_needed(height + 2)
             y = self.get_y()
             for i, k in enumerate(row):
@@ -235,21 +264,15 @@ class ReportPDF(FPDF):
                     self.set_text_color(*INK)
                     self.cell(box_w - 6, 6, fmt_value(k.value, k.fmt, self.locale), align=self._start())
                     self.set_xy(x + 2.5, y + 12.6)
-                    bits = []
                     if k.delta is not None:
                         good = (k.delta < 0) if k.inverse else (k.delta >= 0)
                         self.set_text_color(*(OLIVE if good else DANGER))
-                        # Not ▲/▼: the Arabic font has no glyph for them and
-                        # they print as nothing at all.
-                        sign = "+" if k.delta >= 0 else "−"
-                        bits.append(ltr(f"{sign}{abs(k.delta):.1f}%", self.rtl))
                     else:
                         self.set_text_color(*INK3)
-                    if k.note:
-                        bits.append(pick(k.note, self.locale))
                     self.set_font("plex", "", 6.6)
-                    if bits:
-                        self.cell(box_w - 6, 3.2, " · ".join(bits), align=self._start())
+                    foot = self._kpi_foot(k)
+                    if foot:
+                        self.multi_cell(box_w - 6, 2.9, foot, align=self._start())
             self.set_xy(MARGIN, y + height + 2)
 
     # Tables ────────────────────────────────────────────────────────────────
@@ -259,7 +282,7 @@ class ReportPDF(FPDF):
             cols = list(reversed(cols))
         widths = self._column_widths(cols)
 
-        self._break_if_needed(22)
+        self._break_if_needed(TABLE_START)
         # A chart just before this leaves the fill colour on a series colour,
         # and fpdf2 fills table cells with whatever is current: without this
         # the whole table comes out terracotta.
@@ -527,7 +550,8 @@ class ReportPDF(FPDF):
 
 
 def _section(pdf: ReportPDF, s: Section) -> None:
-    pdf.heading(pick(s.title, pdf.locale))
+    table_next = bool(s.table and s.table.rows and not (s.note or s.chart or s.findings))
+    pdf.heading(pick(s.title, pdf.locale), keep=TABLE_START if table_next else 0)
     if s.note:
         pdf.paragraph(pick(s.note, pdf.locale), 7.6, INK3, space=1.4)
     if s.chart:
