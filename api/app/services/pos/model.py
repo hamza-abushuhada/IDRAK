@@ -76,13 +76,16 @@ class ProductRef:
     name_ar: str | None = None
     category: str | None = None
     external_id: str | None = None
+    # The other categories a source files it under.
+    also_in: tuple[str, ...] = ()
 
     def canonical(self) -> dict:
         return {"name": (self.name or "").strip(), "sku": (self.sku or "").strip() or None,
                 **({"external_id": self.external_id} if self.external_id else {}),
                 "barcode": (self.barcode or "").strip() or None,
                 "name_ar": (self.name_ar or "").strip() or None,
-                "category": (self.category or "").strip() or None}
+                "category": (self.category or "").strip() or None,
+                **({"also_in": list(self.also_in)} if self.also_in else {})}
 
 
 @dataclass

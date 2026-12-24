@@ -88,34 +88,70 @@ class Resolver:
         self.cache[key] = pid
         return pid
 
-    async def categorize(self, c, product_id, name: str | None) -> None:
+    async def categorize(self, c, product_id, ref: model.ProductRef, *, filed_as=None) -> None:
         """File a product this connection owns under the category its source gives it.
 
-        Only an empty category is filled: one the merchant chose here is theirs,
-        and a product that came from a file belongs to the file. The names are
-        compared the way a file import compares them, in either language, so the
-        same shelf reached from two sources stays one category.
+        The source is followed for as long as the category here is the one it gave:
+        moving the item there moves it here. A category that came from anywhere else
+        stays, and a product that came from a file belongs to the file. What this
+        source gave is kept beside its other records; for a product filed before that
+        was kept, `filed_as(names)` answers from the last message received.
+        Names are compared the way a file import compares them, in either language,
+        so the same shelf reached from two sources stays one category.
         """
-        wanted = match_key(name or "")
-        if not wanted or not await c.fetchval(
-                """select 1 from products where id=$1 and org_id=$2 and pos_connection_id=$3
-                   and category_id is null""", product_id, self.org, self.connection_id):
+        wanted = match_key(ref.category or "")
+        if not wanted:
             return
+        row = await c.fetchrow(
+            """select p.category_id, k.name, k.name_ar,
+                      (select r.internal_id from pos_source_records r
+                        where r.org_id=p.org_id and r.provider_code=$4 and r.account_ref=$5
+                          and r.entity='categories' and r.external_id=$6) as given
+                 from products p left join categories k on k.id=p.category_id
+                where p.id=$1 and p.org_id=$2 and p.pos_connection_id=$3""",
+            product_id, self.org, self.connection_id, self.provider, self.account, ref.external_id)
+        if row is None:
+            return
+        current = row["category_id"]
+        here = [n for n in (row["name"], row["name_ar"]) if n]
+        keys = {match_key(n) for n in here}
+        if current and wanted in keys:
+            await self._category_given(c, ref, current)
+            return
+        if current:
+            if current != row["given"] and not (row["given"] is None and filed_as and filed_as(here)):
+                return
+            # Still on this shelf in the source, which only listed another one first.
+            if any(match_key(n) in keys for n in ref.also_in):
+                return
         # Two connections of one business may meet the same new category at once.
         await c.execute("select pg_advisory_xact_lock(hashtext($1))", f"pos-category:{self.org}")
         category_id = None
-        for row in await c.fetch(
+        for known in await c.fetch(
                 "select id, name, name_ar from categories where org_id=$1 order by name, id", self.org):
-            if wanted in (match_key(row["name"]), match_key(row["name_ar"] or "")):
-                category_id = row["id"]
+            if wanted in (match_key(known["name"]), match_key(known["name_ar"] or "")):
+                category_id = known["id"]
                 break
         if category_id is None:
             category_id = await c.fetchval(
                 "insert into categories(org_id,name,name_ar) values($1,$2,$2) returning id",
-                self.org, name.strip()[:200])
+                self.org, ref.category.strip()[:200])
+        if await c.fetchval(
+                """update products set category_id=$3 where id=$1 and org_id=$2
+                   and category_id is not distinct from $4 returning id""",
+                product_id, self.org, category_id, current):
+            await self._category_given(c, ref, category_id)
+
+    async def _category_given(self, c, ref: model.ProductRef, category_id) -> None:
+        if not ref.external_id:
+            return
         await c.execute(
-            "update products set category_id=$3 where id=$1 and org_id=$2 and category_id is null",
-            product_id, self.org, category_id)
+            """insert into pos_source_records(org_id,connection_id,provider_code,account_ref,event_type,
+                                              external_id,entity,internal_id,content_hash)
+               values($1,$2,$3,$4,'product_category',$5,'categories',$6,'')
+               on conflict (org_id,provider_code,account_ref,entity,external_id)
+               do update set connection_id=excluded.connection_id, internal_id=excluded.internal_id, updated_at=now()""",
+            self.org, self.connection_id, self.provider, self.account, ref.external_id, category_id)
 
     async def _match_product(self, c, code, sku, external_id):
         if code:

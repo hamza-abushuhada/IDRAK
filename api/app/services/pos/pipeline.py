@@ -23,6 +23,7 @@ import datetime as dt
 import hashlib
 import os
 import uuid
+from dataclasses import replace
 from decimal import Decimal
 
 import asyncpg
@@ -406,7 +407,8 @@ async def _record_payments(c, org_id: str, connection_id: str, sale_id, sale: "m
          for i, p in enumerate(sale.payments)])
 
 
-async def _apply_product(c, org_id: str, connection_id: str, ev: "model.Event", resolver: identity.Resolver):
+async def _apply_product(c, org_id: str, connection_id: str, ev: "model.Event", resolver: identity.Resolver,
+                         prior_hash: str | None = None):
     pu: model.ProductUpdate = ev.payload
     pid = await resolver.product(c, pu.product, product_id=pu.external_id, price=pu.price, cost=pu.cost)
     if pu.cost is not None or pu.price is not None:
@@ -416,7 +418,15 @@ async def _apply_product(c, org_id: str, connection_id: str, ev: "model.Event", 
             """update products set cost=coalesce($4,cost), price=coalesce($5,price)
                where id=$1 and org_id=$2 and pos_connection_id=$3""",
             pid, org_id, connection_id, pu.cost, pu.price)
-    await resolver.categorize(c, pid, pu.product.category)
+
+    def filed_as(names) -> bool:
+        """Was the last message this one, but for the category being one of these?"""
+        return any(replace(ev, payload=replace(pu, product=replace(pu.product, category=n, also_in=()))).content_hash()
+                   == prior_hash for n in names)
+
+    # The message names the product even where the reference does not.
+    ref = pu.product if pu.product.external_id else replace(pu.product, external_id=pu.external_id)
+    await resolver.categorize(c, pid, ref, filed_as=filed_as if prior_hash else None)
     return pid
 
 
@@ -630,7 +640,8 @@ async def _persist_event(c, p: dict, ev: model.Event) -> str:
                 prev_internal, org_id, connection_id)
         internal_id = prev_internal or ""
     elif ev.type == model.EVENT_PRODUCT:
-        internal_id = await _apply_product(c, org_id, connection_id, ev, p["resolver"])
+        internal_id = await _apply_product(c, org_id, connection_id, ev, p["resolver"],
+                                           prior.content_hash if prior else None)
     elif ev.type == model.EVENT_INVENTORY:
         internal_id = await _apply_inventory(c, org_id, ev, p["resolver"], connection_id)
     else:

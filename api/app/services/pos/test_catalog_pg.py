@@ -102,7 +102,8 @@ class CatalogCase(ConnectPostgresCase):
             rows = [i for i in self.items if not since or str(i.get("updated_at") or "") >= since]
             return self.page(request, "items", rows)
         if path.endswith("/categories"):
-            return httpx.Response(200, json={"categories": [{"id": CATEGORY, "name": "Apparel"}]})
+            return httpx.Response(200, json={"categories": [
+                {"id": CATEGORY, "name": "Apparel"}, {"id": "summer", "name": "Summer"}]})
         if path.endswith("/inventory"):
             since = request.url.params.get("updated_at_min")
             rows = [l for l in self.levels if not since or str(l.get("updated_at") or "") >= since]
@@ -269,6 +270,55 @@ class CatalogueImportTests(CatalogCase):
 
         self.assertEqual(result["updated"], 1)
         self.assertEqual(await self.shelves(), {"File shirt": None, "Cap / Large / Green": "Summer"})
+
+    async def resend(self, day: int, **fields) -> dict:
+        """The source sends the same item again, changed, on a later day of December."""
+        self.items = [item(updated_at=f"2020-12-{day:02d}T00:00:00.000Z", **fields)]
+        await self.pool.execute("update pos_connections set cursor='{}'::jsonb where id=$1", self.connection_id)
+        result = await self.run_stream()
+        self.assertEqual(result["failed"], 0)
+        return result
+
+    async def test_a_product_moved_in_its_source_moves_here_and_back(self):
+        self.items = [item()]
+        await self.run_stream()
+
+        await self.resend(2, category_id="summer")
+        self.assertEqual(await self.shelves(), {"T-shirt / Large / Green": "Summer"})
+        await self.resend(3, category_id=CATEGORY)
+        self.assertEqual(await self.shelves(), {"T-shirt / Large / Green": "Apparel"})
+
+        self.assertEqual((await self.categories(), len(await self.products())), (2, 1), "nothing is doubled")
+        await self.resend(4, category_id=None)
+        self.assertEqual(await self.shelves(), {"T-shirt / Large / Green": "Apparel"}, "no category is not a move")
+
+    async def test_a_category_given_by_something_else_survives_a_move_in_the_source(self):
+        self.items = [item()]
+        await self.run_stream()
+        mine = await self.pool.fetchval(
+            "insert into categories(org_id,name) values($1,'Clearance') returning id", self.org)
+        await self.pool.execute("update products set category_id=$2 where org_id=$1", self.org, mine)
+
+        await self.resend(2, category_id="summer")
+
+        self.assertEqual(await self.shelves(), {"T-shirt / Large / Green": "Clearance"})
+
+    async def test_a_product_filed_before_the_source_was_remembered_follows_a_plain_move(self):
+        self.items = [item()]
+        await self.run_stream()
+        forget = "delete from pos_source_records where org_id=$1 and entity='categories'"
+        await self.pool.execute(forget, self.org)
+        await self.resend(2, category_id="summer")
+        self.assertEqual(await self.shelves(), {"T-shirt / Large / Green": "Summer"},
+                         "the last message proves where the category came from")
+
+        await self.pool.execute(forget, self.org)
+        mine = await self.pool.fetchval(
+            "insert into categories(org_id,name) values($1,'Clearance') returning id", self.org)
+        await self.pool.execute("update products set category_id=$2 where org_id=$1", self.org, mine)
+        await self.resend(3, category_id=CATEGORY)
+        self.assertEqual(await self.shelves(), {"T-shirt / Large / Green": "Clearance"},
+                         "and without that proof the category stays")
 
     async def test_an_item_without_a_category_is_filed_when_the_source_next_sends_it(self):
         self.items = [item(category_id=None)]

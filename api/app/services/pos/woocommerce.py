@@ -464,7 +464,8 @@ def product_event(row: dict, *, parent: dict | None = None) -> 'model.Event | No
             if isinstance(c, dict) and str(c.get('name') or '').strip()]
     ref = model.ProductRef(name=name, sku=str(row.get('sku') or '').strip() or None,
                            barcode=str(row.get('global_unique_id') or '').strip() or None,
-                           category=cats[0] if cats else None, external_id=str(pid))
+                           category=cats[0] if cats else None, also_in=tuple(cats[1:]),
+                           external_id=str(pid))
     price = row.get('price')
     if price in (None, ''):
         price = row.get('regular_price')

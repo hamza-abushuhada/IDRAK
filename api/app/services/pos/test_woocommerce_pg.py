@@ -675,6 +675,19 @@ class CataloguePassTests(SyncCase):
         self.assertEqual(await self.pool.fetchval(
             'select count(*) from products where org_id=$1', self.org), 2)
 
+    async def test_a_move_in_the_shop_is_followed_and_one_more_category_is_not_a_move(self):
+        from app.services.pos import pipeline
+        await self.pool.execute("insert into products(org_id, name, sku) values($1,'From a file','ZA-250')", self.org)
+        soap = self.products[0]
+        for day, names, expected in ((1, ['Soap'], 'Soap'), (2, ['Gifts', 'Soap'], 'Soap'), (3, ['Gifts'], 'Gifts')):
+            self.products = [{**soap, 'date_modified_gmt': f'2030-01-0{day}T00:00:00',
+                              'categories': [{'id': i, 'name': n} for i, n in enumerate(names)]}, self.products[1]]
+            with self.patched():
+                await pipeline.run_stream(str(self.org), await self.row(), 'catalog')
+            self.assertEqual({r['sku']: r['name'] for r in await self.pool.fetch(
+                """select p.sku, k.name from products p left join categories k on k.id=p.category_id
+                   where p.org_id=$1""", self.org)}, {'SOAP-1': expected, 'ZA-250': None}, names)
+
     async def test_an_excel_product_keeps_the_cost_its_owner_recorded(self):
         """A match to a product IDRAK already holds must not touch its cost: the
         WooCommerce event states no cost at all, so the stored one stands."""
