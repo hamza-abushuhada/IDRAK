@@ -21,6 +21,17 @@ const page = read('app/[locale]/app/integrations/page.tsx');
 const review = read('app/[locale]/app/integrations/review/page.tsx');
 const model = read('components/app/connect/model.ts');
 
+test('a passed test on a stopped connection says it still has to be connected again', () => {
+  assert.match(code(page), /t === true && conn\.status_detail\?\.state === "needs_reconnection"[\s\S]{0,200}Connect it again below/);
+});
+
+test('stock whose cost is unknown is never shown as worth nothing', () => {
+  const inventory = code(read('components/workspace/products/InventoryTab.tsx'));
+  const value = inventory.slice(inventory.indexOf('key: "value"'), inventory.indexOf('key: "next_expiry"'));
+  assert.match(value, /cost_known === false \? [\s\S]{0,80}tx\("no cost"/);
+  assert.match(inventory, /with no cost, left out/);
+});
+
 test('exactly two platforms are offered, one per type', () => {
   const codes = [...vendors.matchAll(/code: "([a-z_]+)"/g)].map((m) => m[1]);
   assert.deepEqual(codes, ['loyverse', 'woocommerce']);
