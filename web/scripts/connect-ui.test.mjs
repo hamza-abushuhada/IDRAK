@@ -32,6 +32,16 @@ test('stock whose cost is unknown is never shown as worth nothing', () => {
   assert.match(inventory, /with no cost, left out/);
 });
 
+test('a report is taken away through Export alone, in all three formats', () => {
+  const menu = code(read('components/reports/ExportMenu.tsx'));
+  assert.match(menu, /tx\("Export", "تصدير"\)/);
+  for (const format of ['pdf', 'xlsx', 'csv']) assert.match(menu, new RegExp(`go\\("${format}"\\)`));
+  for (const file of ['components/reports/ExportMenu.tsx', 'components/reports/ReportScreen.tsx',
+    'components/reports/ReportView.tsx', 'components/reports/CatalogGrid.tsx', 'app/[locale]/app/reports/page.tsx']) {
+    assert.doesNotMatch(code(read(file)), /window\.print|Printer|tx\("Print"/, `${file} prints by itself`);
+  }
+});
+
 test('exactly two platforms are offered, one per type', () => {
   const codes = [...vendors.matchAll(/code: "([a-z_]+)"/g)].map((m) => m[1]);
   assert.deepEqual(codes, ['loyverse', 'woocommerce']);

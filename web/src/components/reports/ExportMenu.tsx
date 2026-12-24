@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
-import { ChevronDown, Download, FileSpreadsheet, FileText, Loader2, Printer, Table2 } from "lucide-react";
+import { ChevronDown, Download, FileSpreadsheet, FileText, Loader2, Table2 } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { downloadFile } from "@/lib/api";
 import { toast } from "@/components/ui/toast";
@@ -38,10 +38,6 @@ export default function ExportMenu({ reportId, query, disabled }: {
 
   return (
     <div className="no-print flex items-center gap-2">
-      <Button variant="secondary" onClick={() => window.print()} disabled={disabled}
-        title={tx("Print this report", "اطبع هذا التقرير")}>
-        <Printer size={15} />{tx("Print", "طباعة")}
-      </Button>
       <DropdownMenu.Root>
         <DropdownMenu.Trigger asChild>
           <Button data-basira="report-export" disabled={disabled || !!busy}>
