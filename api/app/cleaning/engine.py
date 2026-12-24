@@ -179,7 +179,7 @@ class Matcher:
                     self.exact.setdefault(mk, i)
                 sk = skeleton(k)
                 if sk:
-                    self.skel.setdefault(sk, i)
+                    self.skel.setdefault((sk, is_arabic(k)), set()).add(i)
 
     def _sizes_of_one_item(self, cands: list[int], best: int) -> bool:
         """Whether another catalog item is the best candidate's name with a different number."""
@@ -212,9 +212,16 @@ class Matcher:
                 # is only the shortest size. The name doesn't say which one was sold.
                 return None, 0
             return self.entries[self.owner[cands[best[2]]]]["name"], round(best[1] / 100, 2)
+        # The skeleton drops the vowels to meet an Arabic spelling with its English one. Between
+        # two names in the same script it says nothing: "East" and "South" are both "st", and a
+        # new East branch was offered as a spelling of South. Same rule as cluster_values.
         sk = skeleton(value)
-        if sk in self.skel and nums(self.entries[self.skel[sk]]["name"]) == vn                 and (vsig is None or V.sig_compatible(vsig, V.signature(self.entries[self.skel[sk]]["name"]))):
-            return self.entries[self.skel[sk]]["name"], 0.8
+        if len(sk.replace(" ", "")) >= (3 if self.loose else 4):
+            owners = {i for i in self.skel.get((sk, not is_arabic(value)), ())
+                      if nums(self.entries[i]["name"]) == vn
+                      and (vsig is None or V.sig_compatible(vsig, V.signature(self.entries[i]["name"])))}
+            if len(owners) == 1:
+                return self.entries[owners.pop()]["name"], 0.8
         # One name inside the other ("بيبسي" in "بيبسي 330 مل علبة"). partial_token_set_ratio
         # alone scores 100 on a single shared word, so it only shortlists; subset_match
         # decides, and two different catalog products matching means it's ambiguous.

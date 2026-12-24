@@ -43,6 +43,19 @@ class Branches(unittest.TestCase):
         out = cluster_values(Counter({"فرع إربد - شارع الجامعة": 5, "Irbid Mecca Street": 4, "Irbid": 3}), "branch")
         self.assertEqual(out["Irbid"][0], "Irbid")
 
+    def test_a_branch_is_not_a_spelling_of_another_because_the_consonants_agree(self):
+        """Branch "East" was offered as a spelling of the existing "South"."""
+        m = Matcher([{"name": n, "keys": [n, ""]} for n in ("North", "South")], loose=True, places=True)
+        for new in ("East", "West"):
+            self.assertIsNone(m.match(new)[0], new)
+        self.assertEqual(m.match("south")[0], "South")
+
+    def test_sound_alike_needs_the_other_script_and_one_answer(self):
+        self.assertIsNone(Matcher([{"name": "Water", "keys": ["Water"]}]).match("Waiter Tray")[0])
+        shops = [{"name": "Marwan", "keys": ["Marwan", ""]}, {"name": "Mirwan", "keys": ["Mirwan", ""]}]
+        self.assertEqual(Matcher(shops[:1], loose=True, places=True).match("مروان")[0], "Marwan")
+        self.assertIsNone(Matcher(shops, loose=True, places=True).match("مروان")[0])
+
     def test_existing_branch_found_from_another_spelling(self):
         m = Matcher([{"name": "Khalda", "keys": ["Khalda", ""]}], loose=True, places=True)
         self.assertEqual(m.match("فرع خلدا")[0], "Khalda")

@@ -69,6 +69,7 @@ function ReorderScreen() {
 
           <div data-basira="reorder-suppliers" className="mt-6 space-y-4">
             {!d ? [0, 1].map((i) => <Card key={i} className="p-5"><Skeleton className="h-5 w-56" /><Skeleton className="mt-4 h-24 w-full" /></Card>) :
+              !d.groups.length && d.history_days === 0 ? <Card><Empty title={tx("No sales to plan from yet", "لسا ما في مبيعات نخطّط منها")} body={tx("Orders are worked out from how fast each item sells. Upload your sales or connect your till first.", "الطلبيات بتنحسب من سرعة بيع كل صنف. ارفع مبيعاتك أو اربط الكاشير أول.")} /></Card> :
               !d.groups.length ? <Card><Empty title={tx("Nothing to order right now", "ما في إشي لازم ينطلب هلأ")} body={tx("Stock covers the chosen period at every branch.", "المخزون بكفي للفترة المختارة بكل الفروع.")} /></Card> :
                 <Groups key={cover} groups={d.groups} />}
           </div>

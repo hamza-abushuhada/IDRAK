@@ -484,6 +484,16 @@ class Scenarios(RealDatabase):
 
     # A product list says which category each item is in: it was read, shown as
     # recognised on the mapping screen, and dropped.
+    async def test_a_payment_method_left_unanswered_is_kept_as_written(self):
+        """"Cash", with its spelling fix neither approved nor rejected, was stored as not recorded."""
+        head, fields = SALES_H + ["Paid by"], {**SALES_F, "Paid by": "payment_method"}
+        rows = [r + [p] for r, p in zip(MILK_ROWS, ("Cash", "كاش", "Barter"))]
+        got = await self.apply(await self.clean(await self.upload(head, rows, fields, "sales")))
+        self.assertEqual({r["invoice_number"]: r["payment_method"] for r in await self.many(
+            "select invoice_number, payment_method from sales where org_id=$1", self.org)},
+            {"1001": "cash", "1002": "cash", "1003": "other"})
+        self.assertEqual(got["imported"]["payment_other"], 1)
+
     async def test_a_product_list_brings_its_categories(self):
         head, fields = PRODUCTS_H + ["Category"], {**PRODUCTS_F, "Category": "category"}
         await self.apply(await self.clean(await self.upload(PRODUCTS_H, [

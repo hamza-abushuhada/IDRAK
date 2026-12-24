@@ -19,7 +19,7 @@ from .. import db
 from ..auth import Ctx, require
 from ..cleaning import engine
 from ..cleaning import parsers as cleaning_parsers
-from ..cleaning.arabic import match_key, place_key
+from ..cleaning.arabic import PAYMENT_LOOKUP, match_key, place_key
 from ..cleaning.context import KIND_ALIAS, load_context
 from ..cleaning import learning, referee, safety
 from ..cleaning import sector as SEC
@@ -1646,6 +1646,9 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                     if not items and not ret_items:
                         continue
                     pm = g(r0, "payment_method")
+                    if pm and pm not in _PAYMENTS:
+                        # "Cash" or "كاش" with its spelling fix left unanswered is still cash.
+                        pm = PAYMENT_LOOKUP.get(match_key(pm), pm)
                     if pm not in _PAYMENTS:
                         # A missing or unknown payment method is still a sale: it's
                         # kept as "other" (shown as "not recorded"), not dropped.
