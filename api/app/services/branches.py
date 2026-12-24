@@ -162,7 +162,9 @@ async def remove_unused(c, org_id: str, ids: list[str]) -> int:
                 and not exists (select 1 from inventory_levels where branch_id=b.id)
                 and not exists (select 1 from inventory_batches where branch_id=b.id)
                 and not exists (select 1 from goals where branch_id=b.id)
-                and not exists (select 1 from alert_rules where branch_id=b.id) returning 1)
+                and not exists (select 1 from alert_rules where branch_id=b.id)
+                and not exists (select 1 from pos_inventory_authority where branch_id=b.id)
+                and not exists (select 1 from pos_inventory_observed where branch_id=b.id) returning 1)
             select count(*) from d""", org_id, bid)
     return gone
 
