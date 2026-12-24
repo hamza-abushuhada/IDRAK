@@ -164,6 +164,14 @@ def file_memory(headers: list[str], rows: list[list], mapping: dict, state: dict
     return fp, {"columns": cols, "entity": entity, "signature": _key_signature(headers, mapping) if entity else None}
 
 
+def stock_read_as_sold(header: str, field: str | None, held: set) -> bool:
+    """A saved answer from when "Stock Quantity" was read as the quantity sold.
+
+    In a file of items (no date or receipt, no other stock column) it is the stock.
+    """
+    return field == "quantity" and _EXACT.get(header_key(header)) == "stock" and not held & {"stock", "date", "invoice_number"}
+
+
 def apply_file_memory(headers: list[str], rows: list[list], saved: dict | None) -> tuple[dict[str, dict], set[str]] | None:
     """The saved mapping for this file, value-checked, and its "don't use" columns.
 
@@ -182,10 +190,8 @@ def apply_file_memory(headers: list[str], rows: list[list], saved: dict | None) 
         if not isinstance(entry, dict):
             return None
         f = entry.get("field")
-        # "Stock Quantity" used to be read as the quantity sold, and that reading was saved.
-        # In a file of items (no date of sale) it is the stock: read so now, and shown to
-        # the user to confirm, since the saved answer is being changed.
-        if f == "quantity" and _EXACT.get(header_key(h)) == "stock" and not held & {"stock", "date", "invoice_number"}:
+        # Read right now, and shown to the user to confirm, since a saved answer is being changed.
+        if stock_read_as_sold(h, f, held):
             taken.add("stock")
             out[h] = {"field": "stock", "confidence": 0.8, "source": "memory", "via": "file", "review": True, "evidence": None}
             continue

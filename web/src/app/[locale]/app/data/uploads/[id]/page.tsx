@@ -250,7 +250,7 @@ export default function MappingPage() {
 
   return (
     <div>
-      <PageHeader eyebrow={tx("Step 1 of 2 · Map columns", "خطوة 1 من 2 · ربط الأعمدة")} title={u ? u.file_name : <Skeleton className="h-8 w-64" />}
+      <PageHeader eyebrow={tx("Step 1 of 2 · Map columns", "خطوة 1 من 2 · ربط الأعمدة")} title={u ? <bdi>{u.file_name}</bdi> : <Skeleton className="h-8 w-64" />}
         subtitle={u ? tx(`${u.row_count.toLocaleString()} rows · ${u.column_count} columns · detected: ${entityLabel(entity)}`, `${u.row_count.toLocaleString()} صف · ${u.column_count} عمود · نوع الملف: ${entityLabel(entity)}`) : undefined}
         actions={<Button size="lg" onClick={clean} loading={cleaning} disabled={!u || pending.length > 0 || entityPending} data-basira="clean-button"
           title={entityPending ? tx("Confirm the file type first", "أكّد نوع الملف أولاً")

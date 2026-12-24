@@ -16,6 +16,10 @@ import BatchNav from "@/components/data/BatchNav";
 import { useSession } from "@/components/app/session";
 
 type Score = { score: number; dimensions: Record<string, number> };
+const CATEGORY: Record<string, [string, string]> = {
+  standardize: ["tidied", "ترتيب"], format: ["format", "تنسيق"], fix: ["fix", "تصحيح"], merge: ["merge", "دمج"],
+  dedupe: ["duplicates", "تكرار"], memory: ["from memory", "من الذاكرة"],
+};
 type Issue = { key: string; kind: "fix" | "flag"; title_en: string; title_ar: string; category: string; count: number; examples: { before: string; after: string; column: string }[] };
 // What the file says a value is: barcode, item code, size, colour, strength — as written.
 type Identity = Record<string, string[]>;
@@ -132,7 +136,7 @@ export default function RunPage() {
 
   return (
     <div>
-      <PageHeader eyebrow={tx("Step 2 of 2 · Review & apply", "خطوة 2 من 2 · راجع وطبّق")} title={r?.file_name || <Skeleton className="h-8 w-64" />}
+      <PageHeader eyebrow={tx("Step 2 of 2 · Review & apply", "خطوة 2 من 2 · راجع وطبّق")} title={r?.file_name ? <bdi>{r.file_name}</bdi> : <Skeleton className="h-8 w-64" />}
         subtitle={tx("Nothing is saved until you apply. Every change is explained and reversible.", "ما في إشي بينحفظ قبل ما تطبّق. كل تعديل مشروح وبتقدر تتراجع عنه.")}
         actions={r && (
           <>
@@ -317,7 +321,7 @@ export default function RunPage() {
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <p className="font-medium text-ink">{tx(i.title_en, i.title_ar)}</p>
-                      <p className="mt-0.5 text-[12.5px] text-ink-3"><span className="num">{i.count.toLocaleString()}</span> {tx("cells", "خلية")} · <Badge tone={i.category === "merge" ? "terra" : i.category === "fix" ? "saffron" : i.category === "dedupe" ? "sky" : i.category === "memory" ? "olive" : "neutral"}>{i.category}</Badge></p>
+                      <p className="mt-0.5 text-[12.5px] text-ink-3"><span className="num">{i.count.toLocaleString()}</span> {tx("cells", "خلية")} · <Badge tone={i.category === "merge" ? "terra" : i.category === "fix" ? "saffron" : i.category === "dedupe" ? "sky" : i.category === "memory" ? "olive" : "neutral"}>{CATEGORY[i.category] ? tx(...CATEGORY[i.category]) : i.category}</Badge></p>
                     </div>
                     {!imported && can("manager") && (
                       <div className="flex shrink-0 gap-1">
@@ -329,9 +333,9 @@ export default function RunPage() {
                   <div className="mt-3 space-y-1.5">
                     {i.examples.map((e, k) => (
                       <div key={k} className="flex flex-wrap items-center gap-2 font-mono text-[12px]">
-                        <span className="max-w-[46%] truncate rounded bg-[#f6d9d3]/60 px-1.5 py-0.5 text-danger line-through decoration-danger/40">{e.before || "∅"}</span>
+                        <span className="max-w-[46%] truncate rounded bg-[#f6d9d3]/60 px-1.5 py-0.5 text-danger line-through decoration-danger/40">{e.before === "(empty row)" ? tx("(empty row)", "(صف فاضي)") : e.before || "∅"}</span>
                         <span className="text-ink-3 rtl:rotate-180">→</span>
-                        <span className="max-w-[46%] truncate rounded bg-olive-soft px-1.5 py-0.5 text-olive">{e.after || "∅"}</span>
+                        <span className="max-w-[46%] truncate rounded bg-olive-soft px-1.5 py-0.5 text-olive">{e.after ? (e.after.startsWith("duplicate of row ") ? tx(e.after, `مكرر من الصف ${e.after.slice(17)}`) : e.after) : "∅"}</span>
                       </div>
                     ))}
                   </div>

@@ -482,6 +482,31 @@ class Scenarios(RealDatabase):
                          f"old_costs the run recorded: {recorded!r}")
         self.assertEqual(await self.one("select price from products where id=$1", pid), Decimal("1.250"))
 
+    async def test_a_saved_column_rule_from_before_does_not_hide_the_stock(self):
+        async def read(csv):
+            rules = [(self.org, h, f) for h, f in (("Item", "product"), ("Stock Quantity", "quantity"))]
+            async with data.db.transaction() as c:
+                await c.execute("delete from mapping_fingerprints where org_id=$1", self.org)
+                await c.executemany("insert into cleaning_rules(org_id,column_kind,match_value,replace_value) values($1,'column',$2,$3) on conflict do nothing", rules)
+            up = await data._create_upload(self.ctx, "f.csv", csv.encode())
+            return up["mapping"]["Stock Quantity"]
+        got = await read("Item,Stock Quantity\nRice,5\nTea,7\n")
+        self.assertEqual((got["field"], got["review"]), ("stock", True))
+        got = await read("Item,Stock Quantity,Date\nRice,5,2026-06-01\nTea,7,2026-06-02\n")
+        self.assertEqual(got["field"], "quantity")
+
+    async def test_a_repeated_list_is_not_said_to_double_sales(self):
+        head, fields = ["Item", "Price"], {"Item": "product", "Price": "unit_price"}
+        for name in ("a.csv", "b.csv"):
+            run = await self.clean(await self.upload(head, [["Rice", "2.500"]], fields, "products", name))
+            if name == "a.csv":
+                await self.apply(run)
+        with self.assertRaises(HTTPException) as cm:
+            await self.apply(run)
+        self.assertEqual(cm.exception.detail["code"], "duplicate_file")
+        self.assertNotIn("sales", cm.exception.detail["en"])
+        self.assertNotIn("المبيعات", cm.exception.detail["ar"])
+
     async def test_undo_takes_back_the_branch_the_file_added(self):
         head = ["Receipt", "Date", "Product", "Qty", "Price", "Total", "Branch"]
         fields = {"Receipt": "invoice_number", "Date": "date", "Product": "product", "Qty": "quantity",

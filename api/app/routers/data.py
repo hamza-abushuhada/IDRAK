@@ -225,6 +225,10 @@ async def _create_upload(ctx: Ctx, filename: str, data: bytes, source: str = "up
                 explicit_unused.add(h)
             elif want in FIELDS:
                 mapping[h] = {"field": want, "confidence": 1.0, "source": "memory"}
+        held = {m.get("field") for m in mapping.values()}
+        for h in used_rules:
+            if learning.stock_read_as_sold(h, mapping[h]["field"], held):
+                mapping[h] = {"field": "stock", "confidence": 0.8, "source": "memory", "review": True}
         seen_fields: set[str] = set()
         for h in headers:
             f = mapping[h]["field"]
@@ -1190,12 +1194,15 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                     ctx.org_id, run.get("content_hash"), run["upload_id"])
             if twin:
                 when = twin["imported_at"].date().isoformat()
+                sales = run["entity"] == "sales"
                 raise HTTPException(409, {
                     "code": "duplicate_file",
                     "en": f"This file holds exactly the same rows as \"{twin['file_name']}\", imported on {when}. "
-                          "Importing it again would double those sales. Undo that import first, or upload the new rows only.",
+                          + ("Importing it again would double those sales. " if sales else "Everything in it is already in. ")
+                          + "Undo that import first, or upload the new rows only.",
                     "ar": f"هذا الملف نفس صفوف \"{twin['file_name']}\" اللي انستورد بتاريخ {when}. "
-                          "استيراده مرة تانية بيضاعف نفس المبيعات. تراجع عن الاستيراد الأول، أو ارفع الصفوف الجديدة بس.",
+                          + ("استيراده مرة تانية بيضاعف نفس المبيعات. " if sales else "كل اللي فيه انضاف من قبل. ")
+                          + "تراجع عن الاستيراد الأول، أو ارفع الصفوف الجديدة بس.",
                     "file_name": twin["file_name"], "imported_at": when})
         # Keyed by place, so "فرع خلدا" in this file finds the existing "Khalda" branch
         # instead of creating a second one (cleaning/arabic.py: place_key).

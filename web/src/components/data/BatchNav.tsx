@@ -41,7 +41,7 @@ export default function BatchNav({ batchId, uploadId, done }: { batchId?: string
       </Button>
       {next && (
         <Button size="sm" variant={done ? "primary" : "secondary"} href={batchFileHref(locale, next)}>
-          <span className="max-w-[240px] truncate">{tx("Next file", "الملف التالي")}: {next.file_name}</span>{arrow}
+          <span className="max-w-[240px] truncate">{tx("Next file", "الملف التالي")}: <bdi>{next.file_name}</bdi></span>{arrow}
         </Button>
       )}
     </div>

@@ -164,7 +164,7 @@ export default function DataHub() {
         <Table rows={uploads.data} empty={tx("No uploads yet — drop your first file above.", "ما في ملفات لسا — ارفع أول ملف فوق.")}
           onRow={(u) => u.batch_id ? router.push(`/${locale}/app/data/batches/${u.batch_id}`) : (u.last_run_id ? router.push(`/${locale}/app/data/runs/${u.last_run_id}`) : u.has_data && router.push(`/${locale}/app/data/uploads/${u.id}`))}
           cols={[
-            { key: "file", label: tx("File", "الملف"), render: (u) => <span className="font-medium text-ink">{u.file_name}</span> },
+            { key: "file", label: tx("File", "الملف"), render: (u) => <bdi className="font-medium text-ink">{u.file_name}</bdi> },
             { key: "entity", label: tx("Type", "النوع"), render: (u) => <span className="text-ink-2">{fileType(u.entity)}</span> },
             { key: "rows", label: tx("Rows", "الصفوف"), align: "end", render: (u) => <span className="num">{u.row_count.toLocaleString()}</span> },
             { key: "health", label: tx("Health", "الصحة"), render: (u) => u.health_before != null ? <span className="num"><span className="text-danger">{u.health_before.toFixed(0)}</span> <span className="text-ink-3">→</span> <span className="text-olive">{u.health_after?.toFixed(0)}</span></span> : "—" },
@@ -211,7 +211,7 @@ export default function DataHub() {
             </Card>
             <div>
               <p className="mb-1 text-[12px] font-medium uppercase tracking-wide text-ink-3">{tx("File", "الملف")}</p>
-              <p className="font-mono text-[13px] text-ink break-all">{pending.file_name}</p>
+              <p className="font-mono text-[13px] text-ink break-all"><bdi>{pending.file_name}</bdi></p>
               <p className="mt-1 text-[12.5px] text-ink-3">
                 <span className="num">{pending.row_count.toLocaleString()}</span> {tx("rows", "صف")} · {fileType(pending.entity)}
               </p>

@@ -262,9 +262,10 @@ function Notifications() {
   const { data } = useApiQuery<{ items: { id: string; kind: string; title: string; link: string | null; read_at: string | null; created_at: string }[]; unread: number }>("/notifications", { refetchInterval: 60000 });
   const readAll = useApiMutation("POST", "/notifications/read", { invalidate: ["/notifications"] });
   // Import notices are stored as one English line; read here in the page's language.
+  // The marks around the file name keep "9-sales.csv" in one piece inside an Arabic line.
   const titleOf = (n: { kind: string; title: string }) => {
     const m = n.kind === "cleaning" && /^(.*) cleaned & imported: (\d+) → (\d+)$/.exec(n.title);
-    return m ? tx(n.title, `تنظّف وانضاف ${m[1]}: من ${m[2]} إلى ${m[3]}`) : n.title;
+    return m ? tx(n.title, `تنظّف وانضاف \u2068${m[1]}\u2069: من ${m[2]} إلى ${m[3]}`) : n.title;
   };
   return (
     <DropdownMenu.Root onOpenChange={(o) => { if (!o && data?.unread) readAll.mutate(undefined); }}>

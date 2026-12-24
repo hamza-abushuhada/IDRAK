@@ -43,7 +43,7 @@ export default function BatchPage() {
                 <div key={upload.id} className="flex items-center gap-3 px-5 py-4">
                   <span className="num grid size-9 shrink-0 place-items-center rounded-md bg-sand text-ink-3">{index + 1}</span>
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium text-ink">{upload.file_name}</p>
+                    <p className="truncate font-medium text-ink"><bdi>{upload.file_name}</bdi></p>
                     <p className="mt-0.5 text-[12.5px] text-ink-3"><span className="num">{upload.row_count.toLocaleString()}</span> {tx("rows", "صف")}</p>
                   </div>
                   <Badge tone={upload.entity === "unknown" ? "saffron" : "sky"}>{tx(label[0], label[1])}</Badge>
