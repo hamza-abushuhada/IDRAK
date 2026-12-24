@@ -68,6 +68,18 @@ def has_tax(lines: list[Line]) -> bool:
     return any((_percent(ln.tax) or _amount(ln.tax) or 0) > 0 for ln in lines)
 
 
+def gap(lines: list[Line]) -> str | None:
+    """"garbled" when a tax cell holds something that is no amount, "blank" when none holds anything.
+
+    0 is an answer (no tax on this). An empty cell is not: it may be exempt goods
+    or a tax nobody wrote down, so the import says so instead of deciding.
+    """
+    cells = [str(ln.tax or "").strip().strip("-–—") for ln in lines]
+    if any(c and _percent(c) is None and _amount(c) is None for c in cells):
+        return "garbled"
+    return None if any(cells) else "blank"
+
+
 def _by_rate(parts: list[tuple[Decimal, Decimal]]) -> set[str]:
     """Which readings a usual rate explains, for every (goods, tax) with tax on it."""
     out = set()

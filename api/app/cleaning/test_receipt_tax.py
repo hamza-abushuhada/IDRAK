@@ -2,7 +2,7 @@
 import unittest
 from decimal import Decimal as D
 
-from app.cleaning.receipt_tax import Line, Receipt, has_tax, read
+from app.cleaning.receipt_tax import Line, Receipt, gap, has_tax, read
 
 
 def one(goods, tax, total=None, gross=None):
@@ -69,6 +69,16 @@ class Reading(unittest.TestCase):
 
     def test_tax_can_never_be_all_of_the_sale(self):
         self.assertEqual(read([one("1.000", "5.000", "6.000")]), [None])
+
+    def test_zero_is_an_answer_and_an_empty_cell_is_not(self):
+        lines = lambda *cells: [Line(D("5.000"), c, D("5.000")) for c in cells]
+        self.assertIsNone(gap(lines("0")))
+        self.assertIsNone(gap(lines("16%")))
+        self.assertIsNone(gap(lines("-0.800")), "a return's tax is an amount")
+        self.assertIsNone(gap(lines("0.800", None)), "one line of the receipt carries its tax")
+        self.assertEqual(gap(lines(None, "", " - ")), "blank")
+        self.assertEqual(gap(lines("0.800", "abc")), "garbled")
+        self.assertEqual(gap(lines("160%")), "garbled")
 
     def test_no_tax_written(self):
         self.assertFalse(has_tax([Line(D("1"), None), Line(D("1"), "0"), Line(D("1"), "0%"), Line(D("1"), "n/a")]))

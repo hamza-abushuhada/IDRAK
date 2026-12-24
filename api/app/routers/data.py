@@ -1165,7 +1165,8 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
     # المرتجعات (كمية سالبة) لا تُستورد: قيمتها سالبة وتقلب الإيراد والربح،
     # والمحل يحتاج يشوفها بحسابه على حدة. نعدّها ونبلّغ عنها بصراحة.
     returns = {"lines": 0, "invoices": 0, "value": Decimal("0")}
-    taxed = {"receipts": 0, "value": Decimal("0"), "unread": 0, "unread_sample": []}
+    taxed = {"receipts": 0, "value": Decimal("0"), "unread": 0, "unread_sample": [],
+             "missing": 0, "missing_sample": []}
     # الصفوف المتخطّاة: لا نرفض الملف، نجمعها ونعرضها للمستخدم.
     skipped: list[dict] = []
 
@@ -1518,6 +1519,16 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
         if entity == "sales":
             sale_recs, item_recs = [], []
             tax_docs: list[tuple[int, receipt_tax.Receipt]] = []  # (place in sale_recs, its tax as written)
+            tax_gaps: dict[str, list[str]] = {"blank": [], "garbled": []}
+
+            def note_tax(goods: Decimal, lines: list[receipt_tax.Line], shared: bool, invoice: str) -> None:
+                """Keep the tax of the receipt about to be added to sale_recs, or say that none can be read."""
+                hole = receipt_tax.gap(lines)
+                if hole:
+                    tax_gaps[hole].append(invoice)
+                elif receipt_tax.has_tax(lines):
+                    tax_docs.append((len(sale_recs), receipt_tax.Receipt(goods, lines, shared)))
+
             # Sector columns (size, colour, batch, order type...) kept with the line / the invoice.
             attr_recs: list[tuple] = []  # (kind, id, attributes as json)
 
@@ -1698,8 +1709,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                         stats["payment_other"] = stats.get("payment_other", 0) + 1
                     if ret_items:
                         rid = uuid.uuid4()
-                        if receipt_tax.has_tax(ret_tax_lines):
-                            tax_docs.append((len(sale_recs), receipt_tax.Receipt(ret_total, ret_tax_lines, bool(items))))
+                        note_tax(ret_total, ret_tax_lines, bool(items), inv)
                         sale_recs.append((rid, uuid.UUID(str(ctx.org_id)), br, emp, cust, inv, sold, ret_total, Decimal("0"),
                                           Decimal("0"), ret_total, pm, "returned", upload_id))
                         item_recs.extend(_line_recs(rid, ret_items))
@@ -1713,8 +1723,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                     sid = uuid.uuid4()
                     # لو الملف يحمل نسباً، مجموع خصومات البنود هو خصم الفاتورة.
                     discount = disc_lines if has_pct else (_money(g(r0, "discount") or 0) or Decimal("0"))
-                    if receipt_tax.has_tax(tax_lines):
-                        tax_docs.append((len(sale_recs), receipt_tax.Receipt(subtotal - discount, tax_lines, bool(ret_items))))
+                    note_tax(subtotal - discount, tax_lines, bool(ret_items), inv)
                     sale_recs.append((sid, uuid.UUID(str(ctx.org_id)), br, emp, cust, inv, sold, subtotal, discount, Decimal("0"),
                                       subtotal - discount, pm, "completed", upload_id))
                     item_recs.extend(_line_recs(sid, items))
@@ -1745,6 +1754,9 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 sale_recs[at] = tuple(rec)
                 taxed["receipts"] += 1
                 taxed["value"] += -tax if rec[12] == "returned" else tax
+            # An empty tax cell means something only in a file that writes tax elsewhere.
+            holes = tax_gaps["garbled"] + (tax_gaps["blank"] if tax_docs or tax_gaps["garbled"] else [])
+            taxed["missing"], taxed["missing_sample"] = len(holes), holes[:20]
             await flush_products()
             if new_custs:
                 # Before the sales that point at them. upload_id: deleting the file removes them too.

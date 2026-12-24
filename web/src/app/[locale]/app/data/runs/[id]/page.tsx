@@ -30,7 +30,7 @@ type Run = {
   stats: { rows_before: number; rows_after: number; issues: Issue[]; clusters: Cluster[]; conflicts?: Conflict[]; flag_count: number; memory_hits: number; import?: Record<string, number | string[]>; learned_rules?: number;
     skipped?: { count: number; items: { row: number | null; reason: string; reason_ar: string; data: Record<string, string> }[] };
     branches_created?: string[];
-    tax?: { receipts: number; value: number; unread: number; unread_sample: string[] };
+    tax?: { receipts: number; value: number; unread: number; unread_sample: string[]; missing?: number; missing_sample?: string[] };
     returns?: { lines: number; invoices: number; value: number; imported?: boolean } };
   rule_status: Record<string, { proposed: number; approved: number; rejected: number }>; totals: { proposed: number; approved: number; rejected: number };
   safety_tiers?: Record<string, string>; imported_at: string | null; reverted_at: string | null; batch_id: string | null;
@@ -68,7 +68,7 @@ export default function RunPage() {
   const [tab, setTab] = useState<"fixes" | "merges" | "grid" | "review">("fixes");
   const [busy, setBusy] = useState<string | null>(null);
   const [askUndo, setAskUndo] = useState(false);
-  const [result, setResult] = useState<{ imported: Record<string, number | string[]>; learned_rules: number; skipped?: { count: number; sample: { row: number | null; reason: string; reason_ar: string; data: Record<string, string> }[] }; branches_created?: string[]; tax?: { receipts: number; value: number; unread: number; unread_sample: string[] }; returns?: { lines: number; invoices: number; value: number; imported?: boolean } } | null>(null);
+  const [result, setResult] = useState<{ imported: Record<string, number | string[]>; learned_rules: number; skipped?: { count: number; sample: { row: number | null; reason: string; reason_ar: string; data: Record<string, string> }[] }; branches_created?: string[]; tax?: { receipts: number; value: number; unread: number; unread_sample: string[]; missing?: number; missing_sample?: string[] }; returns?: { lines: number; invoices: number; value: number; imported?: boolean } } | null>(null);
   const r = run.data;
   const refresh = () => qc.invalidateQueries({ predicate: (q) => String(q.queryKey[1] || "").includes(`/data/runs/${id}`) });
 
@@ -253,11 +253,12 @@ export default function RunPage() {
         })()}
         {(() => {
           const tax = result?.tax ?? r?.stats.tax;
-          if (!imported || !tax || !(tax.receipts || tax.unread)) return null;
+          if (!imported || !tax || !(tax.receipts || tax.unread || tax.missing)) return null;
+          const warn = Boolean(tax.unread || tax.missing);
           return (
-            <div className={`border-t px-6 py-3 text-[13.5px] text-ink ${tax.unread ? "border-saffron/40 bg-saffron/10" : "border-sky/30 bg-sky/10"}`}>
+            <div className={`border-t px-6 py-3 text-[13.5px] text-ink ${warn ? "border-saffron/40 bg-saffron/10" : "border-sky/30 bg-sky/10"}`}>
               <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
-                {tax.unread ? <AlertTriangle size={15} className="mt-0.5 text-saffron" /> : <Check size={15} className="mt-0.5 text-sky" />}
+                {warn ? <AlertTriangle size={15} className="mt-0.5 text-saffron" /> : <Check size={15} className="mt-0.5 text-sky" />}
                 <div className="min-w-0">
                   {tax.receipts > 0 && (
                     <p className="font-medium">
@@ -270,6 +271,13 @@ export default function RunPage() {
                       {tx(`On ${tax.unread} receipts we couldn't tell whether the tax is inside the price, so it was left out and their sales may read too high:`,
                           `بـ ${tax.unread} فاتورة ما قدرنا نعرف إذا الضريبة جوّا السعر، فما انحسبت وممكن مبيعاتهم تطلع أعلى من الواقع:`)}{" "}
                       <bdi className="num font-normal">{tax.unread_sample.join(", ")}</bdi>
+                    </p>
+                  )}
+                  {(tax.missing ?? 0) > 0 && (
+                    <p className="font-medium">
+                      {tx(`${tax.missing} receipts have no tax we can read in the file, so they were counted as having no tax. If they were taxed, their sales read too high:`,
+                          `${tax.missing} فاتورة ما إلها ضريبة مقروءة بالملف، فانحسبت بدون ضريبة. إذا كان عليها ضريبة، مبيعاتها طالعة أعلى من الواقع:`)}{" "}
+                      <bdi className="num font-normal">{(tax.missing_sample ?? []).join(", ")}</bdi>
                     </p>
                   )}
                 </div>
