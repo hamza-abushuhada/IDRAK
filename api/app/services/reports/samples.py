@@ -221,7 +221,7 @@ def _leaks() -> list[dict]:
          "body_ar": "افتح مخطط إعادة الطلب وابعث الطلبيات هلأ.",
          "link": "/app/insights/reorder",
          "items": [{"id": "p1", "name": "Arabic bread, large", "name_ar": "خبز عربي كبير",
-                    "branch": "Downtown", "daily_sales": 18.4}]},
+                    "branch": "Downtown", "branch_ar": "وسط البلد", "daily_sales": 18.4}]},
         {"kind": "dead_stock", "severity": "medium", "amount_jod": 2140.0,
          "title": "JD 2,140 is stuck in 23 items that barely sell",
          "title_ar": "2,140 د.أ عالقة في 23 صنفاً ما بتنباع تقريباً",
@@ -237,7 +237,7 @@ def _leaks() -> list[dict]:
          "body_ar": "قدّمها عالرف، اعمل عليها عرض، أو اطلب من المورد يبدّلها.",
          "link": "/app/products?filter=expiring",
          "items": [{"id": "p8", "name": "Labneh 500g", "name_ar": "لبنة 500 غرام",
-                    "branch": "Sweifieh", "quantity": 40, "expiry_date": "2026-12-27",
+                    "branch": "Sweifieh", "branch_ar": "الصويفية", "quantity": 40, "expiry_date": "2026-12-27",
                     "value": 86.0}]},
     ]
 

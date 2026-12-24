@@ -1068,11 +1068,15 @@ async def money_leaks(org_id: str, f: Filters, **_) -> Document:
     return d.prune()
 
 
+# What a finding's rows are about, when that is not a product.
+LEAK_SUBJECTS = {"cashier_anomaly": t("Employee", "الموظف"), "supplier_price": t("Supplier", "المورد")}
+
+
 def _leak_table(item: dict) -> Table:
     rows = item["items"]
-    keys = [k for k in rows[0].keys() if k not in ("id", "employee_id", "supplier_id", "name_ar")]
+    keys = [k for k in rows[0].keys() if k not in ("id", "employee_id", "supplier_id", "name_ar", "branch_ar")]
     labels = {
-        "name": t("Product", "الصنف"), "branch": t("Branch", "الفرع"), "stock": t("On hand", "المتوفر"),
+        "name": LEAK_SUBJECTS.get(item.get("kind"), t("Product", "الصنف")), "branch": t("Branch", "الفرع"), "stock": t("On hand", "المتوفر"),
         "value": t("Value at cost", "القيمة بالتكلفة"), "sold60": t("Sold in 60 days", "المباع بـ60 يوم"),
         "cost": t("Cost", "التكلفة"), "price": t("Price", "السعر"), "loss_90d": t("Shortfall, 90 days", "الفارق بـ90 يوم"),
         "since": t("Since", "منذ"), "quantity": t("Quantity", "الكمية"), "expiry_date": t("Expires", "تنتهي"),
@@ -1081,10 +1085,12 @@ def _leak_table(item: dict) -> Table:
         "discount_rate": t("Discount rate", "نسبة الخصم"), "peer_rate": t("Peer rate", "نسبة الزملاء"),
         "voids": t("Voided", "ملغية"), "void_rate": t("Void rate", "نسبة الإلغاء"),
         "excess_90d": t("Excess, 90 days", "الزائد بـ90 يوم"),
+        "qty": t("Returned", "المرتجع"), "refunded": t("Refunded", "المبلغ المرجوع"),
+        "profit_lost": t("Profit lost", "الربح الضائع"),
     }
     fmts = {"value": "money", "cost": "money3", "price": "money3", "loss_90d": "money", "extra_45d": "money",
             "excess_90d": "money", "stock": "qty", "sold60": "qty", "quantity": "qty", "daily_sales": "money3",
-            "pct": "pct", "discount_rate": "pct", "peer_rate": "pct", "void_rate": "pct", "voids": "int",
+            "pct": "pct", "discount_rate": "pct", "peer_rate": "pct", "void_rate": "pct", "voids": "int", "qty": "qty", "refunded": "money", "profit_lost": "money",
             "since": "date", "expiry_date": "date"}
     cols = []
     for k in keys:
@@ -1097,6 +1103,8 @@ def _leak_table(item: dict) -> Table:
         d = {k: v for k, v in r.items() if k in keys}
         if "name" in r:
             d["label"] = _name(r)
+        if r.get("branch"):
+            d["branch"] = _name(r, "branch", "branch_ar")
         out_rows.append(d)
     return Table(columns=cols, rows=out_rows)
 

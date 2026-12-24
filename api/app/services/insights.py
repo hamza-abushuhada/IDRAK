@@ -315,7 +315,7 @@ async def leaks(org_id: str) -> list[dict]:
         from sales s join employees e on e.id=s.employee_id left join branches b on b.id=e.branch_id
         where s.org_id=$1 and amman_date(s.sold_at) > $2::date - 90 group by 1,2,3,4,5 having count(*) > 50""", org_id, end),
         db.fetch("""
-        select p.id, p.name, p.name_ar, b.name branch, ib.quantity, ib.expiry_date, ib.quantity*p.cost value
+        select p.id, p.name, p.name_ar, b.name branch, b.name_ar branch_ar, ib.quantity, ib.expiry_date, ib.quantity*p.cost value
         from inventory_batches ib join products p on p.id=ib.product_id join branches b on b.id=ib.branch_id
         where ib.org_id=$1 and ib.quantity>0 and ib.expiry_date <= $2::date + 14 order by ib.expiry_date""", org_id, end),
         db.fetch("""
@@ -330,7 +330,7 @@ async def leaks(org_id: str) -> list[dict]:
         with v as (select si.product_id, s.branch_id, sum({N.NET_LINE}*{N.SIGN})/28.0 daily from sale_items si join sales s on s.id=si.sale_id
                    join {N.line_gross()} lg on lg.sale_id=si.sale_id
                    where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 28 group by 1,2)
-        select p.id, p.name, p.name_ar, b.name branch, v.daily, il.quantity from v join inventory_levels il on il.product_id=v.product_id and il.branch_id=v.branch_id
+        select p.id, p.name, p.name_ar, b.name branch, b.name_ar branch_ar, v.daily, il.quantity from v join inventory_levels il on il.product_id=v.product_id and il.branch_id=v.branch_id
         join products p on p.id=v.product_id join branches b on b.id=v.branch_id where il.quantity <= 0 and v.daily > 1.5 order by v.daily desc""", org_id, end),
         db.fetchrow(f"""
         select coalesce(sum({N.NET_SALE}) filter (where s.status='completed'),0) sold,
@@ -436,13 +436,13 @@ async def leaks(org_id: str) -> list[dict]:
                             f"{expired} are already past their date. Move them to the front, bundle them, or ask the supplier for a swap.",
                             f"منها {expired} منتهية فعلاً. قدّمها عالرف، اعمل عليها عرض، أو اطلب من المورد يبدّلها.",
                             "/app/products?filter=expiring",
-                            [{"id": x["id"], "name": x["name"], "name_ar": x["name_ar"], "branch": x["branch"], "quantity": x["quantity"], "expiry_date": x["expiry_date"], "value": _r(x["value"])} for x in exp[:20]]))
+                            [{"id": x["id"], "name": x["name"], "name_ar": x["name_ar"], "branch": x["branch"], "branch_ar": x["branch_ar"], "quantity": x["quantity"], "expiry_date": x["expiry_date"], "value": _r(x["value"])} for x in exp[:20]]))
 
     for s in sup[:3]:
         monthly = s["extra"] / 1.5
         out.append(_finding("supplier_price", "medium", monthly,
-                            f"{s['name']} raised prices {s['pct']:.0f}% on {s['items']} items",
-                            f"{s['name_ar'] or s['name']} رفع الأسعار {s['pct']:.0f}% على {s['items']} أصناف",
+                            f"{s['name']} raised prices {s['pct']:.0f}% on {s['items']} item{'' if s['items'] == 1 else 's'}",
+                            f"{s['name_ar'] or s['name']} رفع الأسعار {s['pct']:.0f}% على {'صنف واحد' if s['items'] == 1 else 'صنفين' if s['items'] == 2 else str(s['items']) + (' أصناف' if s['items'] <= 10 else ' صنف')}",
                             "Compare with another distributor or negotiate a volume discount before the next order.",
                             "قارن مع موزع ثاني أو فاوض على خصم كمية قبل الطلبية الجاية.",
                             f"/app/suppliers?highlight={s['id']}", [{"supplier_id": s["id"], "name": s["name"], "pct": _r(s["pct"], 1), "extra_45d": _r(s["extra"])}]))
@@ -453,7 +453,7 @@ async def leaks(org_id: str) -> list[dict]:
                             f"{len(so)} best sellers are out of stock — about JD {lost:,.0f} of sales lost per week",
                             f"{len(so)} من أكثر الأصناف مبيعاً خلصت — خسارة مبيعات تقريباً {lost:,.0f} د.أ بالأسبوع",
                             "Open the reorder planner to send purchase orders now.", "افتح مخطط إعادة الطلب وابعث الطلبيات هلأ.",
-                            "/app/insights/reorder", [{"id": x["id"], "name": x["name"], "name_ar": x["name_ar"], "branch": x["branch"], "daily_sales": _r(x["daily"])} for x in so[:15]]))
+                            "/app/insights/reorder", [{"id": x["id"], "name": x["name"], "name_ar": x["name_ar"], "branch": x["branch"], "branch_ar": x["branch_ar"], "daily_sales": _r(x["daily"])} for x in so[:15]]))
     # المرتجعات. المرتجع مش خسارة كاملة: الفلوس بترجع للزبون، بس البضاعة
     # كمان بترجع وبتنباع مرة ثانية. اللي بيضيع فعلياً هو الربح اللي كانت
     # حاملته الفاتورة.
@@ -923,7 +923,7 @@ async def compliance(org_id: str, days: int = 90) -> dict:
 
 @db.cached(300)
 async def employees_perf(org_id: str, days: int = 30) -> list[dict]:
-    end = await data_end(org_id)
+    end = await window_end(org_id)   # same days as the Branches tab beside it
     rows = await db.fetch(f"""
         select e.id, e.full_name, e.full_name_ar, e.job_title, e.phone, e.hired_at, e.monthly_salary, b.name branch, b.name_ar branch_ar,
           count(s.*) filter (where s.status='completed') tx, coalesce(sum({N.NET_SALE}) filter (where s.status='completed'),0) revenue,

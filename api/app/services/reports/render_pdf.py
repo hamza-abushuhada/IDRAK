@@ -169,7 +169,7 @@ class ReportPDF(FPDF):
             lines.append((self._tx("Compared with", "مقارنة بـ"),
                           ltr(f"{c['start']} – {c['end']}", self.rtl)))
         lines.append((self._tx("Prepared", "أُعدّ في"),
-                      ltr(self.doc.generated_at.replace("T", " "), self.rtl)))
+                      ltr(self.doc.generated_at[:16].replace("T", " "), self.rtl)))
         o = self.doc.org
         if o.get("tax_number"):
             lines.append((self._tx("Tax number", "الرقم الضريبي"), ltr(str(o["tax_number"]), self.rtl)))
