@@ -169,3 +169,29 @@ test('a system read on a schedule says how often, not "every few minutes"', () =
   assert.doesNotMatch(code(page), /every few minutes/);
   assert.match(code(page), /about every 15 minutes/);
 });
+
+test('a system that cannot sync never says its updates arrive', async () => {
+  // Production showed "Updates arrive on their own" beside "Needs reconnection",
+  // and "Manual sync" on a system that was not connected to anything.
+  const { updatesBy } = await import(new URL('../src/components/app/connect/model.ts', import.meta.url));
+  const conn = (state, updates_by, status = 'connected') => ({ status, last_success_at: 'x', status_detail: { state, updates_by } });
+  assert.equal(updatesBy([conn('needs_reconnection', 'webhook')]), 'paused');
+  assert.equal(updatesBy([conn('needs_reconnection', 'polling', 'error')]), 'paused');
+  assert.equal(updatesBy([{ status: 'error', last_error: 'reconnect_required', last_success_at: 'x' }]), 'paused');
+  assert.equal(updatesBy([conn('disconnected', 'manual', 'disconnected')]), 'off');
+  // Lacking only a newer permission, a link keeps bringing its sales in.
+  const oneMorePermission = conn('needs_reconnection', 'webhook');
+  oneMorePermission.status_detail.needs_reconsent = true;
+  assert.equal(updatesBy([oneMorePermission]), 'webhook');
+  assert.equal(updatesBy([{ ...oneMorePermission, last_error: 'reconnect_required' }]), 'paused');
+  assert.match(code(page), /conns\.some\(stoppedUntilReconnected\)[\s\S]{0,600}Your sales keep arriving meanwhile/);
+  // What works is still described as it was, also beside a channel that does not.
+  assert.equal(updatesBy([conn('connected', 'webhook')]), 'webhook');
+  assert.equal(updatesBy([conn('connected', 'polling')]), 'polling');
+  assert.equal(updatesBy([conn('connected', 'manual')]), 'manual');
+  assert.equal(updatesBy([conn('needs_reconnection', 'webhook'), conn('connected', 'polling')]), 'polling');
+  assert.equal(updatesBy([conn('disconnected', 'manual', 'disconnected'), conn('connected', 'webhook')]), 'webhook');
+  // Both screens ask about the pause before they promise anything.
+  assert.match(code(page), /updates === "off"[\s\S]{0,120}updates === "paused"[\s\S]{0,220}Updates arrive on their own/);
+  assert.match(code(page), /updates === "paused"[\s\S]{0,320}autoSync \? tx\("New sales, refunds/);
+});

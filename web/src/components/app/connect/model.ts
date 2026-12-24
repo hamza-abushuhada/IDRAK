@@ -149,13 +149,27 @@ function fallbackState(c: Connection): ConnState {
   return "connected";
 }
 
+/** Whether nothing can arrive until this is connected again. A link that only
+ *  lacks a newer permission asks for the same thing, but keeps syncing meanwhile. */
+export function stoppedUntilReconnected(c: Connection): boolean {
+  if ((c.status_detail?.state ?? fallbackState(c)) !== "needs_reconnection") return false;
+  return !c.status_detail?.needs_reconsent || !!c.last_error;
+}
+
 /** How updates really arrive for this system. "webhook" is never assumed: the
  *  server says so only where a hook can actually deliver, so a polling-only
- *  WooCommerce store is never shown as near-real-time. */
-export function updatesBy(conns: Connection[]): "webhook" | "polling" | "manual" {
+ *  WooCommerce store is never shown as near-real-time.
+ *
+ *  Only a channel that can sync counts. One that has stopped brings nothing in,
+ *  however it used to: "paused" until it is connected again, and "off" once
+ *  nothing is connected at all. */
+export function updatesBy(conns: Connection[]): "webhook" | "polling" | "manual" | "paused" | "off" {
   const active = conns.filter((c) => c.status !== "disconnected");
-  if (active.some((c) => c.status_detail?.updates_by === "webhook")) return "webhook";
-  if (active.some((c) => c.status_detail?.updates_by === "polling")) return "polling";
+  if (!active.length) return "off";
+  const live = active.filter((c) => !stoppedUntilReconnected(c));
+  if (!live.length) return "paused";
+  if (live.some((c) => c.status_detail?.updates_by === "webhook")) return "webhook";
+  if (live.some((c) => c.status_detail?.updates_by === "polling")) return "polling";
   return "manual";
 }
 

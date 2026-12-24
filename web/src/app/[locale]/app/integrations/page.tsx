@@ -20,7 +20,7 @@ import ConnectWizard, { type Choice } from "@/components/app/connect/ConnectWiza
 import { VendorLogo } from "@/components/app/connect/vendors";
 import { takeFlash, type Flash } from "@/components/app/connect/pending";
 import {
-  friendlyError, groupSystems, instantUpdates, internalParam, internalTools, shopAddress, systemAutoSync, unavailableKinds, updatesBy,
+  friendlyError, groupSystems, instantUpdates, internalParam, internalTools, shopAddress, stoppedUntilReconnected, systemAutoSync, unavailableKinds, updatesBy,
   type Channel, type ConnectedSystem, type Connection, type ConnState, type Counts, type CoverageKind, type Job,
   syncReason,
   type Provider,
@@ -277,7 +277,9 @@ function SystemCard({ system, canManage, autoSync, onManage, onChanged }: {
               <span className="inline-flex items-center gap-1"><Clock size={12} />
                 {system.lastSuccess ? tx(`Last sync ${timeAgo(system.lastSuccess, tx.locale)}`, `آخر مزامنة ${timeAgo(system.lastSuccess, tx.locale)}`) : tx("Not synced yet", "لم تتم المزامنة بعد")}
               </span>
-              <span>{updates === "webhook" ? tx("Updates arrive on their own", "التحديثات تصل لحالها")
+              <span>{updates === "off" ? tx("Updates are off", "التحديثات متوقفة")
+                : updates === "paused" ? tx("Updates are paused until you reconnect", "التحديثات متوقفة لحد ما تعيد الربط")
+                : updates === "webhook" ? tx("Updates arrive on their own", "التحديثات تصل لحالها")
                 : updates === "polling" || autoSync ? tx("Updates by itself about every 15 minutes", "بيتحدّث لحاله كل ربع ساعة تقريباً")
                 : tx("Manual sync", "مزامنة يدوية")}</span>
             </div>
@@ -295,7 +297,9 @@ function SystemCard({ system, canManage, autoSync, onManage, onChanged }: {
             )}
             {system.state === "needs_reconnection" && !error && (
               <p className="mt-2 text-[12.5px] text-danger">
-                {tx("This system needs to be connected again before new sales can arrive.", "لازم يُعاد ربط هذا النظام قبل ما توصل مبيعات جديدة.")}
+                {conns.some(stoppedUntilReconnected)
+                  ? tx("This system needs to be connected again before new sales can arrive.", "لازم يُعاد ربط هذا النظام قبل ما توصل مبيعات جديدة.")
+                  : tx("Connect this system again to give IDRAK a permission it now needs. Your sales keep arriving meanwhile.", "أعد ربط هذا النظام لتعطي إدراك صلاحية صار يحتاجها. مبيعاتك بتضل توصل بالأثناء.")}
               </p>
             )}
             {system.state === "update_delayed" && !error && (
@@ -384,6 +388,7 @@ function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onCl
   const apiKey = byApiKey(system);
   const { me } = useSession();
   const instant = instantUpdates(system.channels.map((c) => c.conn));
+  const updates = updatesBy(system.channels.map((c) => c.conn));
   const [tests, setTests] = useState<Record<string, boolean | string>>({});
   const st = STATE_UI[system.state];
   const active = system.channels.filter((c) => c.conn.status !== "disconnected");
@@ -473,7 +478,7 @@ function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onCl
                 // its absence costs: a store off the air for seven hours, its job
                 // dead, and this line the only place that could have said so.
                 const why = syncReason(conn.status_detail?.sync);
-                if (!why) return null;
+                if (!why || (conn.status_detail?.sync?.health === "blocked" && !stoppedUntilReconnected(conn))) return null;
                 const stopped = conn.status_detail?.sync?.health === "stopped";
                 return (
                   <p className={`mt-1 text-[12px] ${stopped ? "text-danger" : "text-ink-3"}`}>
@@ -487,7 +492,8 @@ function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onCl
         })}
       </ul>
       {system.status !== "disconnected" && (
-        <p className="mt-3 text-[12px] text-ink-3">{autoSync ? tx("New sales, refunds, products and stock changes arrive by themselves.", "المبيعات والمرتجعات والأصناف وتغييرات المخزون الجديدة بتوصل لحالها.") : tx("Syncing is manual: use “Sync now” to bring in new sales.", "المزامنة يدوية: استخدم «مزامنة الآن» لجلب المبيعات الجديدة.")}</p>
+        <p className="mt-3 text-[12px] text-ink-3">{updates === "paused" ? tx("Updates are paused until you connect this system again. Sales imported earlier are still in IDRAK.", "التحديثات متوقفة لحد ما تعيد ربط هذا النظام. المبيعات المستوردة سابقًا ما زالت في إدراك.")
+          : autoSync ? tx("New sales, refunds, products and stock changes arrive by themselves.", "المبيعات والمرتجعات والأصناف وتغييرات المخزون الجديدة بتوصل لحالها.") : tx("Syncing is manual: use “Sync now” to bring in new sales.", "المزامنة يدوية: استخدم «مزامنة الآن» لجلب المبيعات الجديدة.")}</p>
       )}
       {system.status === "disconnected" && (
         <p className="mt-3 text-[12px] text-ink-3">{tx("Syncing is stopped. Sales imported earlier are still in IDRAK.", "المزامنة متوقفة. المبيعات المستوردة سابقًا ما زالت في إدراك.")}</p>
