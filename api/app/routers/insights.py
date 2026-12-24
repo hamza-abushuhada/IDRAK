@@ -108,7 +108,7 @@ async def send_po(p: POIn, ctx: Ctx = Depends(require("send_supplier_email"))):
                 if not pr:
                     # كان يُنتج 500 عبر pr["cost"]. 404 أوضح وأدقّ للمتصل.
                     raise HTTPException(404, "Product not found")
-                lt = round(l.quantity * pr["cost"], 3)
+                lt = round(l.quantity * float(pr["cost"]), 3)   # numeric arrives as Decimal
                 total += lt
                 rows.append((pr, l.quantity, lt))
                 await c.execute("insert into purchase_items(org_id,purchase_id,product_id,quantity,unit_cost,line_total) values($1,$2,$3,$4,$5,$6)",
