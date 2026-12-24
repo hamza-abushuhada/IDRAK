@@ -50,6 +50,12 @@ test('a shop with nothing uploaded is never told it has no leaks', () => {
   }
 });
 
+test('changing business starts every screen again, so no figure is carried across', () => {
+  const mains = code(read('components/app/AppShell.tsx')).match(/<main\b[^>]*>/g);
+  assert.ok(mains?.length);
+  for (const main of mains) assert.match(main, /key=\{org\.id\}/);
+});
+
 test('exactly two platforms are offered, one per type', () => {
   const codes = [...vendors.matchAll(/code: "([a-z_]+)"/g)].map((m) => m[1]);
   assert.deepEqual(codes, ['loyverse', 'woocommerce']);

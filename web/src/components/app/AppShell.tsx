@@ -138,7 +138,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-terra-soft font-serif text-[15px] text-terra-2">{orgName(org).slice(0, 1)}</span>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-[13.5px] font-medium text-ink">{orgName(org)}</span>
-                <span className="block text-[11.5px] text-ink-3">{tx({ owner: "Owner", manager: "Manager", accountant: "Accountant", cashier: "Cashier" }[org.role], { owner: "المالك", manager: "مدير", accountant: "محاسب", cashier: "كاشير" }[org.role])} · {org.branches} {tx("branches", "فروع")}</span>
+                <span className="block text-[11.5px] text-ink-3">{tx({ owner: "Owner", manager: "Manager", accountant: "Accountant", cashier: "Cashier" }[org.role], { owner: "المالك", manager: "مدير", accountant: "محاسب", cashier: "كاشير" }[org.role])} · {org.branches === 1 ? tx("1 branch", "فرع واحد") : <>{org.branches} {tx("branches", "فروع")}</>}</span>
               </span>
               <ChevronDown size={15} className="text-ink-3" />
             </button>
@@ -215,10 +215,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             <Notifications />
           </div>
         </header>
+        {/* Keyed by business: a screen keeps its last figures while the next ones load, and must
+            not keep one business's sales under another's name. */}
         {onAssistant ? (
-          <main className="min-w-0 flex-1">{children}</main>
+          <main key={org.id} className="min-w-0 flex-1">{children}</main>
         ) : (
-          <main className="min-w-0 flex-1 px-4 py-6 sm:px-8 sm:py-8">
+          <main key={org.id} className="min-w-0 flex-1 px-4 py-6 sm:px-8 sm:py-8">
             <div className="mx-auto max-w-[1280px]">{children}</div>
           </main>
         )}
