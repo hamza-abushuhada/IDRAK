@@ -105,6 +105,9 @@ UNIT_WORDS = {"ml", "l", "g", "kg", "pcs", "pc", "x", "can", "ltr", "gm"}
 
 def smart_title(s: str) -> str:
     all_upper = s.isupper()
+    # "Petra Cola Can 330ml", "Tomatoes per kg": a name somebody already wrote in mixed
+    # case keeps its words. Only what is clearly shouted (PETRA) or a unit is tidied.
+    mixed = not all_upper and not s.islower()
 
     def fix(w: str) -> str:
         lw = w.lower()
@@ -112,6 +115,8 @@ def smart_title(s: str) -> str:
         if m:
             unit = m.group(2) or ""
             return m.group(1) + ("L" if unit == "l" else unit)
+        if mixed and w.isalpha() and (w.islower() or w.istitle()) and len(w) > 1:
+            return w
         if lw in UNIT_WORDS:
             return "L" if lw == "l" else lw
         if is_arabic(w):

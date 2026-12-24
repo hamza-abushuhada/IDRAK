@@ -67,6 +67,30 @@ class Values(unittest.TestCase):
         self.assertEqual(flags(res, "future_date"), {(0, "Date")})
 
 
+class GoodNamesStay(unittest.TestCase):
+    """A clean product list came back with 330 "fixes" that spoiled its names."""
+
+    def names(self, *written):
+        res = engine.run(["Item", "Price"], [[w, "1.250"] for w in written], {"Item": "product", "Price": "unit_price"},
+                         today=TODAY, entity="products")
+        fixed = {c["row"]: c["new"] for c in res["changes"] if c["column"] == "Item"}
+        return [fixed.get(i, w) for i, w in enumerate(written)]
+
+    def test_a_name_written_in_mixed_case_keeps_its_words(self):
+        good = ["Petra Cola Can 330ml", "Tomatoes per kg", "Kitchen Towels Pack 4", "Box of Dates 1kg"]
+        self.assertEqual(self.names(*good), good)
+
+    def test_shouted_and_lower_case_names_are_still_tidied(self):
+        self.assertEqual(self.names("ORANGE JUICE 1L", "mango nectar 250ml", "PEPSI Zero 330ML"),
+                         ["Orange Juice 1L", "Mango Nectar 250ml", "Pepsi Zero 330ml"])
+
+    def test_expiry_dates_ahead_do_not_make_a_list_out_of_date(self):
+        rows = [["Labneh", "2.100", "2027-01-11"], ["Milk", "0.950", "2027-01-09"]]
+        res = engine.run(["Item", "Price", "Expiry"], rows, {"Item": "product", "Price": "unit_price", "Expiry": "expiry_date"},
+                         today=TODAY, entity="products")
+        self.assertEqual(res["score_after"]["dimensions"]["timeliness"], 100.0)
+
+
 class RememberedFileType(unittest.TestCase):
     """A menu once confirmed as "supplier prices" (under the old detection) came back that way."""
     HEADERS = ["Code", "Item", "Unit", "Cost", "Price", "Stock", "Min", "Supplier"]

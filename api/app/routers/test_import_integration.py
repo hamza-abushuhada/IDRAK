@@ -482,6 +482,54 @@ class Scenarios(RealDatabase):
                          f"old_costs the run recorded: {recorded!r}")
         self.assertEqual(await self.one("select price from products where id=$1", pid), Decimal("1.250"))
 
+    # A product list says which category each item is in: it was read, shown as
+    # recognised on the mapping screen, and dropped.
+    async def test_a_product_list_brings_its_categories(self):
+        head, fields = PRODUCTS_H + ["Category"], {**PRODUCTS_F, "Category": "category"}
+        await self.apply(await self.clean(await self.upload(PRODUCTS_H, [
+            ["Labneh 500g", "6281000011", "LAB-5", "1.700", "2.100", "", "", ""],
+            ["Pita Large", "6281000012", "PIT-L", "0.300", "0.450", "", "", ""]], PRODUCTS_F, "products", "bare.csv")))
+        async with self.pool.acquire() as c:   # the shop filed one of them itself
+            own = await c.fetchval("insert into categories(org_id,name,name_ar) values($1,'Breads','خبز') returning id", self.org)
+            await c.execute("update products set category_id=$2 where org_id=$1 and sku='PIT-L'", self.org, own)
+        await self.apply(await self.clean(await self.upload(head, [
+            ["Labneh 500g", "6281000011", "LAB-5", "1.700", "2.100", "", "", "", "Dairy"],
+            ["Pita Large", "6281000012", "PIT-L", "0.300", "0.450", "", "", "", "Bakery"],
+            ["Halloumi 250g", "6281000013", "HAL-2", "1.900", "2.350", "", "", "", "Dairy"]], fields, "products", "full.csv")))
+        got = {r["sku"]: r["name"] for r in await self.many(
+            "select p.sku, c.name from products p left join categories c on c.id=p.category_id where p.org_id=$1", self.org)}
+        self.assertEqual(got, {"LAB-5": "Dairy", "HAL-2": "Dairy", "PIT-L": "Breads"})
+
+    # One reorder level for the whole shop, written by a file with a row per branch.
+    async def test_branch_minimums_add_up_to_the_shop_s_reorder_level(self):
+        rows = [["Ketchup 500g", "6281000021", "KET-5", "0.900", "1.150", "18", "8", "Khalda"],
+                ["Ketchup 500g", "6281000021", "KET-5", "0.900", "1.150", "16", "7", "Jubaiha"],
+                ["Ketchup 500g", "6281000021", "KET-5", "0.900", "1.150", "12", "5", "Sweifieh"]]
+        await self.apply(await self.clean(await self.upload(PRODUCTS_H, rows, PRODUCTS_F, "products", "a.csv")))
+        level = "select reorder_level from products where org_id=$1 and sku='KET-5'"
+        self.assertEqual(await self.one(level, self.org), 20)
+        rows2 = [r[:6] + [str(int(r[6]) + 1)] + r[7:] for r in rows]
+        run = await self.clean(await self.upload(PRODUCTS_H, rows2, PRODUCTS_F, "products", "b.csv"))
+        await self.apply(run)
+        self.assertEqual(await self.one(level, self.org), 23)
+        await data.undo_run(run, self.ctx)
+        self.assertEqual(await self.one(level, self.org), 20)
+
+    async def test_undo_goes_back_past_every_cost_a_purchases_file_wrote(self):
+        await self.apply(await self.clean(await self.upload(PRODUCTS_H, [
+            ["Tahini 400g", "6281000031", "TAH-4", "1.500", "1.950", "", "", ""]], PRODUCTS_F, "products", "p.csv")))
+        head = ["Invoice", "Date", "Supplier", "Item", "Barcode", "SKU", "Qty", "Unit Cost"]
+        fields = {"Invoice": "invoice_number", "Date": "date", "Supplier": "supplier", "Item": "product",
+                  "Barcode": "barcode", "SKU": "sku", "Qty": "quantity", "Unit Cost": "unit_price"}
+        run = await self.clean(await self.upload(head, [
+            [f"PI-{i}", f"2026-0{i}-05", "Levant", "Tahini 400g", "6281000031", "TAH-4", "10", cost]
+            for i, cost in ((1, "1.520"), (2, "1.560"), (3, "1.600"))], fields, "purchases", "buy.csv"))
+        await self.apply(run)
+        cost = "select cost from products where org_id=$1 and sku='TAH-4'"
+        self.assertEqual(await self.one(cost, self.org), Decimal("1.600"))
+        await data.undo_run(run, self.ctx)
+        self.assertEqual(await self.one(cost, self.org), Decimal("1.500"))
+
     # 11. undoing after later work
     async def test_undo_leaves_a_correction_made_after_the_import(self):
         base = [["حليب كامل الدسم 1 لتر", "6281000011", "MLK-FULL", "0.900", "1.250", "10", "5", "Main"]]

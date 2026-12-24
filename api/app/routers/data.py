@@ -1753,6 +1753,11 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
             old_batches: list[tuple] = []
             batches_written: list[tuple] = []
             supplier_links: list[tuple] = []
+            # A product has one reorder level for the whole shop (salesnet.AT_REORDER_LEVEL).
+            # A file with a row per branch states each branch's share of it: added up here
+            # and written once. Row by row, the last branch's few units became the level
+            # of the whole shop.
+            minimums: dict = defaultdict(dict)  # product id -> {branch as written: minimum}
             main_branch: list = []  # cached on first use
             homes: list = []  # same
 
@@ -1763,13 +1768,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 """
                 reorder = _num(g(r, "minimum_stock"))
                 if reorder is not None and 0 <= reorder < 1_000_000:
-                    # What it replaces is kept, so undo can put it back — and only if the
-                    # value is still the one this import wrote (routers/data.py: undo_run).
-                    was = await c.fetchval("select reorder_level from products where id=$1 and org_id=$2", pid, ctx.org_id)
-                    await c.execute("update products set reorder_level=$2 where id=$1 and org_id=$3",
-                                    pid, int(round(reorder)), ctx.org_id)
-                    if was is not None:
-                        old_reorder.append((str(pid), int(was), int(round(reorder))))
+                    minimums[pid][place_key(g(r, "branch") or "")] = int(round(reorder))
                 qty = _num(g(r, "stock"))
                 if qty is None or qty < 0:
                     return
@@ -1831,14 +1830,28 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                         existing["price"] = price
                 else:
                     try:
-                        pid, _ = await product_id(name, price or 0, cost, g(r, "barcode"), g(r, "sku"))
+                        pid, _ = await product_id(name, price or 0, cost, g(r, "barcode"), g(r, "sku"), g(r, "category"))
                     except SkippedRow as exc:
                         _skip(ri, r, exc.reason, exc.reason_ar)
                         continue
+                # The list's category, for an item that has none. One already set is the
+                # shop's own answer and stays, as on a sales file.
+                if existing and not existing.get("category_id") and (cid := await category_id(g(r, "category"))):
+                    await c.execute("update products set category_id=$2 where id=$1 and org_id=$3 and category_id is null",
+                                    pid, cid, ctx.org_id)
+                    existing["category_id"] = cid
                 if entity == "products":
                     await save_stock(r, pid)
                 if (sname := g(r, "supplier")) and (sid := await supplier_id(sname)):
                     supplier_links.append((pid, sid, ctx.org_id))
+            for pid, shares in minimums.items():
+                # What it replaces is kept, so undo can put it back — and only if the
+                # value is still the one this import wrote (routers/data.py: undo_run).
+                level = min(sum(shares.values()), 999_999)
+                was = await c.fetchval("select reorder_level from products where id=$1 and org_id=$2", pid, ctx.org_id)
+                await c.execute("update products set reorder_level=$2 where id=$1 and org_id=$3", pid, level, ctx.org_id)
+                if was is not None:
+                    old_reorder.append((str(pid), int(was), level))
             if supplier_links:
                 # A menu's "default supplier": the item's supplier when it has none yet.
                 await c.executemany("update products set supplier_id=$2 where id=$1 and org_id=$3 and supplier_id is null",
@@ -1984,25 +1997,28 @@ async def undo_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                  run["upload_id"], ctx.org_id, [r["id"] for r in held])
         else:
             n2 = await c.execute("delete from customers where upload_id=$1 and org_id=$2", run["upload_id"], ctx.org_id)
-        for entry in st.get("old_costs", []):
+        # Last write first: a file that names an item several times (each purchase of it, a
+        # row per branch) recorded each step, and only the newest one still matches what is
+        # stored. Read forwards, undo stopped one step back instead of where it started.
+        for entry in reversed(st.get("old_costs", [])):
             pid, old, new = _old_new(entry)
             if new is None:
                 await c.execute("update products set cost=$2 where id=$1 and org_id=$3", pid, old, ctx.org_id)
             else:
                 await c.execute(f"update products set cost=$2 where id=$1 and org_id=$3 and {UNCHANGED('cost')}",
                                 pid, old, ctx.org_id, new)
-        for entry in st.get("old_prices", []):
+        for entry in reversed(st.get("old_prices", [])):
             pid, old, new = _old_new(entry)
             if new is None:
                 await c.execute("update products set price=$2 where id=$1 and org_id=$3", pid, old, ctx.org_id)
             else:
                 await c.execute(f"update products set price=$2 where id=$1 and org_id=$3 and {UNCHANGED('price')}",
                                 pid, old, ctx.org_id, new)
-        for pid, old, new in (_old_new(e) for e in st.get("old_reorder", [])):
+        for pid, old, new in (_old_new(e) for e in reversed(st.get("old_reorder", []))):
             await c.execute("update products set reorder_level=$2 where id=$1 and org_id=$3"
                             + (" and reorder_level=$4" if new is not None else ""),
                             *( (pid, int(old), ctx.org_id, int(new)) if new is not None else (pid, int(old), ctx.org_id) ))
-        for bid, pid, was, wrote in st.get("old_stock", []):
+        for bid, pid, was, wrote in reversed(st.get("old_stock", [])):
             if was is None:
                 # There was no stock row for this item at this branch before the import.
                 await c.execute("delete from inventory_levels where org_id=$1 and branch_id=$2 and product_id=$3"

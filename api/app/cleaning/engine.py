@@ -939,7 +939,9 @@ def score(headers, rows, fields, entity, today, cleaned: bool) -> dict:
                 variants = sk_groups[skeleton(v) or match_key(v)]
                 cons = len(variants) == 1
                 consistent += cons
-            if kind == "date" and ok:
+            if f == "expiry_date":
+                pass  # ahead of today by nature: it says nothing about how current the file is
+            elif kind == "date" and ok:
                 dated += 1
                 try:
                     d = dt.date.fromisoformat(v[:10])
