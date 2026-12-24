@@ -522,7 +522,7 @@ async def _already_answered(c, p: dict, ev: "model.Event", reason: str) -> bool:
 # --------------------------------------------------------------------------
 # Sources whose sales may not be written.
 # --------------------------------------------------------------------------
-# WooCommerce core records no cost of goods. Between Batch 6 and Batch 7 that held
+# A WooCommerce shop may state no cost of goods. Between Batch 6 and Batch 7 that held
 # its sales back entirely, because `sale_items.unit_cost` is not null and gross
 # profit is computed from it, so there was nowhere to say "we were not told".
 # There is now: `sale_items.cost_known` (migration 024), written from the line
@@ -1115,9 +1115,8 @@ async def run_stream(org_id: str, connection: dict, stream: str,
     if stream not in ("catalog", "inventory"):
         raise ValueError("Unsupported stream")
     if connection["provider_code"] == "woocommerce":
-        # The catalogue and stock carry no cost, so they are not blocked: a
-        # product event leaves `products.cost` untouched (ProductUpdate.cost is
-        # None), and a balance is a quantity, not money.
+        # A product event carries a cost only when the shop keeps one, and only the
+        # connection that created the product may write it; a balance is a quantity.
         adp = await _adapter_for(connection, org_id)
         ctx = adapter.AdapterContext(org_id=org_id, config=connection.get("config") or {},
                                      cursor=connection.get("cursor") or {}, retry=connection.get("_named") or [])

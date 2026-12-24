@@ -94,9 +94,9 @@ class CoverageTests(unittest.TestCase):
         """The cost lives on the item, so no items means no cost — not a zero cost."""
         self.assertEqual(coverage.data_coverage(conn(), caps(catalog=False))['cost'], coverage.NO)
 
-    def test_woocommerce_keeps_no_cost_of_goods_and_says_so(self):
+    def test_woocommerce_keeps_a_cost_only_where_the_merchant_turned_it_on(self):
         cov = coverage.data_coverage(conn(provider_code='woocommerce'))
-        self.assertEqual(cov['cost'], coverage.NO)
+        self.assertEqual(cov['cost'], coverage.PARTIAL)
         self.assertEqual(cov['sales'], coverage.YES)
 
     def test_woocommerce_stock_is_partial_because_only_some_products_are_tracked(self):
@@ -174,9 +174,10 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual((of(**refused)['instant_updates'], of(**refused)['updates_by']), ('problem', 'polling'))
         self.assertIsNone(coverage.summary(conn(), permissions=caps(), now=NOW)['instant_updates'])
 
-    def test_a_woocommerce_summary_names_cost_as_unavailable_and_stock_as_partial(self):
+    def test_a_woocommerce_summary_names_cost_and_stock_as_partial(self):
         s = coverage.summary(conn(provider_code='woocommerce'), now=NOW)
-        self.assertIn('cost', s['unavailable'])
+        self.assertIn('cost', s['partial'])
+        self.assertNotIn('cost', s['unavailable'])
         self.assertIn('inventory', s['partial'])
         self.assertNotIn('inventory', s['unavailable'])
 

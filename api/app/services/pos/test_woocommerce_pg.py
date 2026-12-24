@@ -543,6 +543,44 @@ class UnknownCostSalesTests(SyncCase):
         self.assertTrue(all(r['unit_cost'] == 0 for r in rows))
         self.assertTrue(all(r['line_total'] > 0 for r in rows))     # revenue is intact
 
+    async def test_a_shop_that_keeps_costs_gives_the_sale_its_profit(self):
+        """And the file's own cost of the same product is left as the owner wrote it."""
+        import copy
+        from app import db
+        from app.services import insights
+        from app.services.pos import pipeline, woocommerce
+        await self.pool.execute("update products set cost=7 where org_id=$1", self.org)
+        doc = copy.deepcopy(DOC_ORDER)
+        for li in doc['line_items']:
+            li['cost_of_goods_sold'] = {'value': 1.5 * li['quantity']}
+        await pipeline.apply_events(str(self.org), await self.row(),
+                                    [woocommerce.map_order(doc, branch='Online', store_id=STORE)])
+        rows = await self.pool.fetch(
+            'select quantity, unit_cost, cost_known, line_total from sale_items where org_id=$1', self.org)
+        self.assertTrue(rows and all(r['cost_known'] and r['unit_cost'] == Decimal('1.5') for r in rows))
+        day = await self.pool.fetchval('select amman_date(sold_at) from sales where org_id=$1 limit 1', self.org)
+        db.cache_clear()
+        head = await insights.headline(str(self.org), day, day)
+        self.assertAlmostEqual(float(head['profit']), float(head['net_sales'])
+                               - float(sum(r['quantity'] * r['unit_cost'] for r in rows)), 3)
+        self.assertEqual({r['cost'] for r in await self.pool.fetch(
+            'select cost from products where org_id=$1', self.org)}, {Decimal('7')})
+
+    async def test_turning_the_cost_on_later_completes_a_sale_already_booked(self):
+        import copy
+        from app.services.pos import pipeline, woocommerce
+        for later in (False, True):
+            doc = copy.deepcopy(DOC_ORDER)
+            if later:
+                doc['date_modified_gmt'] = '2030-01-01T00:00:00'
+                for li in doc['line_items']:
+                    li['cost_of_goods_sold'] = {'value': 1.5 * li['quantity']}
+            await pipeline.apply_events(str(self.org), await self.row(),
+                                        [woocommerce.map_order(doc, branch='Online', store_id=STORE)])
+            self.assertEqual(await self.pool.fetchval('select count(*) from sales where org_id=$1', self.org), 1)
+            self.assertEqual({r['cost_known'] for r in await self.pool.fetch(
+                'select cost_known from sale_items where org_id=$1', self.org)}, {later})
+
     async def test_an_unknown_cost_is_never_written_onto_the_product(self):
         """Rule: never substitute zero or today's cost for a cost nobody recorded."""
         from app.services.pos import pipeline, woocommerce

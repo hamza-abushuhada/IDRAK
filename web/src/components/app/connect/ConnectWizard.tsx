@@ -360,7 +360,7 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
               {tx("IDRAK never sees your shop password, and the access key your shop creates goes straight to IDRAK's server, never through this page.", "لا يرى إدراك كلمة مرور متجرك، ومفتاح الصلاحية الذي ينشئه متجرك يصل خادم إدراك مباشرة ولا يمرّ عبر هذه الصفحة.")}
             </p>
             <p className="rounded-lg bg-saffron-soft/60 p-3 text-[12.5px] text-ink-2">
-              {tx("One thing to know: WooCommerce doesn't keep what your goods cost you, so IDRAK will show these sales without a cost — your revenue is exact, and profit on them is marked incomplete rather than guessed.", "شي لازم تعرفه: WooCommerce ما بيحفظ كلفة بضاعتك، فإدراك بيعرض هذه المبيعات بدون كلفة — إيرادك دقيق، والربح عليها بينذكر كناقص بدل ما ينتخمّن.")}
+              {tx("One thing to know: profit needs what your goods cost you. If your shop keeps that (WooCommerce has a setting for it, off by default), IDRAK uses it. Without it, your revenue is exact and profit on these sales is marked incomplete rather than guessed.", "شي لازم تعرفه: الربح بحاجة لكلفة بضاعتك. إذا متجرك بيحفظها (في إعداد إلها بـ WooCommerce، وبيكون مطفي بالبداية) إدراك بيستعملها. وبدونها إيرادك دقيق، والربح على هذه المبيعات بينذكر كناقص بدل ما ينتخمّن.")}
             </p>
             <div className="flex flex-wrap gap-2 pt-1">
               {!initialChoice && <Button type="button" variant="ghost" size="sm" onClick={() => go("provider")} disabled={busy}><Back size={14} />{tx("Back", "رجوع")}</Button>}

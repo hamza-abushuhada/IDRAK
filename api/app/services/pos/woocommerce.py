@@ -52,12 +52,13 @@ Accounting decisions, each tested both ways:
   is **not imported**: it is raised as ReconciliationError and reported for
   review, because a sale whose parts disagree with its own total is not a record
   worth keeping.
-- **Cost.** WooCommerce core has no cost of goods. The mapping therefore states
-  that the cost is unknown (`cost_known=False`) instead of writing a zero, which
-  would report the whole sale as margin. What IDRAK should write in
-  `sale_items.unit_cost` for such a sale is an open decision — see HANDOFF — and
-  until it is taken these events are deliberately not wired into the writing
-  pipeline.
+- **Cost.** WooCommerce can keep a cost of goods, but the setting is off until
+  the merchant turns it on (Settings > Advanced > Features). With it on, an order
+  line and a refund line carry `cost_of_goods_sold.value`, the cost of the whole
+  line, and a product carries `cost_of_goods_sold.total_value`. That is what is
+  booked. A shop that states none, or a product left without one (reported as 0),
+  has an unknown cost (`cost_known=False`), never a zero, which would report the
+  whole sale as margin.
 - Identity: `external_id` = order id, `invoice_number` = order `number`,
   `account_ref` = the normalised store origin, so two stores never collide.
 """
@@ -224,6 +225,17 @@ def eligibility(order: dict) -> str:
     return 'not_realised'
 
 
+def _stated_cost(doc: dict, field: str) -> "Decimal | None":
+    """The cost the shop keeps, or None. A product nobody costed is reported as 0."""
+    cogs = doc.get('cost_of_goods_sold')
+    value = cogs.get(field) if isinstance(cogs, dict) else None
+    try:
+        cost = abs(_d(value)) if value not in (None, '') else Decimal('0')
+    except Exception:
+        return None                        # an extension's own shape is not a cost
+    return cost if cost > 0 else None
+
+
 def _line(li: dict, *, as_return: bool = False) -> "model.SaleLine | None":
     """One order line, before tax, whichever way the store displays its prices.
 
@@ -250,6 +262,7 @@ def _line(li: dict, *, as_return: bool = False) -> "model.SaleLine | None":
     # A variation is its own sellable thing, exactly as a Loyverse variant is.
     external = li.get('variation_id') or li.get('product_id')
     gtin = li.get('global_unique_id')
+    cost = _stated_cost(li, 'value')
     return model.SaleLine(
         product=model.ProductRef(name=name, sku=str(li.get('sku') or '').strip() or None,
                                  barcode=str(gtin).strip() if isinstance(gtin, str) and gtin.strip() else None,
@@ -259,8 +272,8 @@ def _line(li: dict, *, as_return: bool = False) -> "model.SaleLine | None":
                                  external_id=(str(external) if external else
                                               'name:' + ' '.join(name.lower().split())[:100])),
         quantity=abs(qty), unit_price=(subtotal / abs(qty)),
-        # No cost of goods exists in WooCommerce core: stated, not invented.
-        unit_cost=Decimal('0'), cost_known=False,
+        # Stated by the shop, or unknown: never invented.
+        unit_cost=cost / abs(qty) if cost else Decimal('0'), cost_known=cost is not None,
         discount=model.q3(subtotal - total))
 
 
@@ -430,11 +443,10 @@ def product_event(row: dict, *, parent: dict | None = None) -> 'model.Event | No
     the variation's id where there is one, the product's id otherwise. A variable
     parent is not itself sellable and is skipped; its variations carry the SKUs.
 
-    No cost is ever set. WooCommerce core keeps none, and `ProductUpdate.cost`
-    left as None means the pipeline does not touch `products.cost` at all — so a
+    The cost is the one the shop keeps, where it keeps one. Otherwise it is left as
+    None, and the pipeline does not touch `products.cost` at all. Either way a
     product matched to an Excel item or to another source keeps the cost its owner
-    recorded, and a new one is simply created without a cost, exactly as a file
-    import with no cost column does.
+    recorded: only the connection that created a product may edit it.
     """
     if not isinstance(row, dict):
         raise model.InvalidEvent('product is not an object')
@@ -464,7 +476,7 @@ def product_event(row: dict, *, parent: dict | None = None) -> 'model.Event | No
     return model.Event(type=model.EVENT_PRODUCT, external_id=str(pid),
                        occurred_at=_gmt(version) if version else dt.datetime.now(dt.timezone.utc),
                        payload=model.ProductUpdate(external_id=str(pid), product=ref,
-                                                   cost=None, price=unit),
+                                                   cost=_stated_cost(row, 'total_value'), price=unit),
                        version=version)
 
 
@@ -759,10 +771,9 @@ class WooCommerceAdapter(adapter.POSAdapter):
     what a connector cannot do is not harmless: it is read as the answer by
     anyone deciding whether the platform is ready, and it was.
 
-    What remains genuinely unavailable is cost. WooCommerce core keeps no cost
-    of goods, so an imported line records its cost as unknown and never as zero;
-    coverage._woocommerce() states that, and stock, to the merchant. Stock is
-    partial for the same kind of reason: WooCommerce reports a quantity only for
+    Cost and stock are partial, and coverage._woocommerce() tells the merchant so.
+    WooCommerce keeps a cost only once the merchant turns that on; a line without
+    one records its cost as unknown and never as zero. It reports a quantity only for
     products whose stock it manages, and a status for the rest.
     """
 

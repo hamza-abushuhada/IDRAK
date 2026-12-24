@@ -153,10 +153,11 @@ def _woocommerce() -> dict:
     Stock is `partial` because WooCommerce reports a quantity only for products
     whose stock it manages; for the rest it reports a status, and reading
     `outofstock` as a zero would invent a count the store never kept. Cost is
-    `no` because WooCommerce core keeps no cost of goods at all — the sale is
-    imported in full and its cost recorded as unknown.
+    `partial` for the same reason: WooCommerce keeps one only when the merchant
+    turned the setting on, and only for the products they filled in. A sale
+    without one is imported in full and its cost recorded as unknown.
     """
-    return {'sales': YES, 'catalog': YES, 'inventory': PARTIAL, 'cost': NO,
+    return {'sales': YES, 'catalog': YES, 'inventory': PARTIAL, 'cost': PARTIAL,
             'customers': YES, 'employees': NO,
             **_never_from_a_platform_that_has_none()}
 

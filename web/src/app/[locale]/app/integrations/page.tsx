@@ -364,10 +364,10 @@ function CoverageList({ system }: { system: ConnectedSystem }) {
           </li>
         ))}
       </ul>
-      {detail.coverage?.cost === "no" && (
+      {detail.coverage && detail.coverage.cost !== "yes" && (
         <p className="mt-2 rounded-lg bg-saffron-soft/50 p-2.5 text-[12px] text-ink-2">
-          {tx("Because this system doesn't keep what your goods cost, profit on its sales is shown as incomplete — your sales and revenue figures are exact.",
-            "لأن هذا النظام ما بيحفظ كلفة بضاعتك، الربح على مبيعاته بينعرض كناقص — أرقام مبيعاتك وإيرادك دقيقة.")}
+          {tx("Where this system doesn't say what your goods cost, profit on those sales is shown as incomplete — your sales and revenue figures are exact.",
+            "لما هذا النظام ما بيذكر كلفة بضاعتك، الربح على هديك المبيعات بينعرض كناقص — أرقام مبيعاتك وإيرادك دقيقة.")}
         </p>
       )}
     </section>

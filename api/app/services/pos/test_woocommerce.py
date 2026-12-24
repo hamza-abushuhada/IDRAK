@@ -7,6 +7,7 @@ tax inclusively and one that adds it must come to the same money — only where
 the tax sits differs.
 """
 
+import copy
 import datetime as dt
 import unittest
 from decimal import Decimal
@@ -410,6 +411,29 @@ class MappingTests(unittest.TestCase):
         # A zero cost is not a claim of zero: the flag is what the pipeline must read.
         self.assertTrue(model.SaleLine(product=model.ProductRef(name='x'), quantity=Decimal('1'),
                                        unit_price=Decimal('1')).cost_known)
+
+    def test_the_cost_the_shop_keeps_is_the_cost_that_is_booked(self):
+        """`value` is the whole line's cost; a product nobody costed is reported as 0."""
+        o = copy.deepcopy(order())
+        qty = Decimal(str(o['line_items'][0]['quantity']))
+        o['line_items'][0]['cost_of_goods_sold'] = {'value': 4.245 * float(qty)}
+        o['line_items'][1]['cost_of_goods_sold'] = {'value': 0}
+        first, second = woo.map_order(o).payload.lines[:2]
+        self.assertTrue(first.cost_known)
+        self.assertEqual(model.q3(first.unit_cost), Decimal('4.245'))
+        self.assertFalse(second.cost_known)
+        self.assertEqual(second.unit_cost, 0)
+
+    def test_a_refund_gives_back_the_cost_the_shop_states_on_it(self):
+        line = woo._line({'product_id': 220, 'quantity': -1, 'subtotal': '-5.175', 'total': '-5.175',
+                          'name': 'Detergent', 'cost_of_goods_sold': {'value': -4.245}}, as_return=True)
+        self.assertEqual((line.unit_cost, line.cost_known), (Decimal('4.245'), True))
+
+    def test_a_cost_in_a_shape_nobody_documented_is_unknown_not_an_error(self):
+        for odd in (None, [], 'x', {'value': 'free'}, {'value': ''}, {'value': None}, {}):
+            line = woo._line({'product_id': 1, 'quantity': 1, 'subtotal': '9', 'total': '9', 'name': 'Soap',
+                              'cost_of_goods_sold': odd})
+            self.assertEqual((line.unit_cost, line.cost_known), (0, False), odd)
 
     def test_a_cancelled_order_is_voided_and_a_refunded_one_is_still_its_sale(self):
         """A full refund does not unmake the sale; it adds a refund beside it.
@@ -841,6 +865,12 @@ class CatalogueTests(unittest.TestCase):
     def test_no_cost_is_ever_invented_for_a_catalogue_product(self):
         self.assertIsNone(woo.product_event(product()).payload.cost)
         self.assertIsNone(woo.product_event(variation(), parent=DOC_VARIABLE).payload.cost)
+
+    def test_a_catalogue_product_brings_the_cost_the_shop_keeps(self):
+        self.assertEqual(woo.product_event({**product(), 'cost_of_goods_sold': {
+            'values': [{'defined_value': 4, 'effective_value': 4}], 'total_value': 4}}).payload.cost, 4)
+        self.assertIsNone(woo.product_event({**product(), 'cost_of_goods_sold': {
+            'values': [], 'total_value': 0}}).payload.cost)
 
     def test_a_variable_parent_is_not_sellable_and_its_variations_are(self):
         self.assertIsNone(woo.product_event(DOC_VARIABLE))
