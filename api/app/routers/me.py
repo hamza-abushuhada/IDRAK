@@ -309,8 +309,14 @@ async def accept_invite(token: str, user: User = Depends(current_user)):
             raise HTTPException(404, {"en": "Invitation expired or already used", "ar": "الدعوة انتهت أو انستعملت من قبل."})
         if inv["email"].strip().casefold() != user.email.strip().casefold():
             raise HTTPException(403, {"en": "This invitation was sent to a different email address", "ar": "هالدعوة انبعتت لإيميل ثاني."})
+        # The rule change_role keeps, kept here too: a link must not leave a business without an owner.
+        team = await c.fetch("select user_id, role from memberships where org_id=$1 for update", inv["org_id"])
+        owners = [str(m["user_id"]) for m in team if m["role"] == "owner"]
+        if inv["role"] != "owner" and owners == [str(user.id)]:
+            raise HTTPException(400, {"en": "Can't demote the last owner", "ar": "ما بصير تغيّر دور آخر مالك."})
         await c.execute("insert into memberships(org_id,user_id,role) values($1,$2,$3) on conflict (org_id,user_id) do update set role=excluded.role", inv["org_id"], user.id, inv["role"])
         await c.execute("update invitations set status='accepted' where id=$1", inv["id"])
+    db.cache_evict(("member", str(user.id), str(inv["org_id"])))
     await db.audit(inv["org_id"], user.id, "team.joined", "membership", user.id, {"role": inv["role"]})
     return {"org_id": inv["org_id"]}
 
