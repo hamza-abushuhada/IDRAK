@@ -469,7 +469,9 @@ class HonestStateApiTests(unittest.TestCase):
         detail = r.json()[0]["status_detail"]
         self.assertIn(detail["state"], ("connected", "syncing", "update_delayed",
                                         "needs_reconnection", "disconnected"))
-        self.assertIn("cost", detail["unavailable"])
+        # A shop keeps a cost only once its owner turns that on: partly there, not absent.
+        self.assertIn("cost", detail["partial"])
+        self.assertIn("employees", detail["unavailable"])
         self.assertEqual(detail["updates_by"], "polling")
 
     def test_a_plan_that_shares_only_recent_sales_says_from_when(self):
