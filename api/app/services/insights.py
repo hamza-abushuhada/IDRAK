@@ -672,6 +672,10 @@ async def reorder(org_id: str, cover_days: int = 14, branch_id: str | None = Non
             "history_days": history, "min_history_days": MIN_HISTORY_DAYS, "sufficient": history >= MIN_HISTORY_DAYS}
 
 
+# الحدّ الأدنى لتفعيل التجزئة. Said on the screen even before the first customer.
+MIN_FOR_SEGMENTS = 20
+
+
 @db.cached(300)
 async def rfm(org_id: str) -> dict:
     end = await data_end(org_id)
@@ -698,12 +702,12 @@ async def rfm(org_id: str) -> dict:
               from sales s where s.org_id=$1 and s.customer_id is not null group by 1) b on b.customer_id=c.id
         where c.org_id=$1""", org_id, end)
     if not rows:
-        return {"segments": [], "customers": [], "at_risk": [], "coverage": {"total": 0, "active": 0, "qualifies_for_segments": False}}
+        return {"segments": [], "customers": [], "at_risk": [], "coverage": {"total": 0, "active": 0, "qualifies_for_segments": False,
+                                         "min_customers_for_segments": MIN_FOR_SEGMENTS}}
 
     # الحدّ الأدنى لتفعيل التجزئة. تحت 20 زبون، نسبة واحد غلط تقلب الأرقام.
     # نُرجع الزبائن كقائمة مسطّحة بدل محاولة تقسيمهم.
     active = sum(1 for r in rows if r["last_visit"] is not None)
-    MIN_FOR_SEGMENTS = 20
 
     seg_names = {
         "champions": ("Champions", "الأبطال"),
