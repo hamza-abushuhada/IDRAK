@@ -62,7 +62,9 @@ export default function LeaksTab() {
           <Total d={d} />
           <div className="mt-6 space-y-4">
             {!items ? [0, 1, 2].map((i) => <Card key={i} className="p-5"><Skeleton className="h-4 w-40" /><Skeleton className="mt-3 h-6 w-3/4" /><Skeleton className="mt-3 h-4 w-1/2" /></Card>) :
-              !items.length ? (
+              d?.checked === false ? (
+                <Card><Empty title={tx("Nothing to check yet", "لسا ما في إشي نفحصه")} body={tx("Upload your sales, purchases or stock, or connect your till, and we'll look for leaks.", "ارفع مبيعاتك أو مشترياتك أو مخزونك، أو اربط الكاشير، ومنفتّش عن التسريب.")} /></Card>
+              ) : !items.length ? (
                 <Card><Empty title={tx("No leaks found — nice work", "ما لقينا تسريب — يعطيك العافية")} body={tx("We check again every few minutes as new sales come in.", "منرجع نفحص كل كم دقيقة مع كل مبيعات جديدة.")} /></Card>
               ) : items.map((l, i) => {
                 seen[l.kind] = (seen[l.kind] || 0) + 1;

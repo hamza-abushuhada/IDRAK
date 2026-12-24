@@ -1833,6 +1833,9 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 if reorder is not None and 0 <= reorder < 1_000_000:
                     minimums[pid][place_key(g(r, "branch") or "")] = int(round(reorder))
                 qty = _num(g(r, "stock"))
+                if qty is None and _num(g(r, "quantity")):
+                    # Not taken for stock on a guess, and not dropped in silence either.
+                    stats["quantity_not_stock"] = stats.get("quantity_not_stock", 0) + 1
                 if qty is None or qty < 0:
                     return
                 bname = g(r, "branch")

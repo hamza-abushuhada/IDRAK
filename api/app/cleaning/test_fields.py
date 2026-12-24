@@ -43,6 +43,14 @@ class SpecificSynonymWins(unittest.TestCase):
     def test_stock_beats_quantity(self):
         self.assertEqual(guess_field("الكمية المتوفرة بالمخزون")[0], "stock")
 
+    def test_a_quantity_said_to_be_in_stock_is_stock(self):
+        """A product list with "Stock Quantity" imported with every item "not tracked"."""
+        for h in ("Stock Quantity", "stock_quantity", "Quantity in Stock", "Quantity on hand", "Qty on hand", "Available Quantity",
+                  "Stock Quantity (pcs)", "Inventory Quantity", "كمية المخزون", "الكمية الموجودة", "Current Stock"):
+            self.assertEqual(guess_field(h)[0], "stock", h)
+        for h in ("Quantity", "Qty", "Quantity Sold", "الكمية", "الكمية المباعة", "Units"):
+            self.assertEqual(guess_field(h)[0], "quantity", h)
+
     def test_supplier_name_is_not_a_customer(self):
         self.assertEqual(guess_field("اسم المورد")[0], "supplier")
 

@@ -43,6 +43,7 @@ const IMPORT_LABELS: Record<string, [string, string]> = {
   products_no_cost: ["products with no cost yet", "صنف لسا بدون كلفة"],
   purchases: ["purchase invoices", "فاتورة شراء"], purchase_lines: ["purchase lines", "سطر شراء"],
   suppliers_created: ["new suppliers", "مورد جديد"], stock_levels: ["stock levels", "رصيد مخزون"],
+  quantity_not_stock: ["quantities not counted as stock (map that column to Stock to use them)", "كمية ما انحسبت مخزون (اربط العمود بالمخزون لتستخدمها)"],
   payment_other: ["sales with no payment method", "بيعة بدون طريقة دفع"],
   cost_estimated: ["lines using the product's saved cost", "سطر انحسب بكلفة الصنف المسجّلة"],
   cost_unreadable: ["costs that couldn't be read", "كلفة ما انقرأت"],

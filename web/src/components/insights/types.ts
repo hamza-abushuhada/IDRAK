@@ -28,7 +28,7 @@ export type Dashboard = {
 export type LeakKind = "dead_stock" | "below_cost" | "cashier_anomaly" | "shrinkage" | "expiring" | "supplier_price" | "stockout";
 export type LeakItem = Record<string, string | number | null | undefined>;
 export type Leak = { kind: LeakKind; severity: "high" | "medium" | "low"; amount_jod: number | null; title: string; title_ar: string; body: string; body_ar: string; link: string; items: LeakItem[] };
-export type Leaks = { items: Leak[]; total_monthly: number; tied_up: number };
+export type Leaks = { items: Leak[]; total_monthly: number; tied_up: number; checked?: boolean };
 
 export type Named = { id: string; name: string; name_ar: string | null };
 export type ForecastBasis = { history_days: number; selling_days: number; units: number; min_history_days: number; min_selling_days: number };

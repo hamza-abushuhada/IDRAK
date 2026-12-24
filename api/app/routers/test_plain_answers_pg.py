@@ -17,6 +17,7 @@ from app import db
 from app.auth import Ctx, User, org_ctx
 from app.config import settings
 from app.main import app
+from app.routers import insights as R
 from app.routers import me
 from app.routers import workspace as W
 from app.services.test_money_truth_pg import MoneyCase
@@ -58,6 +59,14 @@ class DeadStockNeedsAHistory(Shop):
         self.assertTrue(rows["Rice"]["dead"])
         self.assertFalse(rows["Tea"]["dead"])
         self.assertEqual(list(await self.listed(filter="dead")), ["Rice"])
+
+
+class NothingFoundIsNotNothingChecked(Shop):
+    async def test_a_shop_with_no_sales_has_not_been_checked(self):
+        user = Ctx(self.ctx.user, self.ctx.org_id, "owner")
+        self.assertFalse((await R.leaks(ctx=user))["checked"])
+        await self.sale("1", [(await self.product("Tea", cost="1"), 1, "2", "1")])
+        self.assertTrue((await R.leaks(ctx=user))["checked"])
 
 
 class SupplierTerms(Shop):

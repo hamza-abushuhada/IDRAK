@@ -89,8 +89,11 @@ export function SessionProvider({ children, requireOrg = true }: { children: Rea
         router.replace(`/${locale}/login?next=${encodeURIComponent(pathname)}`);
         return;
       }
+      // A business made or joined a moment ago is not in the remembered list. Opening
+      // from that list would swap it for the first one, so wait for the server.
       const known = rememberedMe(data.session.user.id);
-      if (known) { accept(known); setLoading(false); }
+      const picked = getOrgId();
+      if (known && (!picked || known.orgs.some((o) => o.id === picked))) { accept(known); setLoading(false); }
       // The API is serverless and can be cold, so a first failure is not yet
       // news. Keep trying for about a minute — then stop and say so. Spinning
       // on forever tells the user nothing and offers them no way out.

@@ -46,7 +46,10 @@ FIELDS: dict[str, tuple[str, list[str]]] = {
     "supplier": ("company", ["supplier", "vendor", "distributor", "المورد", "مورد", "الموزع", "اسم المورد", "supplier name", "vendor name"]),
     "carton_price": ("money", ["carton price", "case price", "سعر الكرتونة", "سعر الكرتونه"]),
     "pack_size": ("quantity", ["pack size", "units per case", "case qty", "عدد الحبات بالكرتونة", "عدد الحبات بالكرتونه", "عدد بالكرتونة"]),
-    "stock": ("quantity", ["stock", "on hand", "inventory", "balance", "المخزون", "الرصيد", "الكمية المتوفرة", "الكمية بالمخزون", "الكمية في المخزون"]),
+    # Written out with "quantity" in them, or the plain quantity (what a sale moves) wins
+    # the tie and a product list's stock is lost.
+    "stock": ("quantity", ["stock", "on hand", "inventory", "balance", "stock quantity", "quantity in stock", "quantity on hand",
+                           "available quantity", "quantity available", "inventory quantity", "balance quantity", "كمية المخزون", "الكمية الموجودة", "الكمية الحالية", "المخزون", "الرصيد", "الكمية المتوفرة", "الكمية بالمخزون", "الكمية في المخزون"]),
     "minimum_stock": ("quantity", ["minimum stock", "min stock", "reorder level", "الحد الأدنى", "الحد الادنى", "حد الطلب"]),
     "expiry_date": ("date", ["expiry", "expiry date", "exp", "best before", "تاريخ الانتهاء", "الانتهاء", "تاريخ الصلاحية", "تاريخ انتهاء الصلاحية", "انتهاء الصلاحية"]),
     "updated_at": ("date", ["last updated", "updated", "update date", "تاريخ آخر تحديث", "تاريخ التحديث", "اخر تحديث"]),
