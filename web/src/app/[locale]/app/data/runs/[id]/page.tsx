@@ -44,6 +44,11 @@ const IMPORT_LABELS: Record<string, [string, string]> = {
   purchases: ["purchase invoices", "فاتورة شراء"], purchase_lines: ["purchase lines", "سطر شراء"],
   suppliers_created: ["new suppliers", "مورد جديد"], stock_levels: ["stock levels", "رصيد مخزون"],
   payment_other: ["sales with no payment method", "بيعة بدون طريقة دفع"],
+  cost_estimated: ["lines using the product's saved cost", "سطر انحسب بكلفة الصنف المسجّلة"],
+  cost_unreadable: ["costs that couldn't be read", "كلفة ما انقرأت"],
+  already_imported: ["rows already in your data", "صف موجود عندك من قبل"],
+  identity_conflicts: ["products to check", "صنف بدّه مراجعة"],
+  customer_conflicts: ["customers to check", "زبون بدّه مراجعة"],
 };
 
 export default function RunPage() {
