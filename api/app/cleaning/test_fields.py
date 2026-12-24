@@ -827,6 +827,23 @@ async def confirmed_record(headers=P_H, rows=P_ROWS, entity="supplier_prices"):
     return json.loads(json.dumps({"columns": columns, "entity": ent, "signature": signature, "confirmed_by": by}))
 
 
+class RefusedUploads(unittest.IsolatedAsyncioTestCase):
+    """A file with nothing to import is refused in the reader's language, not scored 0 and offered for import."""
+
+    async def refused(self, name, content):
+        with self.assertRaises(data.HTTPException) as e:
+            await data._create_upload(CTX, name, content)
+        self.assertEqual((e.exception.status_code, sorted(e.exception.detail)), (422, ["ar", "en"]))
+        return e.exception.detail["en"]
+
+    async def test_headings_with_no_rows(self):
+        self.assertIn("no rows", await self.refused("sales.csv", csv_bytes(P_H, [])))
+        self.assertIn("no rows", await self.refused("sales.csv", csv_bytes(P_H, [[""] * len(P_H)])))
+
+    async def test_a_file_that_is_not_a_table(self):
+        self.assertIn("isn't a CSV or Excel", await self.refused("sales.xlsx", bytes(range(256)) * 8))
+
+
 class FileFingerprints(unittest.IsolatedAsyncioTestCase):
     """The same export from the same company is mapped from its last confirmed file."""
 

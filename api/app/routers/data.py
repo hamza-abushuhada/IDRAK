@@ -159,9 +159,12 @@ async def _industry_prior(org_id: str) -> str | None:
         return None
 
 
-_BLOCKED = ("Confirm the file type first: Idrak isn't sure what this file is "
-            "(sales, customers, products, supplier prices or a generic table). "
-            "Choose it on the column mapping step, then clean again.")
+_BLOCKED = {"en": "Confirm the file type first: Idrak isn't sure what this file is "
+                  "(sales, customers, products, supplier prices or a generic table). "
+                  "Choose it on the column mapping step, then clean again.",
+            "ar": "أكّد نوع الملف أول: إدراك مش متأكد شو هالملف "
+                  "(مبيعات، زبائن، أصناف، أسعار موردين أو جدول عام). "
+                  "اختاره بخطوة ربط الأعمدة وبعدين نظّف من جديد."}
 
 
 def _too_big(e: Exception) -> HTTPException:
@@ -178,9 +181,13 @@ async def _create_upload(ctx: Ctx, filename: str, data: bytes, source: str = "up
     except (TooManyRows, TooLarge) as e:
         raise _too_big(e) from e
     except Exception as e:
-        raise HTTPException(422, f"Could not read this file: {e}") from e
+        raise HTTPException(422, {"en": f"Could not read this file: {e}",
+                                  "ar": "ما قدرنا نقرأ هالملف. ارفع ملف CSV أو Excel سليم."}) from e
     if not headers:
-        raise HTTPException(422, "No header row found")
+        raise HTTPException(422, {"en": "No header row found", "ar": "ما لقينا صف عناوين بالملف."})
+    if not rows:            # else it is scored 0 and offered for import, with nothing in it
+        raise HTTPException(422, {"en": "This file has column headings but no rows under them.",
+                                  "ar": "الملف فيه عناوين أعمدة بس ما فيه ولا صف تحتها."})
     for reserved in _HIDDEN_KEYS & set(headers):
         raise HTTPException(422, f"A column can't be named {reserved}")
     # بصمة الملف: نفس أعمدة ملف نظّفته الشركة قبل؟ ربطه المؤكَّد بيرجع فوراً

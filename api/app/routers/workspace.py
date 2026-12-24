@@ -178,6 +178,8 @@ async def customer(cid: str, ctx: Ctx = Depends(require("view_sales"))):
     c["monthly"] = await db.fetch(f"""select to_char(date_trunc('month', amman_date(s.sold_at)),'YYYY-MM') m, sum({N.NET_SALE}*{N.SIGN}) rev,
         count(*) filter (where s.status='completed') n from sales s
         where s.customer_id=$1 and {N.COUNTED} group by 1 order by 1""", cid)
+    # first_seen is the day the customer was added here: a year of sales imported today makes everyone new.
+    c["first_visit"] = await db.fetchval("select min(amman_date(sold_at)) from sales where customer_id=$1 and status='completed'", cid)
     return c
 
 
