@@ -390,6 +390,12 @@ export default function RunPage() {
                 <p className="flex items-center gap-2 font-medium text-ink"><AlertTriangle size={16} className="text-saffron" />{tx(f.title_en, f.title_ar)} <span className="num text-ink-3">· {f.count}</span></p>
                 <p className="mt-1 text-[12.5px] text-ink-3">{f.key === "negative_qty"
                   ? tx("Imported as returns and kept apart from your sales. Fix one only if it wasn't a return.", "بينحسبوا مرتجعات، منفصلين عن مبيعاتك. صلّح بس اللي ما كان مرتجع.")
+                  : f.key === "unknown_branch"
+                  ? tx("Each one will be added as a new branch. If it's a spelling mistake, correct it in the before/after grid.", "كل واحد رح ينضاف كفرع جديد. إذا كان غلط إملائي، صلّحه من جدول قبل/بعد.")
+                  : f.key === "unknown_product"
+                  ? tx("Each one will be added as a new product. If it's a spelling mistake, correct it in the before/after grid.", "كل واحد رح ينضاف كصنف جديد. إذا كان غلط إملائي، صلّحه من جدول قبل/بعد.")
+                  : f.key === "missing_tax"
+                  ? tx("Left empty, they count as having no tax. Type the tax in the before/after grid, or 0 if there was none.", "إذا ضلّت فاضية بتنحسب بلا ضريبة. اكتب الضريبة بجدول قبل/بعد، أو 0 إذا ما كان في.")
                   : tx("Idrak won't guess these. Fix them in the before/after grid or at the source.", "إدراك ما بيخمّن هدول. صلّحهم من جدول قبل/بعد أو من المصدر.")}</p>
                 <div className="mt-3 flex flex-wrap gap-1.5">{f.examples.map((e, k) => <span key={k} className="rounded bg-saffron-soft px-1.5 py-0.5 font-mono text-[12px] text-[#8a5d0e]">{e.column}: {e.before || "∅"}</span>)}</div>
               </Card>
@@ -514,8 +520,9 @@ function DiffGrid({ runId, editable, onChanged }: { runId: string; editable: boo
   const g = grid.data;
   const save = async () => {
     if (!edit) return;
-    const res = await api<{ learned: boolean }>(`/data/runs/${runId}/edit`, { method: "POST", json: { row: edit.row, column: edit.col, value: edit.value, remember: true } });
-    toast(tx("Saved", "انحفظ"), res.learned ? tx("Idrak will remember this correction", "إدراك رح يتذكر هالتصحيح") : undefined);
+    const res = await api<{ learned: boolean; also?: number }>(`/data/runs/${runId}/edit`, { method: "POST", json: { row: edit.row, column: edit.col, value: edit.value, remember: true } });
+    const also = res.also ? tx(`Also corrected in ${res.also} other rows. `, `وتصلّح كمان بـ ${res.also} صف ثاني. `) : "";
+    toast(tx("Saved", "انحفظ"), res.learned ? also + tx("Idrak will remember this correction", "إدراك رح يتذكر هالتصحيح") : undefined);
     setEdit(null);
     grid.refetch();
     onChanged();
@@ -529,7 +536,7 @@ function DiffGrid({ runId, editable, onChanged }: { runId: string; editable: boo
   ), [tx]);
   return (
     <Section id="diff-grid" title={tx("Before / after", "قبل / بعد")} subtitle={editable ? tx("Click any cell to correct it — Idrak learns from your edits.", "اضغط على أي خلية لتصحيحها — إدراك بيتعلم من تعديلاتك.") : undefined}
-      action={<label className="flex items-center gap-2 text-[13px] text-ink-2"><input type="checkbox" checked={onlyChanged} onChange={(e) => { setOffset(0); setOnlyChanged(e.target.checked); }} />{tx("Only changed rows", "الصفوف المتغيرة بس")}</label>} bodyClass="p-0">
+      action={<label className="flex items-center gap-2 text-[13px] text-ink-2"><input type="checkbox" checked={onlyChanged} onChange={(e) => { setOffset(0); setOnlyChanged(e.target.checked); }} />{tx("Only rows changed or to review", "بس الصفوف المتغيرة أو اللي بدها مراجعة")}</label>} bodyClass="p-0">
       <div className="px-5 py-3">{legend}</div>
       <div className="max-h-[560px] overflow-auto border-t border-line">
         {!g ? <div className="p-5"><Skeleton className="h-64" /></div> : (
@@ -559,7 +566,7 @@ function DiffGrid({ runId, editable, onChanged }: { runId: string; editable: boo
                           ) : ch ? (
                             <>
                               <span className="block truncate text-[11px] text-ink-3 line-through">{c.v || "∅"}</span>
-                              <span className="block truncate text-olive" title={ch.rule}>{ch.new_value || "∅"}</span>
+                              <span className="block truncate text-olive" title={ch.rule}>{ch.new_value || "∅"}{c.flag && ch.rule === "memory" && <AlertTriangle size={11} className="ms-1 inline text-saffron" />}</span>
                             </>
                           ) : (
                             <span className="block truncate text-ink-2" title={c.flag || undefined}>{c.v}{c.flag && <AlertTriangle size={11} className="ms-1 inline text-saffron" />}</span>

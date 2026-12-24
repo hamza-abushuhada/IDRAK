@@ -59,6 +59,8 @@ FLAGS = {
     "invalid_time": ("Times that can't be read", "أوقات غير مفهومة"),
     "missing_required": ("Missing required values", "قيم أساسية ناقصة"),
     "unknown_product": ("Products not in your catalog", "أصناف غير موجودة بقائمتك"),
+    "unknown_branch": ("Branches you don't have yet", "فروع مش موجودة عندك"),
+    "missing_tax": ("Receipts with no tax, in a file that writes it", "فواتير بلا ضريبة، والملف بيكتب الضريبة"),
     "missing_total": ("Line total is missing", "إجمالي السطر ناقص"),
     "total_mismatch": ("Line total does not match quantity × unit price", "إجمالي السطر لا يطابق الكمية × سعر الوحدة"),
     "money_outlier": ("Amounts far out of scale (fils or a typo?)", "مبالغ بعيدة جداً عن الباقي (فلس أو غلطة؟)"),
@@ -67,6 +69,11 @@ FLAGS = {
     "identity_conflict": ("Same name, different barcode / code / size — kept as separate items",
                           "نفس الاسم وباركود أو رمز أو حجم مختلف — بقيت أصنافاً منفصلة"),
 }
+# What one row says about itself, without the rest of the file: checked again when the
+# user corrects a cell of that row. The others compare rows (fils, outliers, identity).
+ROW_FLAGS = frozenset({
+    "invalid_phone", "invalid_date", "invalid_number", "invalid_email", "unknown_payment", "negative_qty", "future_date",
+    "invalid_time", "missing_required", "unknown_product", "missing_total", "total_mismatch", "missing_expiry"})
 PRIORITY = ["memory", "fils_to_jd", "fils_detected", "product_match", "person_match", "branch_map", "payment_map", "city_map",
             "value_merge", "hijri_date", "excel_date", "email_fix", "phone_e164", "date_format", "decimal_comma", "money_format",
             "quantity_format", "arabic_digits", "id_format", "title_case", "gender_map", "null_token", "whitespace"]
@@ -632,6 +639,7 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
                                       "rows": counts.get(v, 0),
                                       "others": sorted(o for o in clashing if o != v and match_key(o) == match_key(v))[:5]})
             unknown: set[str] = set()
+            new_branches: set[str] = set()
             for v in counts:
                 mk = match_key(v)
                 if (kind, mk) in ctx.rules:
@@ -659,6 +667,8 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
                     canon, conf = fallback.get(v, (clean_text(v), 1.0))
                     if matcher and kind == "product":
                         unknown.add(v)
+                    elif matcher and kind == "branch":
+                        new_branches.add(v)
                 c = clean_text(v)
                 if canon == c:
                     rule = None if c == v else ("arabic_digits" if P.has_arabic_digits(v) else "whitespace")
@@ -683,6 +693,11 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
                     continue
                 if v in unknown:
                     flags.append(Flag(ri, h, v, "unknown_product"))
+                if v in new_branches:
+                    # Once per name, not per sale: the import opens one branch for it, and a
+                    # misspelt "Nroth" is easier to stop here than to merge afterwards.
+                    new_branches.discard(v)
+                    flags.append(Flag(ri, h, v, "unknown_branch"))
                 record(ri, ci, canon, rule, conf, group=f"{h}::{canon}" if rule in ("product_match", "person_match", "branch_map", "value_merge", "payment_map", "city_map", "memory") else None)
             groups = defaultdict(Counter)
             for v, (canon, rule, conf) in mapping_v.items():
@@ -801,6 +816,9 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
             if not clean[ri][ci] and not any(clean[ri][si] for si in stand_ins):
                 flags.append(Flag(ri, h, "", "missing_required"))
 
+    if entity == "sales":
+        flags += _missing_tax(fields, col_idx, clean, blank)
+
     # Only the empty rows leave on their own; a proposed duplicate stays in the file
     # until the user approves dropping it.
     removed = set(blank)
@@ -856,6 +874,29 @@ def _total_explained(total: Decimal, expected: Decimal, discount: Decimal = Deci
         if any(_close(total, (base * (1 + r)).quantize(Decimal("0.001"))) for r in TAX_RATES):
             return True
     return False
+
+
+def _missing_tax(fields, col_idx, clean, blank) -> list[Flag]:
+    """Receipts whose tax cells are all empty, in a file that writes tax on others.
+
+    The import counts no tax on them and says so afterwards; saying it here is what
+    lets the user type the tax, or 0, first. One flag per receipt, on its first line.
+    """
+    from . import receipt_tax as RT  # it reads TAX_RATES from here
+
+    tax_h = next((x for x, ff in fields.items() if ff == "tax"), None)
+    if tax_h is None:
+        return []
+    inv_h = next((x for x, ff in fields.items() if ff == "invoice_number"), None)
+    receipts: dict = {}
+    for ri, row in enumerate(clean):
+        if ri not in blank:
+            no = row[col_idx[inv_h]] if inv_h else ""
+            receipts.setdefault(no or ri, []).append((ri, RT.Line(goods=Decimal(0), tax=row[col_idx[tax_h]])))
+    if not any(RT.has_tax([ln for _ri, ln in lines]) for lines in receipts.values()):
+        return []
+    return [Flag(lines[0][0], tax_h, "", "missing_tax") for lines in receipts.values()
+            if RT.gap([ln for _ri, ln in lines]) == "blank"]
 
 
 def _pair_languages(headers, fields, col_idx, clean, blank, ctx, record, clusters) -> None:
@@ -1003,6 +1044,17 @@ def score(headers, rows, fields, entity, today, cleaned: bool) -> dict:
     return {"score": round(max(0, min(100, s)), 1), "dimensions": {k: round(v, 1) for k, v in dims.items()}}
 
 
+def flag_issue(reason: str, count: int, examples: list[dict]) -> dict:
+    """One "needs your eye" card. examples: the flags themselves, as stored on the run."""
+    en, ar = FLAGS[reason]
+    return {"key": reason, "kind": "flag", "title_en": en, "title_ar": ar, "category": "review", "count": count,
+            "examples": [{"before": f["value"], "after": "⚠", "column": f["column"]} for f in examples[:4]]}
+
+
+def by_weight(issues: list[dict]) -> list[dict]:
+    return sorted(issues, key=lambda x: (x["kind"] == "flag", -x["count"]))
+
+
 def summarize(changes: list[Change], flags: list[Flag]) -> list[dict]:
     by = defaultdict(list)
     for c in changes:
@@ -1023,9 +1075,5 @@ def summarize(changes: list[Change], flags: list[Flag]) -> list[dict]:
     for fl in flags:
         fb[fl.reason].append(fl)
     for reason, fs in fb.items():
-        en, ar = FLAGS[reason]
-        ex = []
-        for fl in fs[:4]:
-            ex.append({"before": fl.value, "after": "⚠", "column": fl.column})
-        out.append({"key": reason, "kind": "flag", "title_en": en, "title_ar": ar, "category": "review", "count": len(fs), "examples": ex})
-    return sorted(out, key=lambda x: (x["kind"] == "flag", -x["count"]))
+        out.append(flag_issue(reason, len(fs), [asdict(fl) for fl in fs[:4]]))
+    return by_weight(out)

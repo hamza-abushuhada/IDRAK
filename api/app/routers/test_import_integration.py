@@ -563,6 +563,89 @@ class Scenarios(RealDatabase):
             await data.edit_cell(run, data.EditIn(row=0, column="Price", value="1"), self.ctx)
         self.assertEqual(e.exception.status_code, 409)
 
+    HAND_H = ["Receipt", "Date", "Product", "Qty", "Price", "Tax", "Total", "Branch"]
+    HAND_F = {"Receipt": "invoice_number", "Date": "date", "Product": "product", "Qty": "quantity",
+              "Price": "unit_price", "Tax": "tax", "Total": "total", "Branch": "branch"}
+
+    async def asks(self, run):
+        """The review tab: reason -> how many."""
+        r = await data.get_run(run, self.ctx)
+        cards = {i["key"]: i["count"] for i in r["stats"]["issues"] if i["kind"] == "flag"}
+        self.assertEqual(sum(cards.values()), r["stats"]["flag_count"])
+        return {k: n for k, n in cards.items() if k != "unknown_product"}
+
+    async def edit(self, run, row, column, value):
+        return await data.edit_cell(run, data.EditIn(row=row, column=column, value=value), self.ctx)
+
+    async def test_the_review_follows_every_correction_made_by_hand(self):
+        await self.one("insert into branches(org_id,name) values($1,'Main') returning id", self.org)
+        rows = [["H-1", "2026-06-01", "Rice", "1", "5.800", "0.800", "5.800", "Main"],
+                ["H-2", "31/13/2026", "Rice", "1", "5.800", "0.800", "5.800", "Main"],
+                ["H-3", "2026-06-01", "Rice", "abc", "5.800", "0.800", "5.800", "Main"],
+                ["H-4", "2026-06-01", "", "1", "5.800", "0.800", "5.800", "Main"],
+                ["H-5", "2026-06-01", "Rice", "1", "5.800", "0.800", "58.000", "Main"],
+                ["H-6", "2026-06-02", "Rice", "1", "5.800", "", "5.800", "Mian"],
+                ["H-7", "2026-06-02", "Rice", "2", "5.800", "1.600", "11.600", "Mian"],
+                ["H-8", "2026-06-02", "Rice", "1", "5.800", "0.800", "5.800", "Main"]]
+        run = await self.clean(await self.upload(self.HAND_H, rows, self.HAND_F, "sales", "hand.csv"))
+        self.assertEqual(await self.asks(run), {"invalid_date": 1, "invalid_number": 1, "missing_required": 1,
+                                                "total_mismatch": 1, "missing_tax": 1, "unknown_branch": 1})
+        # The rows to correct are in the grid's first view, though nothing was proposed on them.
+        grid = await data.run_grid(run, only_changed=True, ctx=self.ctx)
+        self.assertEqual([x["i"] for x in grid["rows"]], [1, 2, 3, 4, 5])
+        self.assertEqual(grid["total"], 5)
+        # A correction that is wrong itself is asked about again, on the new value.
+        await self.edit(run, 1, "Date", "2026-14-14")
+        self.assertEqual((await self.asks(run))["invalid_date"], 1)
+        await self.edit(run, 1, "Date", "2026-06-01")
+        await self.edit(run, 2, "Qty", "1")
+        await self.edit(run, 3, "Product", "Rice")
+        # The quantity was the wrong half: the warning on the total goes with it.
+        await self.edit(run, 4, "Qty", "10")
+        self.assertEqual(await self.asks(run), {"missing_tax": 1, "unknown_branch": 1})
+        await self.edit(run, 4, "Tax", "8.000")
+        await self.edit(run, 5, "Tax", "0.800")
+        res = await self.edit(run, 5, "Branch", "Main")
+        self.assertEqual((res["learned"], res["also"]), (True, 1))
+        self.assertEqual(await self.asks(run), {})
+        # Breaking a good cell is asked about too.
+        await self.edit(run, 7, "Date", "yesterday-ish")
+        self.assertEqual(await self.asks(run), {"invalid_date": 1})
+        await self.edit(run, 7, "Date", "2026-06-02")
+        res = await self.apply(run)
+        self.assertEqual((res["skipped"]["count"], res["branches_created"], res["tax"]["missing"]), (0, [], 0))
+        self.assertEqual(await self.one("select count(*) from branches where org_id=$1", self.org), 1)
+        got = await self.many("""select count(*) n, sum(total) total, sum(tax) tax from sales where org_id=$1""", self.org)
+        self.assertEqual((got[0]["n"], float(got[0]["total"]), float(got[0]["tax"])), (8, 104.4, 14.4))  # 18 x 5.800, 0.800 of it tax
+
+    async def test_a_cell_left_unreadable_by_hand_never_becomes_a_sale(self):
+        rows = [["U-1", "2026-06-01", "Rice", "1", "5.000", "0", "5.000", "Main"],
+                ["U-2", "2026-06-01", "Rice", "1", "5.000", "0", "5.000", "Main"],
+                ["U-3", "2026-06-01", "Rice", "1", "5.000", "0", "5.000", "Main"]]
+        run = await self.clean(await self.upload(self.HAND_H, rows, self.HAND_F, "sales", "worse.csv"))
+        await self.edit(run, 1, "Date", "soon")
+        await self.edit(run, 2, "Qty", "")
+        self.assertEqual(await self.asks(run), {"invalid_date": 1, "missing_required": 1})
+        res = await self.apply(run)
+        self.assertEqual(res["skipped"]["count"], 2)
+        self.assertEqual([r["invoice_number"] for r in await self.many(
+            "select invoice_number from sales where org_id=$1", self.org)], ["U-1"])
+
+    async def test_a_long_list_of_new_items_does_not_hide_the_one_bad_date(self):
+        rows = [[f"L-{i}", "2026-06-01", f"Item number {i}", "1", "5.000", "0", "5.000", "Main"] for i in range(620)]
+        rows[600][1] = "31/13/2026"
+        rows[610][1] = "32/12/2026"
+        products = [["Seed item", "", "ZZ-1", "0.900", "1.250", "1", "5", "Main"]]
+        await self.apply(await self.clean(await self.upload(PRODUCTS_H, products, PRODUCTS_F, "products", "seed.csv")))
+        run = await self.clean(await self.upload(self.HAND_H, rows, self.HAND_F, "sales", "long.csv"))
+        r = await data.get_run(run, self.ctx)
+        self.assertGreater(r["stats"]["flag_count"], 500)
+        self.assertEqual((await self.asks(run))["invalid_date"], 2)
+        await self.edit(run, 600, "Date", "2026-06-01")
+        self.assertEqual((await self.asks(run))["invalid_date"], 1)
+        shown = [f["row"] for f in (await data.get_run(run, self.ctx))["stats"]["flags"] if f["reason"] == "invalid_date"]
+        self.assertEqual(shown, [610])
+
     async def test_an_item_counted_at_zero_has_nothing_left_to_expire(self):
         head, fields = PRODUCTS_H + ["Expiry"], {**PRODUCTS_F, "Expiry": "expiry_date"}
         def item(sku, stock, day):
