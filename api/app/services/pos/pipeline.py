@@ -29,6 +29,7 @@ import asyncpg
 
 from ... import db
 from ...cleaning.arabic import match_key
+from .. import branches
 from . import adapter, dedup, identity, model, sync_logic, registry
 
 AMMAN = model.AMMAN
@@ -1258,12 +1259,9 @@ async def refresh_stores(org_id: str, connection: dict, adp) -> dict:
                 # The branch it maps to does not move, and IDRAK's own branch name
                 # is left exactly as the owner set it.
                 renamed += 1
-            if store_id in branch_map or store_id in legacy:
-                continue
-            branch_id = await c.fetchval(
-                "insert into branches(org_id,name,name_ar) values($1,$2,$2) returning id", org_id, name)
-            branch_map[store_id] = str(branch_id)
-            mapped += 1
+        fresh = await branches.map_stores(c, org_id, {s: n for s, n in names.items() if s not in legacy}, branch_map)
+        branch_map |= fresh
+        mapped = len(fresh)
         if not (added or mapped or renamed):
             return {"added": 0, "mapped": 0}
         cfg["store_names"] = {**known, **names}

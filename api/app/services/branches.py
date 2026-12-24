@@ -1,4 +1,8 @@
-"""Branch upkeep shared by the importer and the branch settings."""
+"""Branch upkeep shared by the importer, the connections and the branch settings."""
+
+from collections import Counter
+
+from ..cleaning.arabic import place_key
 
 # The branch a new business is born with when onboarding names none (routers/me.py).
 PLACEHOLDER = ("Main branch", "الفرع الرئيسي")
@@ -88,3 +92,70 @@ async def retire_placeholder(c, org_id: str) -> None:
     if stocked:
         await move_stock(c, org_id, bid, real[0]["id"])
     await c.execute("delete from branches where id=$1 and org_id=$2", bid, org_id)
+
+
+async def map_stores(c, org_id: str, stores: dict[str, str], branch_map: dict[str, str]) -> dict[str, str]:
+    """store id -> branch id for connected stores that have no branch yet.
+
+    A shop that named its branches while signing up and then connected its till got
+    every branch twice. A store now takes the branch it names, but only when that
+    cannot mix two places' books: the name is the same place (not merely similar),
+    one store and one branch carry it, no connection already uses the branch, and
+    nothing has been recorded on it. Anything else gets a branch of its own, and
+    joining the two is then the owner's decision (routers/me.py: merge_branch).
+    """
+    rows = await c.fetch("""
+        select b.id, b.name, b.name_ar,
+               exists(select 1 from sales where branch_id=b.id)
+               or exists(select 1 from purchases where branch_id=b.id)
+               or exists(select 1 from employees where branch_id=b.id)
+               or exists(select 1 from inventory_levels where branch_id=b.id)
+               or exists(select 1 from inventory_batches where branch_id=b.id)
+               or exists(select 1 from pos_connections pc,
+                                jsonb_each_text(coalesce(pc.config->'branch_map','{}'::jsonb)) m(store, branch)
+                          where pc.org_id=$1 and m.branch=b.id::text) as used
+        from branches b where b.org_id=$1""", org_id)
+    places: dict[str, list] = {}
+    for b in rows:
+        for key in {place_key(n) for n in (b["name"], b["name_ar"]) if n}:
+            places.setdefault(key, []).append(b)
+    wanted = Counter(place_key(n) for n in stores.values())
+    taken = set(branch_map.values())
+    out = {}
+    for store_id, name in stores.items():
+        if store_id in branch_map:
+            continue
+        key = place_key(name)
+        same = places.get(key, [])
+        if (len(same) == 1 and wanted[key] == 1 and is_real(same[0]) and not same[0]["used"]
+                and str(same[0]["id"]) not in taken):
+            out[store_id] = str(same[0]["id"])
+        else:
+            out[store_id] = str(await c.fetchval(
+                "insert into branches(org_id,name,name_ar) values($1,$2,$2) returning id", org_id, name))
+        taken.add(out[store_id])
+    return out
+
+
+async def linked_stores(c, org_id: str, branch_id: str) -> int:
+    """How many connected stores write into this branch."""
+    return await c.fetchval("""select count(*) from pos_connections pc,
+                                      jsonb_each_text(coalesce(pc.config->'branch_map','{}'::jsonb)) m(store, branch)
+                               where pc.org_id=$1 and m.branch=$2""", org_id, str(branch_id))
+
+
+async def move_links(c, org_id: str, source: str, target: str) -> None:
+    """A merged branch's store, stock authority and alerts follow it to the target.
+
+    The map kept naming the deleted branch, so the next receipt of that store had
+    nowhere to go; the other two were deleted with the branch, without a word.
+    """
+    await c.execute("""update pos_connections pc set updated_at=now(), config = jsonb_set(config, '{branch_map}',
+                              (select jsonb_object_agg(store, case when branch=$2 then $3 else branch end)
+                               from jsonb_each_text(pc.config->'branch_map') m(store, branch)))
+                       where org_id=$1 and exists(select 1 from jsonb_each_text(coalesce(pc.config->'branch_map','{}'::jsonb)) m(store, branch)
+                                                  where branch=$2)""", org_id, str(source), str(target))
+    await c.execute("""insert into pos_inventory_authority(org_id,branch_id,connection_id,set_by,set_at)
+                       select org_id, $3, connection_id, set_by, set_at from pos_inventory_authority
+                       where org_id=$1 and branch_id=$2 on conflict do nothing""", org_id, source, target)
+    await c.execute("update alert_rules set branch_id=$3 where org_id=$1 and branch_id=$2", org_id, source, target)

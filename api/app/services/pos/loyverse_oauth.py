@@ -39,6 +39,7 @@ import httpx
 from fastapi import HTTPException
 
 from ... import db
+from .. import branches
 from . import jobs, loyverse, pairing
 
 AUTHORIZE_URL = 'https://api.loyverse.com/oauth/authorize'
@@ -273,12 +274,8 @@ async def connect(code: str, intent: str, state: str, ctx, transport=None, api_t
         # A legacy store may already have sales on a branch chosen by name.
         # Leave it for review rather than silently splitting its history.
         legacy_stores = set(previous.get('allowed_store_ids') or [])
-        for store_id, name in names.items():
-            if store_id not in branch_map and store_id not in legacy_stores:
-                branch_id = await c.fetchval(
-                    'INSERT INTO branches(org_id,name,name_ar) VALUES($1,$2,$2) RETURNING id',
-                    ctx.org_id, name)
-                branch_map[store_id] = str(branch_id)
+        branch_map |= await branches.map_stores(
+            c, ctx.org_id, {s: n for s, n in names.items() if s not in legacy_stores}, branch_map)
         # The shop owns its stock: it publishes absolute levels under
         # INVENTORY_READ, so a sale here must not also move a balance the source
         # will restate. A real merchant proved the cost of the old default -
