@@ -407,12 +407,15 @@ async def has_expiry_data(org_id: str) -> bool:
 
 
 async def slow_movers(org_id: str, anchor: dt.date, branch_id: str | None = None,
-                      days: int = 60, limit: int = 50) -> list[dict]:
+                      days: int = 60) -> list[dict]:
     """Stock that barely moved — the same three conditions the leak detector
-    uses, so the two screens cannot disagree about what "dead" means."""
+    uses, so the two screens cannot disagree about what "dead" means.
+
+    Every slow item, dearest first. Taking the 50 dearest items and then looking for
+    slow ones among them left the cheaper slow stock out of the total."""
     bf = " and il.branch_id = $4" if branch_id else ""
     ba = [branch_id] if branch_id else []
-    return await db.fetch(f"""
+    rows = await db.fetch(f"""
         select p.id, p.name, p.name_ar, sum(il.quantity) stock,
                sum(il.quantity*p.cost) value,
                coalesce((select sum(si.quantity*{N.SIGN}) from sale_items si join sales s on s.id=si.sale_id
@@ -421,4 +424,5 @@ async def slow_movers(org_id: str, anchor: dt.date, branch_id: str | None = None
         from inventory_levels il join products p on p.id=il.product_id
         where il.org_id=$1 and il.quantity > 0 and {N.ON_SHELF_60_DAYS} {bf}
         group by 1,2,3 having sum(il.quantity*p.cost) > 5
-        order by value desc limit {int(limit)}""", org_id, anchor, days, *ba)
+        order by value desc""", org_id, anchor, days, *ba)
+    return [r for r in rows if r["sold"] <= max(1, r["stock"] * 0.05) or r["sold"] <= 3]

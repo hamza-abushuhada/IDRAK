@@ -554,17 +554,16 @@ async def inventory(org_id: str, f: Filters, stock_view: str = "all", page: int 
     view = stock_view if stock_view in ("all", "low", "out", "value") else "all"
     off = max(0, (page - 1) * PAGE_SIZE)
 
-    summary, lines, n_lines, slow, reo, has_exp = await asyncio.gather(
+    summary, lines, n_lines, dead, reo, has_exp = await asyncio.gather(
         Q.inventory_summary(org_id, f.branch_id),
         Q.inventory_lines(org_id, f.branch_id, view, PAGE_SIZE, off),
         Q.inventory_count(org_id, f.branch_id, view),
-        Q.slow_movers(org_id, f.anchor, f.branch_id),
+        Q.slow_movers(org_id, await I.data_end(org_id), f.branch_id),
         I.reorder(org_id, 14, f.branch_id),
         Q.has_expiry_data(org_id),
     )
     d.filters["stock_view"] = view
 
-    dead = [s for s in slow if (s["sold"] or 0) <= max(1, (s["stock"] or 0) * 0.05) or (s["sold"] or 0) <= 3]
     dead_value = sum(s["value"] or 0 for s in dead)
 
     d.kpis = [
@@ -607,7 +606,7 @@ async def inventory(org_id: str, f: Filters, stock_view: str = "all", page: int 
                         rows=_bilingual_rows(dead[:40]))))
 
     if has_exp:
-        exp = await Q.expiring_batches(org_id, f.anchor, 30, f.branch_id)
+        exp = await Q.expiring_batches(org_id, I.today(), 30, f.branch_id)
         d.sections.append(Section(
             "expiring", t("Approaching expiry", "قريبة من انتهاء الصلاحية"),
             note=t("Batches expiring within 30 days.", "دفعات تنتهي صلاحيتها خلال 30 يوماً."),

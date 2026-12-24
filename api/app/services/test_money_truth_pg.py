@@ -477,6 +477,18 @@ class StockAgeCase(MoneyCase):
         rows = await Q.slow_movers(str(self.org), await I.data_end(str(self.org)))
         self.assertEqual(sorted(r['name'] for r in rows), ['Bought', 'Old'])     # the report agrees
 
+    async def test_slow_stock_is_found_behind_fifty_dearer_items_that_sell(self):
+        slow = await self.product('Slow', cost='1')
+        await self.sale('s', [(slow, '1', '5', '1')], days_ago=90)
+        await self.pool.execute("insert into inventory_levels(org_id,branch_id,product_id,quantity) values($1,$2,$3,20)", self.org, self.branch, slow)
+        for i in range(55):
+            p = await self.product(f'Dear {i}', cost='9')
+            await self.sale(f'o{i}', [(p, '1', '15', '9')], days_ago=90)
+            await self.sale(f'n{i}', [(p, '10', '15', '9')], days_ago=5)
+            await self.pool.execute("insert into inventory_levels(org_id,branch_id,product_id,quantity) values($1,$2,$3,20)", self.org, self.branch, p)
+        rows = await Q.slow_movers(str(self.org), await I.data_end(str(self.org)))
+        self.assertEqual([(r['name'], r['value']) for r in rows], [('Slow', 20.0)])
+
     async def purchase(self, supplier, product, cost, *, days_ago, end=None):
         sup = await self.pool.fetchval("select id from suppliers where org_id=$1 and name=$2", self.org, supplier) or await self.pool.fetchval(
             "insert into suppliers(org_id,name) values($1,$2) returning id", self.org, supplier)
