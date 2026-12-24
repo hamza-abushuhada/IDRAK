@@ -562,6 +562,18 @@ class Scenarios(RealDatabase):
         self.assertEqual(await self.one("select count(*) from customers where id=$1", cust), 1)
         self.assertEqual(await self.one("select customer_id from sales where org_id=$1", self.org), cust)
 
+    async def test_undo_takes_back_the_staff_and_categories_the_file_created(self):
+        headers, fields = SALES_H + ["Cashier", "Category"], {**SALES_F, "Cashier": "cashier", "Category": "category"}
+        row = lambda no, day, who, cat: [no, day, "Main", "Tea " + cat, "", "T-" + cat, "1", "1.250", "0.900", who, cat]
+        await self.apply(await self.clean(await self.upload(headers, [row("1", "2026-01-05", "Issam", "Drinks")], fields, "sales", "s1.csv")))
+        run = await self.clean(await self.upload(headers, [row("2", "2026-02-05", "Test Cashier", "Tests"),
+                                                           row("3", "2026-02-06", "Issam", "Drinks")], fields, "sales", "s2.csv"))
+        await self.apply(run)
+        self.assertEqual(await self.one("select count(*) from employees where org_id=$1", self.org), 2)
+        await data.undo_run(run, self.ctx)
+        self.assertEqual([r["full_name"] for r in await self.many("select full_name from employees where org_id=$1", self.org)], ["Issam"])
+        self.assertEqual([r["name"] for r in await self.many("select name from categories where org_id=$1", self.org)], ["Drinks"])
+
     # 12. organizations are apart
     async def test_two_organizations_do_not_see_each_other_s_files(self):
         await self.apply(await self.clean(await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales", "shared.csv")))
