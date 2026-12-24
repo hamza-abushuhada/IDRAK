@@ -73,7 +73,7 @@ export default function CustomerDetail() {
 
       <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Stat label={tx("Lifetime spend", "مجموع الصرف")} value={<Money v={r?.lifetime ?? lifetime} />} tone="terra" />
-        <Stat label={tx("Visits", "عدد الزيارات")} value={<N v={r?.lifetime_tx ?? visits} />} hint={r ? tx(`${num(r.freq)} in the last 6 months`, `${num(r.freq)} بآخر 6 شهور`) : undefined} />
+        <Stat label={tx("Visits", "عدد الزيارات")} value={<N v={r?.lifetime_tx ?? visits} />} hint={r ? tx(`${num(r.freq)} in the last 90 days`, `${num(r.freq)} بآخر 90 يوم`) : undefined} />
         <Stat label={tx("Average basket", "معدّل السلة")} value={<Money v={visits ? lifetime / visits : null} />} />
         <Stat label={tx("Last visit", "آخر زيارة")} value={r ? (r.recency_days === 0 ? tx("Today", "اليوم") : tx(`${r.recency_days} days ago`, `قبل ${r.recency_days} يوم`)) : (c.sales[0] ? date(c.sales[0].sold_at, locale) : "—")}
           tone={r && r.recency_days > 30 ? "saffron" : "olive"} />

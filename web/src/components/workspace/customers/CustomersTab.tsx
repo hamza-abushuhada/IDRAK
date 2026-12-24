@@ -59,8 +59,8 @@ function Customers() {
         </span>
       ),
     },
-    { key: "freq", label: tx("Visits (6 mo)", "زيارات (6 شهور)"), align: "end", render: (c) => <N v={c.freq} /> },
-    { key: "monetary", label: tx("Spend (6 mo)", "صرف (6 شهور)"), align: "end", render: (c) => <Money v={c.monetary} /> },
+    { key: "freq", label: tx("Visits (90d)", "زيارات (90 يوم)"), align: "end", render: (c) => <N v={c.freq} /> },
+    { key: "monetary", label: tx("Spent (90d)", "صرف (90 يوم)"), align: "end", render: (c) => <Money v={c.monetary} /> },
     { key: "loyalty_points", label: tx("Points", "النقاط"), align: "end", render: (c) => <N v={c.loyalty_points} /> },
   ];
 
@@ -90,7 +90,7 @@ function Customers() {
               className={`rounded-xl border px-3.5 py-2.5 text-start transition ${segment === s.key ? "border-ink bg-paper" : "border-line bg-paper-2/60 hover:bg-paper"}`}>
               <span className="block text-[12px] text-ink-3">{tx(s.en, s.ar)}</span>
               <Money v={s.revenue} compact className="font-serif text-[17px] text-ink" />
-              <span className="block text-[11px] text-ink-3">{tx("spend, last 6 months", "صرف آخر 6 شهور")}</span>
+              <span className="block text-[11px] text-ink-3">{tx("spend, last 90 days", "صرف آخر 90 يوم")}</span>
             </button>
           ))}
         </div>
