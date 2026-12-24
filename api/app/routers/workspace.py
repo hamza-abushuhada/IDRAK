@@ -55,6 +55,9 @@ async def sale(sale_id: str, ctx: Ctx = Depends(require("view_sales"))):
     if not s:
         raise HTTPException(404)
     s["lines"] = await db.fetch("""select si.*, p.name, p.name_ar from sale_items si left join products p on p.id=si.product_id where si.sale_id=$1""", sale_id)
+    # A receipt settled in two ways is one sale under "mixed"; its parts are kept apart.
+    s["payments"] = await db.fetch("""select method, sum(abs(amount)) amount from pos_sale_payments
+        where sale_id=$1 and org_id=$2 and method is not null group by 1 order by 2 desc""", sale_id, ctx.org_id) if s["payment_method"] == "mixed" else []
     return s
 
 
@@ -75,7 +78,7 @@ async def products(q: str | None = None, category_id: str | None = None, filter:
     rows = await db.fetch(f"""
         with sold as ({SOLD_30} group by 1),
              st as (select product_id, sum(quantity) stock from inventory_levels where org_id=$1 group by 1),
-             ex as (select product_id, min(expiry_date) next_expiry from inventory_batches where org_id=$1 and quantity > 0 group by 1)
+             ex as (select product_id, min(expiry_date) next_expiry from inventory_batches ib where ib.org_id=$1 and {N.BATCH_LEFT} > 0 group by 1)
         select p.id, p.sku, p.barcode, p.name, p.name_ar, p.brand, p.size, p.cost, p.price, p.tax_rate, p.reorder_level, p.is_perishable, p.is_active,
                c.id category_id, c.name category, c.name_ar category_ar, su.name supplier, su.name_ar supplier_ar,
                coalesce(st.stock,0) stock, st.product_id is not null stock_known, coalesce(sold.q30,0) sold30, coalesce(sold.rev30,0) revenue30, case when sold.product_id is null then 0 else sold.gp30 end profit30, ex.next_expiry,
@@ -124,7 +127,7 @@ async def product(pid: str, ctx: Ctx = Depends(require("view_sales"))):
     if not p:
         raise HTTPException(404)
     p["stock"] = await db.fetch("""select b.name branch, b.name_ar branch_ar, il.quantity from inventory_levels il join branches b on b.id=il.branch_id where il.product_id=$1""", pid)
-    p["batches"] = await db.fetch("""select b.name branch, b.name_ar branch_ar, ib.quantity, ib.expiry_date from inventory_batches ib join branches b on b.id=ib.branch_id where ib.product_id=$1 order by expiry_date""", pid)
+    p["batches"] = await db.fetch(f"""select b.name branch, b.name_ar branch_ar, {N.BATCH_LEFT} quantity, ib.expiry_date from inventory_batches ib join branches b on b.id=ib.branch_id where ib.product_id=$1 and {N.BATCH_LEFT} > 0 order by expiry_date""", pid)
     p["weekly"] = await db.fetch(f"""select date_trunc('week', amman_date(s.sold_at))::date w, sum(si.quantity*{N.SIGN}) q, sum({N.NET_LINE}*{N.SIGN}) rev,
         avg(si.unit_cost) filter (where s.status='completed' and {N.KNOWN_COST}) cost, avg({N.UNIT_NET}) filter (where s.status='completed') price
         from sale_items si join sales s on s.id=si.sale_id join {N.line_gross("$2")} lg on lg.sale_id=si.sale_id

@@ -43,6 +43,14 @@ ON_SHELF_60_DAYS = """(amman_date(p.created_at) <= $2::date - 60
 AT_REORDER_LEVEL = """(select sum(x.quantity) from inventory_levels x
                         where x.org_id=il.org_id and x.product_id=il.product_id) <= p.reorder_level"""
 
+# What can still expire of a dated batch. A batch keeps the count it was delivered
+# with, while a connected till, a later count or an adjustment lowers the shelf: the
+# units already sold were reported as about to expire. Which batch a sale came from is
+# not recorded, so this only refuses more than the branch still holds. A product nobody
+# counted keeps the batch as stated. Needs `ib` (inventory_batches).
+BATCH_LEFT = """least(ib.quantity, coalesce((select greatest(x.quantity, 0) from inventory_levels x
+                        where x.org_id=ib.org_id and x.branch_id=ib.branch_id and x.product_id=ib.product_id), ib.quantity))"""
+
 # Rows that take part in money/quantity totals.
 COUNTED = "s.status in ('completed','returned')"
 

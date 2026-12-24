@@ -13,7 +13,7 @@ type SaleRow = {
   branch: string | null; branch_ar: string | null; cashier: string | null; cashier_ar: string | null; customer: string | null; customer_ar: string | null; items: number;
 };
 type SaleLine = { id: string; name: string | null; name_ar: string | null; quantity: number; unit_price: number; unit_cost: number; cost_known: boolean; discount: number; line_total: number };
-type SaleDetail = SaleRow & { subtotal: number; net: number; discounts: number; collected: number; shipping: number; fees: number; charges_tax: number; customer_phone: string | null; buyer_tax_number: string | null; lines: SaleLine[] };
+type SaleDetail = SaleRow & { subtotal: number; net: number; discounts: number; collected: number; shipping: number; fees: number; charges_tax: number; customer_phone: string | null; buyer_tax_number: string | null; lines: SaleLine[]; payments?: { method: string; amount: number }[] };
 type OrgBranches = {
   branches: { id: string; name: string; name_ar: string | null }[];
   data_range?: { first_day: string | null; last_day: string | null };
@@ -194,6 +194,7 @@ function SaleDetailBody({ s, row, payLabel }: { s: SaleDetail; row: SaleRow | nu
         <KV k={tx("Cashier", "الكاشير")} v={row ? name(row.cashier, row.cashier_ar) : s.cashier || "—"} />
         <KV k={tx("Customer", "الزبون")} v={row?.customer ? <span>{name(row.customer, row.customer_ar)}{s.customer_phone && <span className="num ms-2 text-ink-3" dir="ltr">{s.customer_phone}</span>}</span> : tx("Walk-in", "زبون عابر")} />
         <KV k={tx("Payment", "الدفع")} v={payLabel(s.payment_method)} />
+        {s.payments?.map((p) => <KV key={p.method} k={<span className="ps-3 text-ink-3">{payLabel(p.method)}</span>} v={<Money decimals={3} v={p.amount} />} />)}
         {s.buyer_tax_number && <KV k={tx("Buyer tax no.", "الرقم الضريبي للمشتري")} v={<span className="num">{s.buyer_tax_number}</span>} />}
       </div>
 
@@ -236,9 +237,9 @@ function SaleDetailBody({ s, row, payLabel }: { s: SaleDetail; row: SaleRow | nu
         {!!extras && <KV k={tx("Delivery and fees", "التوصيل والرسوم")} v={<Money decimals={3} v={extras} />} />}
         <KV k={tx("Sales tax", "ضريبة المبيعات")} v={<Money decimals={3} v={s.tax + (s.charges_tax || 0)} />} />
         <KV k={<span className="font-medium text-ink">{s.status === "returned" ? tx("Total refunded", "إجمالي المسترجع") : tx("Total paid", "إجمالي المدفوع")}</span>} v={<Money decimals={3} v={s.collected} className="font-serif text-[18px]" />} />
-        <KV k={tx("Gross profit on this invoice", "الربح الإجمالي بهالفاتورة")} v={profit === null
+        <KV k={s.status === "returned" ? tx("Profit given back with this return", "الربح يلي راح مع هالمرتجع") : tx("Gross profit on this invoice", "الربح الإجمالي بهالفاتورة")} v={profit === null
           ? <span className="text-[12.5px] text-ink-3">{tx("Unknown: no cost recorded", "غير معروف: ما في تكلفة مسجّلة")}</span>
-          : <Money decimals={3} v={profit} className={profit < 0 ? "text-danger" : "text-olive"} />} />
+          : <Money decimals={3} v={profit} className={s.status === "returned" ? "text-ink" : profit < 0 ? "text-danger" : "text-olive"} />} />
       </div>
     </div>
   );

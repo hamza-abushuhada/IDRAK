@@ -150,6 +150,10 @@ export const PAYMENTS = [
   { v: "online", en: "Online", ar: "أونلاين" },
   // A sale whose payment method was missing or unknown in the file (kept, not dropped).
   { v: "other", en: "Not recorded", ar: "غير مسجّلة" },
+  // Stated by a connected till: one receipt paid in two ways, a cheque, or no payment at all.
+  { v: "mixed", en: "Split payment", ar: "أكثر من طريقة" },
+  { v: "check", en: "Cheque", ar: "شيك" },
+  { v: "unspecified", en: "Not stated", ar: "غير محدّدة" },
 ];
 export const SALE_STATUSES = [
   { v: "completed", en: "Completed", ar: "مكتملة", tone: "olive" as const },

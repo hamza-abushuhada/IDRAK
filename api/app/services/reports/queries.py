@@ -393,10 +393,10 @@ async def expiring_batches(org_id: str, anchor: dt.date, within_days: int = 30,
     ba = [branch_id] if branch_id else []
     return await db.fetch(f"""
         select p.name, p.name_ar, b.name branch, b.name_ar branch_ar,
-               ib.quantity, ib.expiry_date, ib.quantity*p.cost value
+               {N.BATCH_LEFT} quantity, ib.expiry_date, {N.BATCH_LEFT}*p.cost value
         from inventory_batches ib join products p on p.id=ib.product_id
         join branches b on b.id=ib.branch_id
-        where ib.org_id=$1 and ib.quantity > 0 and ib.expiry_date is not null
+        where ib.org_id=$1 and {N.BATCH_LEFT} > 0 and ib.expiry_date is not null
           and ib.expiry_date <= $2::date + $3::int {bf}
         order by ib.expiry_date limit 200""", org_id, anchor, within_days, *ba)
 

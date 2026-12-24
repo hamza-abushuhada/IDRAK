@@ -81,6 +81,7 @@ PAYMENT_LABELS = {
     "cash": t("Cash", "كاش"), "card": t("Card", "بطاقة"), "cliq": t("CliQ", "كليك"),
     "wallet": t("E-wallet", "محفظة إلكترونية"), "credit": t("On account", "دين"),
     "online": t("Online", "أونلاين"), "other": t("Not recorded", "غير مسجّلة"),
+    "mixed": t("Split payment", "أكثر من طريقة"), "check": t("Cheque", "شيك"), "unspecified": t("Not stated", "غير محدّدة"),
 }
 
 

@@ -581,3 +581,66 @@ class AnotherServerCopySeesTheChange(MoneyCase):
         await db.audit(other, None, "cleaning.applied", "upload", "x", {})
         db._versions.clear()
         self.assertIs(await I.dashboard(self.org, 30), first)
+
+
+class WhatIsStillOnTheShelf(MoneyCase):
+    """A connected till lowers the stock, not the delivery the expiry date came with."""
+
+    async def stocked(self, name, delivered, on_shelf, days=5):
+        p = await self.product(name, cost='2')
+        await self.pool.execute(
+            "insert into inventory_batches(org_id,branch_id,product_id,quantity,expiry_date) values($1,$2,$3,$4,$5)",
+            self.org, self.branch, p, D(delivered), self.today + dt.timedelta(days=days))
+        if on_shelf is not None:
+            await self.pool.execute(
+                "insert into inventory_levels(org_id,branch_id,product_id,quantity) values($1,$2,$3,$4)",
+                self.org, self.branch, p, D(on_shelf))
+        db.cache_clear()
+        return p
+
+    async def expiring(self):
+        return {x['name']: x for x in await Q.expiring_batches(str(self.org), self.today, 30)}
+
+    async def test_units_already_sold_are_not_about_to_expire(self):
+        from app.routers.insights import _evaluate
+        some = await self.stocked('Labneh', '18', '17')
+        gone = await self.stocked('Sold out', '6', '0')
+        await self.stocked('Never counted', '4', None)
+        more = await self.stocked('Topped up', '5', '9')
+        report = await self.expiring()
+        self.assertEqual({k: float(v['quantity']) for k, v in report.items()},
+                         {'Labneh': 17, 'Never counted': 4, 'Topped up': 5})
+        self.money(report['Labneh']['value'], '34')
+        leaks = [f for f in await I.leaks(str(self.org)) if f['kind'] == 'expiring']
+        self.assertEqual(sorted(float(i['quantity']) for i in leaks[0]['items']), [4, 5, 17])
+        rule = await _evaluate(str(self.org), {'metric': 'expiring_items', 'operator': '>', 'threshold': 0})
+        self.assertEqual(rule['current'], 3)
+        listed = {str(r['id']): r['next_expiry'] for r in (await W.products(ctx=self.ctx))['items']}
+        self.assertIsNone(listed[str(gone)])
+        self.assertIsNotNone(listed[str(some)])
+        self.assertEqual([float(b['quantity']) for b in (await W.product(str(some), self.ctx))['batches']], [17])
+        self.assertEqual((await W.product(str(gone), self.ctx))['batches'], [])
+        self.assertEqual([float(b['quantity']) for b in (await W.product(str(more), self.ctx))['batches']], [5])
+
+
+class ASplitPaymentShowsItsParts(MoneyCase):
+    async def paid(self, no, method, parts):
+        p = await self.product(no, cost='1')
+        sid = await self.sale(no, [(p, '1', '12.050', '1')], connected=True)
+        await self.pool.execute("update sales set payment_method=$2 where id=$1", sid, method)
+        for i, (m, a) in enumerate(parts):
+            await self.pool.execute(
+                """insert into pos_sale_payments(org_id,connection_id,sale_id,seq,source_type,method,amount)
+                   values($1,$2,$3,$4,$5,$6,$7)""", self.org, self.conn, sid, i, 'X', m, D(a))
+        return (await W.sale(str(sid), self.ctx))['payments']
+
+    async def test_cash_and_card_on_one_receipt(self):
+        parts = await self.paid('split', 'mixed', [('cash', '5'), ('card', '7.050')])
+        self.assertEqual([(x['method'], float(x['amount'])) for x in parts], [('card', 7.05), ('cash', 5.0)])
+
+    async def test_one_method_needs_no_parts(self):
+        self.assertEqual(await self.paid('one', 'card', [('card', '7'), ('card', '5.050')]), [])
+
+    async def test_every_method_a_source_can_state_has_a_name(self):
+        from app.services.pos import model
+        self.assertEqual(sorted(model.VALID_PAYMENTS - set(B.PAYMENT_LABELS)), [])

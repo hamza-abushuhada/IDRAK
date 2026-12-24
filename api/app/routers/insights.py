@@ -222,7 +222,7 @@ async def _evaluate(org_id: str, rule: dict) -> dict:
     elif m == "discount_rate_pct":
         val = await db.fetchval(f"""select round(sum({N.SALE_DISCOUNT})/nullif(sum({N.NET_SALE}+{N.SALE_DISCOUNT}),0)*100, 2) from sales s where s.org_id=$1 and s.status='completed' and amman_date(s.sold_at) > $2::date - 7""", org_id, end) or 0
     elif m == "expiring_items":
-        val = await db.fetchval("select count(*) from inventory_batches where org_id=$1 and quantity>0 and expiry_date <= $2::date + 7", org_id, I.today())
+        val = await db.fetchval(f"select count(*) from inventory_batches ib where ib.org_id=$1 and {N.BATCH_LEFT}>0 and ib.expiry_date <= $2::date + 7", org_id, I.today())
     elif m == "revenue_below":
         val = await db.fetchval(f"select coalesce(sum({N.NET_SALE}*{N.SIGN}),0) from sales s where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at)=$2", org_id, end)
     thr = rule["threshold"]

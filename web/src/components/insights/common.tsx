@@ -89,6 +89,7 @@ export function paymentLabel(m: string, isAr: boolean) {
   const map: Record<string, [string, string]> = {
     cash: ["Cash", "كاش"], card: ["Card", "بطاقة"], cliq: ["CliQ", "كليك"], wallet: ["E-wallet", "محفظة إلكترونية"], credit: ["On account", "دين"],
     online: ["Online", "أونلاين"], other: ["Not recorded", "غير مسجّلة"],
+    mixed: ["Split payment", "أكثر من طريقة"], check: ["Cheque", "شيك"], unspecified: ["Not stated", "غير محدّدة"],
   };
   const v = map[m];
   return v ? (isAr ? v[1] : v[0]) : m;

@@ -329,10 +329,10 @@ async def leaks(org_id: str) -> list[dict]:
                count(*) filter (where {N.SALE_DISCOUNT} > 0 and s.status='completed') disc_tx
         from sales s join employees e on e.id=s.employee_id left join branches b on b.id=e.branch_id
         where s.org_id=$1 and amman_date(s.sold_at) > $2::date - 90 group by 1,2,3,4,5 having count(*) > 50""", org_id, end),
-        db.fetch("""
-        select p.id, p.name, p.name_ar, b.name branch, b.name_ar branch_ar, ib.quantity, ib.expiry_date, ib.quantity*p.cost value
+        db.fetch(f"""
+        select p.id, p.name, p.name_ar, b.name branch, b.name_ar branch_ar, {N.BATCH_LEFT} quantity, ib.expiry_date, {N.BATCH_LEFT}*p.cost value
         from inventory_batches ib join products p on p.id=ib.product_id join branches b on b.id=ib.branch_id
-        where ib.org_id=$1 and ib.quantity>0 and ib.expiry_date <= $2::date + 14 order by ib.expiry_date""", org_id, today()),
+        where ib.org_id=$1 and {N.BATCH_LEFT}>0 and ib.expiry_date <= $2::date + 14 order by ib.expiry_date""", org_id, today()),
         db.fetch("""
         with x as (select pu.supplier_id, pi.product_id,
                      avg(pi.unit_cost) filter (where amman_date(pu.ordered_at) >= $2::date - 45) new_c,
