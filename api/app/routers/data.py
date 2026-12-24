@@ -167,6 +167,16 @@ _BLOCKED = {"en": "Confirm the file type first: Idrak isn't sure what this file 
                   "اختاره بخطوة ربط الأعمدة وبعدين نظّف من جديد."}
 
 
+def _whole(value) -> str:
+    """A name, number or date inside an Arabic sentence, kept in its own reading order."""
+    return f"\u2068{value}\u2069"
+
+
+_SHEET_CLOSED = {"en": "Couldn't open the sheet. Make sure sharing is set to 'Anyone with the link'.",
+                 "ar": "ما قدرنا نفتح الشيت. تأكد إنه مشارك كـ «أي حدا معه الرابط»."}
+_IMPORTED = {"en": "This file is already imported.", "ar": "هذا الملف مستورد من قبل."}
+
+
 def _too_big(e: Exception) -> HTTPException:
     if isinstance(e, TooManyRows):
         return HTTPException(413, {"en": f"This file has {e.rows:,} rows. Idrak takes up to {MAX_ROWS:,} rows per file.",
@@ -189,7 +199,8 @@ async def _create_upload(ctx: Ctx, filename: str, data: bytes, source: str = "up
         raise HTTPException(422, {"en": "This file has column headings but no rows under them.",
                                   "ar": "الملف فيه عناوين أعمدة بس ما فيه ولا صف تحتها."})
     for reserved in _HIDDEN_KEYS & set(headers):
-        raise HTTPException(422, f"A column can't be named {reserved}")
+        raise HTTPException(422, {"en": f"A column can't be named {reserved}",
+                                  "ar": f"ما بصير يكون اسم عمود {_whole(reserved)}."})
     # بصمة الملف: نفس أعمدة ملف نظّفته الشركة قبل؟ ربطه المؤكَّد بيرجع فوراً
     # (source=memory, via=file) بلا ذكاء اصطناعي، والقيم بتنفحص: عمود تغيّرت
     # قيمه عن آخر مرة بيرجع أصفر للمراجعة.
@@ -322,7 +333,8 @@ async def finish_transfer(transfer_id: uuid.UUID, body: FinishIn, ctx: Ctx = Dep
         except TooLarge as e:
             raise _too_big(e) from e
         except Exception as e:
-            raise HTTPException(422, "The file arrived damaged. Upload it again.") from e
+            raise HTTPException(422, {"en": "The file arrived damaged. Upload it again.",
+                                      "ar": "الملف وصل تالف. ارفعه مرة ثانية."}) from e
     name = (body.file_name or "").strip()[:200] or "upload"
     if body.batch_id:
         return await _add_batch_file(ctx, body.batch_id, name, data)
@@ -562,7 +574,8 @@ _SHEET_HOST_SUFFIXES = (".google.com", ".googleusercontent.com")
 async def import_url(u: UrlIn, ctx: Ctx = Depends(require("upload_data"))):
     m = re.search(r"docs\.google\.com/spreadsheets/d/([\w-]+)", u.url)
     if not m:
-        raise HTTPException(422, "Paste a Google Sheets share link (Anyone with the link can view)")
+        raise HTTPException(422, {"en": "Paste a Google Sheets share link (Anyone with the link can view)",
+                                  "ar": "الصق رابط مشاركة من Google Sheets (أي حدا معه الرابط بيقدر يشوف)."})
     gid = re.search(r"gid=(\d+)", u.url)
     url = f"https://docs.google.com/spreadsheets/d/{m.group(1)}/export?format=csv" + (f"&gid={gid.group(1)}" if gid else "")
     try:
@@ -570,12 +583,12 @@ async def import_url(u: UrlIn, ctx: Ctx = Depends(require("upload_data"))):
             r = await cx.get(url)
     except httpx.HTTPError as e:
         # خطأ شبكة أو تجاوز لعدد إعادات التوجيه: نردّ 422 لطيفة بدل 500.
-        raise HTTPException(422, "Couldn't open the sheet. Make sure sharing is set to 'Anyone with the link'.") from e
+        raise HTTPException(422, _SHEET_CLOSED) from e
     final_host = (r.url.host or "").lower()
     if not any(final_host.endswith(s) for s in _SHEET_HOST_SUFFIXES):
-        raise HTTPException(422, "Couldn't open the sheet (unexpected redirect).")
+        raise HTTPException(422, _SHEET_CLOSED)
     if r.status_code != 200 or "text/html" in r.headers.get("content-type", ""):
-        raise HTTPException(422, "Couldn't open the sheet. Make sure sharing is set to 'Anyone with the link'.")
+        raise HTTPException(422, _SHEET_CLOSED)
     return await _create_upload(ctx, "google-sheet.csv", r.content, source="google_sheet")
 
 
@@ -678,8 +691,11 @@ async def clean(upload_id: str, ctx: Ctx = Depends(require("clean_data"))):
     # التنظيف يعمل داخل الطلب. الملفات الكبيرة جداً تتجاوز مهلة الاستضافة
     # فيقطع الاتصال برسالة "network" بلا تفسير. نرفض بلطف ونطلب التقسيم.
     if len(d["raw_rows"]) > MAX_ROWS:
-        raise HTTPException(413, f"This file has {len(d['raw_rows']):,} rows. Idrak cleans up to {MAX_ROWS:,} rows per file — "
-                                 f"split it by month (e.g. one file per month) and upload them separately.")
+        raise HTTPException(413, {
+            "en": f"This file has {len(d['raw_rows']):,} rows. Idrak cleans up to {MAX_ROWS:,} rows per file — "
+                  "split it by month (e.g. one file per month) and upload them separately.",
+            "ar": f"الملف فيه {len(d['raw_rows']):,} صف، وإدراك بينظّف لحد {MAX_ROWS:,} صف بالملف. "
+                  "قسّمه (مثلاً ملف لكل شهر) وارفع كل واحد لحاله."})
     # نوع ملف غير مؤكَّد (مشتريات بشكل مبيعات، سجل هدر، أعمدة ناقصة...) لا
     # يُنظَّف حتى يؤكّده المستخدم. الواجهة تمنع الزر، وهذا يمنع أي مسار آخر.
     state = entity_state(headers, u["mapping"])
@@ -849,7 +865,7 @@ async def edit_cell(run_id: str, e: EditIn, ctx: Ctx = Depends(require("clean_da
     if not r:
         raise HTTPException(404)
     if r["imported_at"] and not r["reverted_at"]:
-        raise HTTPException(409, "Already imported")
+        raise HTTPException(409, _IMPORTED)
     d = await db.fetchrow("select raw_rows from upload_data where upload_id=$1", r["upload_id"])
     if e.column not in r["columns"] or not 0 <= e.row < len(d["raw_rows"]):
         raise HTTPException(404, "No such cell")
@@ -1011,7 +1027,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
     if not run:
         raise HTTPException(404)
     if run["imported_at"] and not run["reverted_at"]:
-        raise HTTPException(409, "Already imported")
+        raise HTTPException(409, _IMPORTED)
     # نفس حارس clean: تشغيلات قديمة (قبل هذا الحارس) أو ربط تغيّر بعد التنظيف.
     if entity_state(run["columns"] or [], run["mapping"])["blocked"]:
         raise HTTPException(409, _BLOCKED)
@@ -1028,7 +1044,8 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
             "violations": bad})
     cleaned_as = (run["stats"] or {}).get("entity")
     if cleaned_as and cleaned_as != run["entity"]:
-        raise HTTPException(409, "The file type changed after this file was cleaned. Clean it again before importing.")
+        raise HTTPException(409, {"en": "The file type changed after this file was cleaned. Clean it again before importing.",
+                                  "ar": "نوع الملف تغيّر بعد التنظيف. نظّفه مرة ثانية قبل الاستيراد."})
     d = await db.fetchrow("select raw_rows from upload_data where upload_id=$1", run["upload_id"])
     changes = await db.fetch("select * from cleaning_changes where run_id=$1", run_id)
     # An amount that looks like fils is a question, and importing is not an answer to it:
@@ -1175,7 +1192,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                       "en": "This file is already being imported. Wait for it to finish, then refresh the page.",
                                       "ar": "هالملف عم ينستورد هلأ. استنى لحد ما يخلص وبعدين حدّث الصفحة."}) from None
         if locked and locked["imported_at"] and not locked["reverted_at"]:
-            raise HTTPException(409, "Already imported")
+            raise HTTPException(409, _IMPORTED)
         # The same file a second time, whatever it is called now (routers/data.py:
         # content_hash). The advisory lock is per organization and per content, so two
         # clicks or two tabs cannot both pass this check and both write the file; and
@@ -1200,7 +1217,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                     "en": f"This file holds exactly the same rows as \"{twin['file_name']}\", imported on {when}. "
                           + ("Importing it again would double those sales. " if sales else "Everything in it is already in. ")
                           + "Undo that import first, or upload the new rows only.",
-                    "ar": f"هذا الملف نفس صفوف \"{twin['file_name']}\" اللي انستورد بتاريخ {when}. "
+                    "ar": f"هذا الملف نفس صفوف \"{_whole(twin['file_name'])}\" اللي انستورد بتاريخ {_whole(when)}. "
                           + ("استيراده مرة تانية بيضاعف نفس المبيعات. " if sales else "كل اللي فيه انضاف من قبل. ")
                           + "تراجع عن الاستيراد الأول، أو ارفع الصفوف الجديدة بس.",
                     "file_name": twin["file_name"], "imported_at": when})
@@ -1483,7 +1500,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
             if cost is None or cost < 0:
                 raise SkippedRow(
                     f"Invalid cost for new product: {name}",
-                    f"تكلفة غير صالحة لصنف جديد: {name}",
+                    f"تكلفة غير صالحة لصنف جديد: {_whole(name)}",
                 )
             stored_barcode = re.sub(r"\D", "", barcode) if barcode and _valid_barcode(barcode) else None
             cid = await category_id(category) if category else None
@@ -1578,7 +1595,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                     if (inv, sold.date(), br) in already:
                         stats["already_imported"] = stats.get("already_imported", 0) + 1
                         raise SkippedRow(f"Invoice {inv} of {sold.date().isoformat()} is already in your data",
-                                         f"الفاتورة {inv} بتاريخ {sold.date().isoformat()} موجودة أصلاً ببياناتك", ri0)
+                                         f"الفاتورة {_whole(inv)} بتاريخ {_whole(sold.date().isoformat())} موجودة أصلاً ببياناتك", ri0)
                     emp = await employee_id(g(r0, "cashier"), br)
                     # The sale's customer, by phone. A phone not seen before is a new
                     # customer: sales used to link only to customers that already existed,

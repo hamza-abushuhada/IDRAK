@@ -188,8 +188,10 @@ async def merge_branch(branch_id: str, body: MergeBranchIn, ctx: Ctx = Depends(r
         raise HTTPException(404, "Branch not found")
     async with db.transaction() as c:
         if await linked_stores(c, ctx.org_id, branch_id) and await linked_stores(c, ctx.org_id, body.into):
-            raise HTTPException(409, "Both branches are linked to a store in a connected system, so their stock would overwrite each other. "
-                                     "Merge only a branch that isn't linked to a store.")
+            raise HTTPException(409, {
+                "en": "Both branches are linked to a store in a connected system, so their stock would overwrite each other. "
+                      "Merge only a branch that isn't linked to a store.",
+                "ar": "الفرعين مربوطين بمتاجر من نظام متصل، ومخزون كل واحد رح يكتب فوق الثاني. ادمج بس فرع مش مربوط بمتجر."})
         await move_links(c, ctx.org_id, branch_id, body.into)
         moved_sales = await c.execute("update sales set branch_id=$2 where branch_id=$1 and org_id=$3", branch_id, body.into, ctx.org_id)
         moved_emps = await c.execute("update employees set branch_id=$2 where branch_id=$1 and org_id=$3", branch_id, body.into, ctx.org_id)
@@ -304,9 +306,9 @@ async def accept_invite(token: str, user: User = Depends(current_user)):
     async with db.transaction() as c:
         inv = await c.fetchrow("select * from invitations where token=$1 and status='pending' and expires_at > now() for update", token)
         if not inv:
-            raise HTTPException(404, "Invitation expired or already used")
+            raise HTTPException(404, {"en": "Invitation expired or already used", "ar": "الدعوة انتهت أو انستعملت من قبل."})
         if inv["email"].strip().casefold() != user.email.strip().casefold():
-            raise HTTPException(403, "This invitation was sent to a different email address")
+            raise HTTPException(403, {"en": "This invitation was sent to a different email address", "ar": "هالدعوة انبعتت لإيميل ثاني."})
         await c.execute("insert into memberships(org_id,user_id,role) values($1,$2,$3) on conflict (org_id,user_id) do update set role=excluded.role", inv["org_id"], user.id, inv["role"])
         await c.execute("update invitations set status='accepted' where id=$1", inv["id"])
     await db.audit(inv["org_id"], user.id, "team.joined", "membership", user.id, {"role": inv["role"]})
@@ -329,7 +331,7 @@ async def change_role(membership_id: str, p: RolePatch, ctx: Ctx = Depends(requi
         if target["role"] == "owner" and p.role != "owner":
             owners = await c.fetchval("select count(*) from memberships where org_id=$1 and role='owner'", ctx.org_id)
             if owners <= 1:
-                raise HTTPException(400, "Can't demote the last owner")
+                raise HTTPException(400, {"en": "Can't demote the last owner", "ar": "ما بصير تغيّر دور آخر مالك."})
         await c.execute("update memberships set role=$3 where id=$1 and org_id=$2", membership_id, ctx.org_id, p.role)
     # إبطال ذاكرة الصلاحيات للمستخدم بعد تغيير الدور. بدونه يظلّ عاملاً
     # برتبته السابقة حتى 30 ثانية.
@@ -355,7 +357,7 @@ async def remove_member(membership_id: str, ctx: Ctx = Depends(require("manage_t
                 "select count(*) from memberships where org_id=$1 and role='owner'",
                 ctx.org_id)
             if owners <= 1:
-                raise HTTPException(400, "Can't remove the last owner")
+                raise HTTPException(400, {"en": "Can't remove the last owner", "ar": "ما بصير تشيل آخر مالك."})
         await c.execute(
             "delete from memberships where id=$1 and org_id=$2",
             membership_id, ctx.org_id)

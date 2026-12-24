@@ -506,6 +506,8 @@ class Scenarios(RealDatabase):
         self.assertEqual(cm.exception.detail["code"], "duplicate_file")
         self.assertNotIn("sales", cm.exception.detail["en"])
         self.assertNotIn("المبيعات", cm.exception.detail["ar"])
+        # The name keeps its own reading order inside the Arabic sentence.
+        self.assertIn("\u2068a.csv\u2069", cm.exception.detail["ar"])
 
     async def test_undo_takes_back_the_branch_the_file_added(self):
         head = ["Receipt", "Date", "Product", "Qty", "Price", "Total", "Branch"]

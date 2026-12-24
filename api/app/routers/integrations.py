@@ -839,8 +839,10 @@ async def map_store(conn_id: str, body: StoreMapIn, background: BackgroundTasks,
     # here would leave its store with no way back.
     if current and str(current) != str(body.branch_id) and await db.fetchval(
             "select 1 from branches where org_id=$1 and id::text=$2", ctx.org_id, str(current)):
-        raise HTTPException(409, "That store is already mapped. Remapping would split its history "
-                                 "across two branches; disconnect and reconnect to start it afresh.")
+        raise HTTPException(409, {
+            "en": "That store is already mapped. Remapping would split its history "
+                  "across two branches; disconnect and reconnect to start it afresh.",
+            "ar": "هالمتجر مربوط من قبل. تغيير الربط بيقسم تاريخه بين فرعين. افصل النظام وارجع اربطه إذا بدك تبدأ من جديد."})
     async with db.transaction() as c:
         # jsonb_set cannot create a missing intermediate object, whatever
         # create_missing says: with no branch_map in config, setting
