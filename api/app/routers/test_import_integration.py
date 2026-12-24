@@ -385,6 +385,31 @@ class Scenarios(RealDatabase):
         self.assertEqual(len(failed), 1, results)
         self.assertEqual(await self.one("select count(*) from sales where org_id=$1", self.org), 3)
 
+    async def test_an_import_cut_off_at_its_last_write_leaves_nothing_and_can_be_repeated(self):
+        """An error, or the connection lost, after every sale was written but before the end."""
+        tables = ("sales", "sale_items", "products", "branches", "customers", "inventory_levels")
+
+        async def held():
+            return {t: await self.one(f"select count(*) from {t} where org_id=$1", self.org) for t in tables}
+
+        run = await self.clean(await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales"))
+        before = await held()
+        for how in ("raise exception 'disk full'", "perform pg_terminate_backend(pg_backend_pid())"):
+            with self.subTest(how):
+                await self.one(f"""create or replace function _cut() returns trigger language plpgsql as
+                                   $f$ begin if new.status = 'imported' then {how}; end if; return new; end $f$""")
+                await self.one("create or replace trigger _cut before update on uploads for each row execute function _cut()")
+                try:
+                    with self.assertRaises((asyncpg.PostgresError, asyncpg.InterfaceError, OSError)):
+                        await self.apply(run)
+                finally:
+                    await self.one("drop trigger _cut on uploads")
+                self.assertEqual(await held(), before)
+                self.assertIsNone(await self.one("select imported_at from cleaning_runs where id=$1", run))
+        res = await self.apply(run)
+        self.assertEqual(res["imported"]["sales"], 3)
+        self.assertEqual(await self.one("select count(*) from sales where org_id=$1", self.org), 3)
+
     # 6 & 7. a later file with old and new invoices, and new lines on an invoice already there
     async def test_a_later_file_imports_its_new_invoices_and_skips_the_old(self):
         await self.apply(await self.clean(await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales", "week1.csv")))
