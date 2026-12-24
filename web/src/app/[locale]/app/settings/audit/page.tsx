@@ -62,16 +62,35 @@ const ACTIONS: Record<string, [string, string]> = {
   "pos.store_key_connected": ["Online store connected", "انربط متجر إلكتروني"],
   "pos.lab_paired": ["Idrak Lab paired", "انربط Idrak Lab"],
 };
+/** What a line of detail, or the thing it happened to, is called. A technical name nobody listed is shown as it is. */
+const WORDS: Record<string, [string, string]> = {
+  from: ["from", "من"], to: ["to", "إلى"], name: ["name", "الاسم"], name_ar: ["Arabic name", "الاسم بالعربي"],
+  sales: ["sales", "المبيعات"], customers: ["customers", "الزبائن"], products: ["products", "الأصناف"], categories: ["categories", "الفئات"],
+  employees: ["employees", "الموظفين"], goals: ["goals", "الأهداف"], branches: ["branches", "الفروع"], files: ["files", "الملفات"], uploads: ["files", "الملفات"],
+  file: ["file", "الملف"], rows: ["rows", "الأسطر"], before: ["before", "قبل"], after: ["after", "بعد"], kept: ["kept", "ضل"],
+  imported: ["new", "جديد"], updated: ["updated", "تحدّث"], skipped: ["skipped", "انترك"], failed: ["failed", "ما زبط"],
+  role: ["role", "الصلاحية"], email_ok: ["email sent", "انبعت الإيميل"], supplier: ["supplier", "المورد"], error: ["problem", "المشكلة"], ok: ["sent", "انبعت"],
+  price: ["price", "السعر"], cost: ["cost", "التكلفة"], reorder_level: ["reorder level", "حد الطلب"], is_active: ["active", "فعّال"],
+  industry: ["industry", "القطاع"], city: ["city", "المدينة"], tax_number: ["tax number", "الرقم الضريبي"], locale: ["language", "اللغة"],
+  format: ["format", "الصيغة"], period: ["period", "الفترة"], start: ["from", "من"], end: ["to", "لـ"],
+  provider: ["system", "النظام"], display_name: ["name", "الاسم"], store: ["store", "المتجر"], stores: ["stores", "المتاجر"], currency: ["currency", "العملة"],
+  mapped: ["matched", "انربط"], added: ["added", "انضاف"], sales_kept: ["sales kept", "مبيعات ضلّت"], status: ["result", "النتيجة"], state: ["state", "الحالة"],
+  note: ["note", "ملاحظة"], reason: ["reason", "السبب"], kind: ["type", "النوع"], trigger: ["started by", "بلّش من"],
+  alert: ["alert", "تنبيه"], batch: ["import", "استيراد"], import_batch: ["import", "استيراد"], branch: ["branch", "فرع"], invitation: ["invitation", "دعوة"],
+  membership: ["team member", "عضو بالفريق"], organization: ["business", "المشروع"], product: ["product", "صنف"], purchase: ["supplier order", "طلبية مورد"],
+  report: ["report", "تقرير"], upload: ["file", "ملف"], pos_connection: ["connection", "ربط"], pos_conflict: ["question", "سؤال"], lab_shop: ["Idrak Lab", "Idrak Lab"],
+};
 const toneFor = (a: string): "terra" | "olive" | "sky" | "saffron" | "neutral" =>
   a.startsWith("team.") ? "sky" : a.startsWith("settings.") || a.startsWith("org.") || a.startsWith("branch.") ? "terra" : a.startsWith("product.") || a.startsWith("purchase.") ? "saffron" : a.startsWith("clean") || a.startsWith("upload") ? "olive" : "neutral";
 
 function Details({ d }: { d: Record<string, unknown> | null }) {
+  const tx = useTx();
   const known = d && typeof d === "object" ? Object.entries(d).filter(([, v]) => v !== null && v !== "") : [];
   if (!known.length) return <span className="text-ink-3">—</span>;
   return (
     <span className="flex flex-wrap gap-x-3 gap-y-0.5 text-[12px] text-ink-2">
       {known.slice(0, 6).map(([k, v]) => (
-        <span key={k}><span className="text-ink-3">{k.replace(/_/g, " ")}:</span> <span className="num">{typeof v === "object" ? JSON.stringify(v) : String(v)}</span></span>
+        <span key={k}><span className="text-ink-3">{WORDS[k] ? tx(...WORDS[k]) : k.replace(/_/g, " ")}:</span> <span className="num">{typeof v === "object" ? JSON.stringify(v) : String(v)}</span></span>
       ))}
     </span>
   );
@@ -87,6 +106,7 @@ export default function AuditPage() {
   const [action, setAction] = useState("");
 
   const label = (a: string) => (ACTIONS[a] ? tx(ACTIONS[a][0], ACTIONS[a][1]) : a);
+  const word = (w: string | null) => (w && WORDS[w] ? tx(...WORDS[w]) : w || "");
   const actions = useMemo(() => Array.from(new Set((data || []).map((e) => e.action))).sort(), [data]);
   const rows = useMemo(() => {
     const ql = q.trim().toLowerCase();
@@ -97,7 +117,7 @@ export default function AuditPage() {
     { key: "created_at", label: tx("Time", "الوقت"), render: (e) => <span className="whitespace-nowrap"><span className="num text-ink">{dateTime(e.created_at, locale)}</span><span className="block text-[11px] text-ink-3">{timeAgo(e.created_at, locale)}</span></span> },
     { key: "full_name", label: tx("User", "المستخدم"), render: (e) => <span className="whitespace-nowrap">{e.full_name || <span className="text-ink-3">{tx("System", "النظام")}</span>}</span> },
     { key: "action", label: tx("Action", "الإجراء"), render: (e) => <Badge tone={toneFor(e.action)}>{label(e.action)}</Badge> },
-    { key: "entity", label: tx("On", "على"), render: (e) => <span className="block max-w-[260px] truncate text-ink-2" title={e.entity || ""}>{e.entity || "—"}{e.entity_id && e.entity_id.length < 16 && <span className="num ms-1 text-ink-3">· {e.entity_id}</span>}</span> },
+    { key: "entity", label: tx("On", "على"), render: (e) => <span className="block max-w-[260px] truncate text-ink-2" title={word(e.entity)}>{word(e.entity) || "—"}{e.entity_id && e.entity_id.length < 16 && <span className="num ms-1 text-ink-3">· {e.entity_id}</span>}</span> },
     { key: "details", label: tx("Details", "التفاصيل"), render: (e) => <Details d={e.details} /> },
   ];
 
