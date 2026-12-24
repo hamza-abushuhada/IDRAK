@@ -11,7 +11,7 @@ import { AskIdrak, Delta, ErrorBox, LinkCell, Money, N, PageHeader, Section, Sta
 import Chart, { axisStyle } from "@/components/app/Chart";
 import { useSession } from "@/components/app/session";
 import { Badge, Button, Empty, Input, Select, Skeleton, Tabs } from "@/components/ui";
-import { ChartSkeleton, DOW, JO_WEEK_ORDER, PageSkeleton, ShareBar, isWeekend, oneOf, paymentLabel, useOrgDetail, useParamState } from "@/components/insights/common";
+import { ChartSkeleton, DOW, JO_WEEK_ORDER, PageSkeleton, ShareBar, isWeekend, oneOf, paymentLabel, useOrgDetail, useParamState, useSetParams } from "@/components/insights/common";
 import SalesTrendChart from "@/components/insights/SalesTrendChart";
 import type { Dashboard } from "@/components/insights/types";
 
@@ -26,10 +26,13 @@ function DashboardScreen() {
   const locale = useLocale();
   const nm = useName();
   const { org } = useSession();
-  const [daysRaw, setDays] = useParamState("days", "30");
+  const [daysRaw] = useParamState("days", "30");
   const days = oneOf(daysRaw, RANGES, "30");
   const [startRaw, setStart] = useParamState("start", "");
   const [endRaw, setEnd] = useParamState("end", "");
+  // Start and end change together, in one address update: two updates in a row
+  // each begin from the old address, so the second one would undo the first.
+  const setParams = useSetParams();
   const custom = !!(startRaw && endRaw);
   const [branch, setBranch] = useParamState("branch_id", "");
   const orgQ = useOrgDetail();
@@ -72,7 +75,7 @@ function DashboardScreen() {
         </>}
         actions={<>
           <div data-basira="range-picker" className="flex flex-wrap items-center gap-2">
-            <Tabs value={days} onChange={(v) => { setStart(""); setEnd(""); setDays(v); }} items={[
+            <Tabs value={days} onChange={(v) => setParams({ start: "", end: "", days: v === "30" ? "" : v })} items={[
               { value: "7", label: tx("7 days", "7 أيام") }, { value: "30", label: tx("30 days", "30 يوم") },
               { value: "90", label: tx("90 days", "90 يوم") }, { value: "365", label: tx("Year", "سنة") },
             ]} />
@@ -87,12 +90,12 @@ function DashboardScreen() {
                 onChange={(e) => pickEnd(e.target.value)} className="h-9 w-[142px]" />
             </label>
             {custom && (
-              <Button variant="ghost" size="sm" onClick={() => { setStart(""); setEnd(""); }}>
+              <Button variant="ghost" size="sm" onClick={() => setParams({ start: "", end: "" })}>
                 <RotateCcw size={13} />{tx("Clear", "مسح")}
               </Button>
             )}
             {firstDay && lastDay && (
-              <button type="button" onClick={() => { setStart(firstDay); setEnd(lastDay); }}
+              <button type="button" onClick={() => setParams({ start: firstDay, end: lastDay })}
                 className="text-[12px] text-ink-3 underline underline-offset-4 hover:text-ink"
                 title={tx(`Your data runs ${firstDay} → ${lastDay}`, `داتاك من ${firstDay} لـ ${lastDay}`)}>
                 {tx("All your data", "كل الداتا")}
@@ -129,7 +132,7 @@ function DashboardScreen() {
               </span>
             </p>
           )}
-          <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-5">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3 xl:grid-cols-5">
             {!k ? Array.from({ length: 5 }).map((_, i) => <StatSkeleton key={i} />) : (<>
               <Stat id="kpi-revenue" tone="terra" label={tx("Net sales", "صافي المبيعات")} value={<Money v={k.revenue} compact />} delta={d.deltas.revenue}
                 hint={k.returns_value

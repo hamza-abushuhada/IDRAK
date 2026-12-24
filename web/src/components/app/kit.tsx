@@ -37,13 +37,15 @@ export function Delta({ v, inverse, className }: { v: number | null | undefined;
   );
 }
 
+// A figure cut off at the card edge reads as a different figure ("JD 4,80" for
+// "JD 4,806"), so its size follows the width of the card.
 export function Stat({ label, value, delta, hint, id, inverse, tone }: { label: string; value: React.ReactNode; delta?: number | null; hint?: React.ReactNode; id?: string; inverse?: boolean; tone?: "terra" | "olive" | "saffron" }) {
   return (
-    <Card data-basira={id} className="relative overflow-hidden px-5 py-4">
+    <Card data-basira={id} className="@container relative overflow-hidden px-5 py-4">
       {tone && <span className={clsx("absolute inset-y-0 start-0 w-1", tone === "terra" ? "bg-terra" : tone === "olive" ? "bg-olive" : "bg-saffron")} />}
       <p className="text-[12.5px] text-ink-3">{label}</p>
       <div className="mt-1.5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <span className={clsx("min-w-0 font-serif text-ink", typeof value === "string" && value.length > 14 ? "text-[19px] leading-snug" : "text-[26px] leading-none whitespace-nowrap")}>{value}</span>
+        <span className={clsx("min-w-0 font-serif text-ink", typeof value === "string" && value.length > 14 ? "text-[19px] leading-snug" : "text-[length:clamp(16px,17cqw,26px)] leading-none whitespace-nowrap")}>{value}</span>
         {delta !== undefined && <Delta v={delta} inverse={inverse} />}
       </div>
       {hint && <p className="mt-1.5 text-[12px] text-ink-3">{hint}</p>}
