@@ -62,7 +62,7 @@ type Upload = {
 // نوع النشاط المكتشف من الأعمدة وأول 25 صف (api/app/cleaning/sector.py).
 type SectorCheck = {
   detected: string; confidence: number; chosen: string | null; sector: string;
-  scores: Record<string, number>; labels: Record<string, { en: string; ar: string }>;
+  scores: Record<string, number>; signals?: string[]; labels: Record<string, { en: string; ar: string }>;
 };
 // What each business type changes in cleaning, so the badge says what choosing it does.
 const SECTOR_EFFECT: Record<string, [string, string]> = {
@@ -266,7 +266,10 @@ export default function MappingPage() {
             <p className="flex flex-wrap items-center gap-2 text-[13.5px] text-ink-2">
               {tx("Business type", "نوع النشاط")}
               <Badge tone={sector === "general" ? "neutral" : "olive"}>{sectorLabel(sector)}</Badge>
-              {!sectorChoice && !sc.chosen && sc.detected !== "general" && (
+              {!sectorChoice && !sc.chosen && sc.signals?.includes("own_type") && (
+                <span className="text-[12px] text-ink-3">{tx("from your business settings", "من إعدادات محلك")}</span>
+              )}
+              {!sectorChoice && !sc.chosen && sc.detected !== "general" && !sc.signals?.includes("own_type") && (
                 <span className="text-[12px] text-ink-3">{tx(`detected from your columns (${Math.round(sc.confidence * 100)}%)`, `انكشف من أعمدتك (${Math.round(sc.confidence * 100)}%)`)}</span>
               )}
               {!sectorChoice && !sc.chosen && sc.detected === "general" && (

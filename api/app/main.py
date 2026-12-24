@@ -4,7 +4,7 @@ import os
 import time
 import logging
 
-from asyncpg import UndefinedTableError, UndefinedColumnError, InvalidColumnReferenceError
+from asyncpg import DataError, UndefinedTableError, UndefinedColumnError, InvalidColumnReferenceError
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -92,6 +92,18 @@ async def schema_not_ready(request: Request, exc: Exception):
 
 for schema_error in (UndefinedTableError, UndefinedColumnError, InvalidColumnReferenceError):
     app.add_exception_handler(schema_error, schema_not_ready)
+
+async def bad_address(request: Request, exc: Exception):
+    # An id that is not an id (a cut-off or mistyped link) names nothing. Left alone it
+    # became a server fault, which the browser can only show as "the server is busy".
+    if "invalid UUID" not in str(exc):
+        raise exc
+    return JSONResponse(status_code=404, content={"detail": {
+        "en": "Not found. The link may be incomplete, or this was deleted.",
+        "ar": "مش موجود. يمكن الرابط ناقص، أو إنه انحذف."}})
+
+
+app.add_exception_handler(DataError, bad_address)
 
 _public_rate_limits = {
     "/public/contact": (10, 60),

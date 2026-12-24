@@ -787,8 +787,9 @@ async def list_stores(conn_id: str, ctx: Ctx = Depends(require("view_dashboard")
     names = config.get("store_names") or {}
     mapped = {str(k): str(v) for k, v in (config.get("branch_map") or {}).items()}
     known = sorted(set(names) | set(config.get("allowed_store_ids") or []) | set(mapped))
-    branches = {str(b["id"]): b["name"] for b in await db.fetch(
-        "select id, name from branches where org_id=$1", ctx.org_id)}
+    rows = await db.fetch("select id, name, name_ar from branches where org_id=$1", ctx.org_id)
+    branches = {str(b["id"]): b["name"] for b in rows}
+    arabic = {str(b["id"]): b.get("name_ar") for b in rows}
     held = {r["reference_id"]: r["n"] for r in await db.fetch(
         """select reference_id, count(*) n from pos_conflicts
            where org_id=$1 and connection_id=$2 and reason='unmapped_store' and status='open'
@@ -798,6 +799,7 @@ async def list_stores(conn_id: str, ctx: Ctx = Depends(require("view_dashboard")
             "stores": [{"store_id": sid, "name": names.get(sid) or sid,
                         "branch_id": mapped.get(sid),
                         "branch": branches.get(mapped.get(sid) or ""),
+                        "branch_ar": arabic.get(mapped.get(sid) or ""),
                         "sales_waiting": held.get(sid, 0)} for sid in known]}
 
 

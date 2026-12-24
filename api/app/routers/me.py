@@ -197,15 +197,27 @@ async def delete_branch(branch_id: str, ctx: Ctx = Depends(require("manage_org")
     used = await db.fetchrow("""select (select count(*) from sales where branch_id=$1) sales,
                                        (select count(*) from employees where branch_id=$1) employees,
                                        (select count(*) from goals where branch_id=$1) goals,
-                                       (select count(*) from inventory_levels where branch_id=$1 and quantity<>0) stock""", branch_id)
+                                       (select count(*) from purchases where branch_id=$1) purchases,
+                                       (select count(distinct product_id) from (
+                                            select product_id from inventory_levels where branch_id=$1 and quantity<>0
+                                            union all select product_id from inventory_batches where branch_id=$1 and quantity<>0) x) stock""", branch_id)
+    async with db.pool().acquire() as c:
+        links = await linked_stores(c, ctx.org_id, branch_id)
+    if links:
+        # Its next receipt would have nowhere to go.
+        raise HTTPException(409, {"en": "A store in a connected system is linked to this branch. Merge it into another branch instead, and the link moves with it.",
+                                  "ar": "في محل من نظام مربوط مرتبط بهالفرع. ادمجه مع فرع ثاني، والربط بينتقل معه."})
     if used["stock"]:
-        raise HTTPException(409, f"This branch still holds stock for {used['stock']} items. Merge it into another branch instead.")
-    if used["sales"] or used["employees"] or used["goals"]:
-        raise HTTPException(409, f"This branch still has {used['sales']} sales, {used['employees']} employees "
-                                 f"and {used['goals']} goals. Merge it into another branch instead.")
+        raise HTTPException(409, {"en": f"This branch still holds stock for {used['stock']} items. Merge it into another branch instead.",
+                                  "ar": f"هالفرع لسا فيه مخزون لـ {used['stock']} صنف. ادمجه مع فرع ثاني."})
+    if used["sales"] or used["employees"] or used["goals"] or used["purchases"]:
+        raise HTTPException(409, {"en": f"This branch still has {used['sales']} sales, {used['purchases']} purchases, {used['employees']} employees "
+                                        f"and {used['goals']} goals. Merge it into another branch instead.",
+                                  "ar": f"هالفرع لسا عليه {used['sales']} عملية بيع و{used['purchases']} فاتورة شراء و{used['employees']} موظف "
+                                        f"و{used['goals']} هدف. ادمجه مع فرع ثاني."})
     total = await db.fetchval("select count(*) from branches where org_id=$1", ctx.org_id)
     if total <= 1:
-        raise HTTPException(409, "This is your only branch — keep it.")
+        raise HTTPException(409, {"en": "This is your only branch, so it stays.", "ar": "هذا فرعك الوحيد، فبضل."})
     await db.execute("delete from branches where id=$1 and org_id=$2", branch_id, ctx.org_id)
     db.cache_clear()
     await db.audit(ctx.org_id, ctx.user.id, "branch.deleted", "branch", branch_id, {"name": br["name"]})

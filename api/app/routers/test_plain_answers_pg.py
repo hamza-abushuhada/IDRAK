@@ -1,0 +1,131 @@
+"""Answers a shop can act on, against a real PostgreSQL.
+
+A catalogue imported before any sale was called dead stock; supplier terms and
+delivery times nobody had given were shown as facts; a cut-off link read as a
+busy server; and a branch a till was selling into could be deleted.
+"""
+
+import datetime as dt
+import uuid
+from unittest.mock import AsyncMock, patch
+
+from asyncpg import DataError
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from app import db
+from app.auth import Ctx, User, org_ctx
+from app.config import settings
+from app.main import app
+from app.routers import me
+from app.routers import workspace as W
+from app.services.test_money_truth_pg import MoneyCase
+
+
+class Shop(MoneyCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.ctx = Ctx(User(str(uuid.uuid4()), "owner@example.org", None, False), str(self.org), "owner")
+
+    async def stock(self, product, quantity, branch=None):
+        await self.pool.execute("insert into inventory_levels(org_id,branch_id,product_id,quantity) values($1,$2,$3,$4)",
+                                self.org, branch or self.branch, product, quantity)
+
+    async def listed(self, **kw):
+        db.cache_clear()
+        return {r["name"]: r for r in (await W.products(ctx=self.ctx, **kw))["items"]}
+
+
+class DeadStockNeedsAHistory(Shop):
+    async def test_a_catalogue_with_no_sales_yet_is_not_dead(self):
+        await self.stock(await self.product("Rice", cost="1"), 40)
+        self.assertFalse((await self.listed())["Rice"]["dead"])
+        self.assertEqual(await self.listed(filter="dead"), {})
+
+    async def test_nor_in_a_shops_first_days(self):
+        rice, tea = await self.product("Rice", cost="1"), await self.product("Tea", cost="1")
+        await self.stock(rice, 40)
+        await self.sale("1", [(tea, 1, "2", "1")], days_ago=10)
+        self.assertFalse((await self.listed())["Rice"]["dead"])
+
+    async def test_after_a_month_of_sales_what_did_not_sell_is_dead(self):
+        rice, tea = await self.product("Rice", cost="1"), await self.product("Tea", cost="1")
+        await self.stock(rice, 40)
+        await self.stock(tea, 40)
+        await self.sale("1", [(tea, 1, "2", "1")], days_ago=29)
+        await self.sale("2", [(tea, 5, "2", "1")])
+        rows = await self.listed()
+        self.assertTrue(rows["Rice"]["dead"])
+        self.assertFalse(rows["Tea"]["dead"])
+        self.assertEqual(list(await self.listed(filter="dead")), ["Rice"])
+
+
+class SupplierTerms(Shop):
+    async def test_only_terms_somebody_gave_are_shown(self):
+        add = "insert into suppliers(org_id,name) values($1,$2) returning id"
+        silent = await self.pool.fetchval(add, self.org, "Silent")
+        for name, days in (("Cash", 0), ("Two months", 60)):
+            await self.pool.execute("insert into suppliers(org_id,name,payment_terms_days) values($1,$2,$3)", self.org, name, days)
+        rows = {s["name"]: s["payment_terms_days"] for s in await W.suppliers(ctx=self.ctx)}
+        self.assertEqual(rows, {"Silent": None, "Cash": 0, "Two months": 60})
+        self.assertIsNone((await W.supplier(str(silent), ctx=self.ctx))["payment_terms_days"])
+
+
+class DeletingABranch(Shop):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.spare = await self.pool.fetchval("insert into branches(org_id,name) values($1,'Spare') returning id", self.org)
+
+    async def refused(self, says):
+        with self.assertRaises(HTTPException) as e:
+            await me.delete_branch(str(self.spare), self.ctx)
+        self.assertEqual(e.exception.status_code, 409)
+        self.assertIn(says, e.exception.detail["en"])
+        self.assertTrue(e.exception.detail["ar"])
+        self.assertTrue(await self.pool.fetchval("select exists(select 1 from branches where id=$1)", self.spare))
+
+    async def test_a_branch_a_connected_store_writes_to_is_kept(self):
+        await self.pool.execute("update pos_connections set config=$2 where id=$1", self.conn, {"branch_map": {"s1": str(self.spare)}})
+        await self.refused("connected system")
+
+    async def test_a_branch_with_purchases_is_kept(self):
+        await self.pool.execute("insert into purchases(org_id,branch_id) values($1,$2)", self.org, self.spare)
+        await self.refused("1 purchases")
+
+    async def test_a_branch_with_dated_stock_is_kept(self):
+        p = await self.product("Milk", cost="1")
+        await self.pool.execute("insert into inventory_batches(org_id,branch_id,product_id,quantity,expiry_date) values($1,$2,$3,5,$4)",
+                                self.org, self.spare, p, dt.date(2027, 1, 1))
+        await self.refused("stock for 1 items")
+
+    async def test_an_empty_branch_goes(self):
+        await me.delete_branch(str(self.spare), self.ctx)
+        self.assertFalse(await self.pool.fetchval("select exists(select 1 from branches where id=$1)", self.spare))
+
+
+class ACutOffLink(Shop):
+    async def test_the_database_error_is_the_one_we_answer(self):
+        with self.assertRaises(DataError) as e:
+            await db.fetchrow("select * from cleaning_runs where id=$1", "383c47ab-b44e")
+        self.assertIn("invalid UUID", str(e.exception))
+
+    def ask(self, error):
+        app.dependency_overrides[org_ctx] = lambda: self.ctx
+        app.middleware_stack = None
+        try:
+            with patch.object(db, "init_pool", AsyncMock()), patch.object(db, "fetchrow", AsyncMock(side_effect=error)):
+                return TestClient(app, raise_server_exceptions=False).get(
+                    "/data/runs/383c47ab-b44e", headers={"Origin": settings.cors_origins[0]})
+        finally:
+            app.dependency_overrides.clear()
+            app.middleware_stack = None
+
+    async def test_it_says_not_found_in_both_languages(self):
+        r = self.ask(DataError("invalid input for query argument $1: 'x' (invalid UUID 'x': length must be between 32..36 characters, got 1)"))
+        self.assertEqual(r.status_code, 404)
+        self.assertIn("access-control-allow-origin", r.headers)      # or the browser reads it as no answer
+        self.assertIn("Not found", r.json()["detail"]["en"])
+        self.assertTrue(r.json()["detail"]["ar"])
+
+    async def test_any_other_bad_value_is_still_a_fault(self):
+        self.assertEqual(self.ask(DataError("invalid input for query argument $2: 'x' (expected str, got int)")).status_code, 500)

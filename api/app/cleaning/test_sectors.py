@@ -414,10 +414,32 @@ class Detection(unittest.TestCase):
         self.assertEqual((st["detected"], st["chosen"], st["sector"]), ("clothing", "pharmacy", "pharmacy"))
         self.assertEqual(SEC.sector_state(headers, rows[:25], {SEC.SECTOR_KEY: {"detected": mapping[SEC.SECTOR_KEY]["detected"]}})["sector"], "clothing")
 
-    def test_the_shops_industry_only_breaks_a_near_tie(self):
+    def test_a_file_that_does_not_say_takes_the_shops_own_type(self):
+        """A grocery's customer and price lists were labelled "General trade"."""
         headers = ["Invoice", "Item", "Qty", "Price"]
         rows = [["1", "Product", "1", "2"]] * 5
-        self.assertEqual(SEC.detect(headers, rows, prior="pharmacy")["sector"], "general")
+        self.assertEqual(SEC.detect(headers, rows)["sector"], "general")
+        d = SEC.detect(headers, rows, prior="pharmacy")
+        self.assertEqual(d["sector"], "pharmacy")
+        self.assertIn(SEC.OWN_TYPE, d["signals"])
+
+    def test_an_order_type_column_does_not_make_a_grocery_a_restaurant(self):
+        headers = ["Receipt", "Date", "Product", "Qty", "Price", "Order Type"]
+        rows = [[str(i), "2026-01-05", f"Item {i}", "1", "2.000", "Delivery" if i % 2 else "Takeaway"] for i in range(10)]
+        self.assertEqual(SEC.detect(headers, rows, prior="supermarket")["sector"], "supermarket")
+        # With nothing said in Settings, or a restaurant's own file, it reads as before.
+        self.assertEqual(SEC.detect(headers, rows)["sector"], "restaurant")
+        self.assertEqual(SEC.detect(headers, rows, prior="restaurant")["sector"], "restaurant")
+
+    def test_a_file_that_clearly_says_otherwise_still_wins(self):
+        """"Mini-market" is what sign-up starts on, so many shops never chose it."""
+        for name in ("clothing", "restaurant", "pharmacy"):
+            headers, rows = load(name)
+            d = SEC.detect(headers, rows[:25], prior="supermarket")
+            self.assertEqual(d["sector"], name)
+            self.assertNotIn(SEC.OWN_TYPE, d["signals"])
+
+    def test_the_types_a_shop_can_choose_are_known(self):
         self.assertEqual(SEC.from_industry("fashion"), "clothing")
         self.assertEqual(SEC.from_industry("minimarket"), "supermarket")
 

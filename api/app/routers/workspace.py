@@ -90,6 +90,11 @@ async def products(q: str | None = None, category_id: str | None = None, filter:
         from products p left join categories c on c.id=p.category_id left join suppliers su on su.id=p.supplier_id
         left join sold on sold.product_id=p.id left join st on st.product_id=p.id left join ex on ex.product_id=p.id
         where p.org_id=$1 order by revenue30 desc""", ctx.org_id, end)
+    # "Not selling" needs a month in which it could have sold: a catalogue imported
+    # before any sale was called dead from the first product to the last.
+    month_known = await db.fetchval("select exists(select 1 from sales where org_id=$1 and amman_date(sold_at) <= $2::date - 29)", ctx.org_id, end)
+    for r in rows:
+        r["dead"] = bool(month_known and r["stock"] > 0 and r["sold30"] <= 0.5)
     if q:
         ql = q.lower()
         rows = [r for r in rows if ql in (r["name"] or "").lower() or ql in (r["name_ar"] or "") or ql in (r["sku"] or "").lower() or ql in (r["barcode"] or "")]
@@ -103,7 +108,7 @@ async def products(q: str | None = None, category_id: str | None = None, filter:
         # No stock record at all means stock isn't tracked, not that it's out.
         rows = [r for r in rows if r["stock_known"] and r["stock"] <= r["reorder_level"]]
     elif filter == "dead":
-        rows = [r for r in rows if r["stock"] > 0 and r["sold30"] <= 0.5]
+        rows = [r for r in rows if r["dead"]]
     elif filter == "expiring":
         lim = (end.toordinal() + 14)
         import datetime as dt
@@ -183,13 +188,25 @@ async def customer(cid: str, ctx: Ctx = Depends(require("view_sales"))):
     return c
 
 
+# What the column holds when nobody gave any terms (db/migrations/001_core.sql). No file
+# or screen sets terms, so this number is not something the shop ever told us.
+_TERMS_NOT_GIVEN = 30
+
+
+def _given_terms(s: dict) -> dict:
+    if s["payment_terms_days"] == _TERMS_NOT_GIVEN:
+        s["payment_terms_days"] = None
+    return s
+
+
 @router.get("/suppliers")
 async def suppliers(ctx: Ctx = Depends(require("view_sales"))):
-    return await db.fetch("""select su.*, (select count(*) from products p where p.supplier_id=su.id) products,
+    rows = await db.fetch("""select su.*, (select count(*) from products p where p.supplier_id=su.id) products,
             (select coalesce(sum(total),0) from purchases pu where pu.supplier_id=su.id and pu.ordered_at > now() - interval '90 days') spend90,
             (select max(ordered_at) from purchases pu where pu.supplier_id=su.id) last_order,
             (select count(*) from purchases pu where pu.supplier_id=su.id and pu.status in ('sent','draft')) open_orders
         from suppliers su where su.org_id=$1 order by spend90 desc""", ctx.org_id)
+    return [_given_terms(s) for s in rows]
 
 
 @router.get("/suppliers/{sid}")
@@ -197,6 +214,7 @@ async def supplier(sid: str, ctx: Ctx = Depends(require("view_sales"))):
     s = await db.fetchrow("select * from suppliers where id=$1 and org_id=$2", sid, ctx.org_id)
     if not s:
         raise HTTPException(404)
+    _given_terms(s)
     s["purchases"] = await db.fetch("""select pu.id, pu.po_number, pu.ordered_at, pu.received_at, pu.status, pu.total, b.name branch, pu.emailed_at
         from purchases pu left join branches b on b.id=pu.branch_id where pu.supplier_id=$1 order by ordered_at desc limit 40""", sid)
     s["products"] = await db.fetch("select id, name, name_ar, cost, price, tax_rate from products where supplier_id=$1 order by name", sid)

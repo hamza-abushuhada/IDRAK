@@ -182,11 +182,12 @@ function BranchesCard({ org, owner }: { org: OrgFull; owner: boolean }) {
   // مختلفة بالملفات ("الصويفية" و"Sweifieh")، فتنقسم مبيعاته على صفّين.
   const [merging, setMerging] = useState<string | null>(null);
   const [mergeInto, setMergeInto] = useState("");
+  const [asking, setAsking] = useState<string | null>(null);
   // حذف فرع فاضي فقط. لو عليه مبيعات بيرفض السيرفر ويطلب الدمج بدلاً منه.
   const removeBranch = useApiMutation<{ id: string }>("DELETE", (b) => `/org/branches/${b.id}`, {
     invalidate: ["/org", "/ws/branches", "/insights/dashboard"],
     errorTitle: tx("Couldn't delete the branch", "ما قدرنا نحذف الفرع"),
-    onSuccess: () => { toast(tx("Branch deleted", "انحذف الفرع")); refresh(); },
+    onSuccess: () => { toast(tx("Branch deleted", "انحذف الفرع")); setAsking(null); refresh(); },
   });
   const merge = useApiMutation<{ into: string }, { moved: { sales: number; employees: number; goals: number } }>(
     "POST", (body) => `/org/branches/${merging}/merge`, {
@@ -214,14 +215,14 @@ function BranchesCard({ org, owner }: { org: OrgFull; owner: boolean }) {
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 {br.opened_at && <Badge>{tx("since", "من")} <span className="num">{date(br.opened_at, locale, { month: "short", year: "numeric" })}</span></Badge>}
-                {owner && org.branches.length > 1 && !merging && (
+                {owner && org.branches.length > 1 && !merging && !asking && (
                   <>
                     <button onClick={() => { setMerging(br.id); setMergeInto(""); }}
                       className="rounded p-1.5 text-ink-3 transition hover:bg-sand hover:text-ink"
                       title={tx("Merge into another branch", "ادمج مع فرع ثاني")}>
                       <Combine size={14} />
                     </button>
-                    <button onClick={() => removeBranch.mutate({ id: br.id })}
+                    <button onClick={() => setAsking(br.id)}
                       className="rounded p-1.5 text-ink-3 transition hover:bg-danger/10 hover:text-danger"
                       title={tx("Delete this branch", "احذف هالفرع")}>
                       <Trash2 size={14} />
@@ -230,6 +231,18 @@ function BranchesCard({ org, owner }: { org: OrgFull; owner: boolean }) {
                 )}
               </div>
             </div>
+            {asking === br.id && (
+              <div role="alertdialog" aria-label={tx("Delete this branch", "احذف هالفرع")} className="mt-3 rounded-lg border border-danger/25 bg-paper-2/70 p-3">
+                <p className="text-[12.5px] text-ink-2">
+                  {tx(`Delete "${name(br.name, br.name_ar)}"? This can't be undone. A branch with sales, staff, stock or a linked store is never deleted; merge it instead.`,
+                      `نحذف «${name(br.name, br.name_ar)}»؟ ما بينرجع. الفرع اللي عليه مبيعات أو موظفين أو مخزون أو محل مربوط ما بينحذف؛ ادمجه بداله.`)}
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <Button size="sm" variant="danger" loading={removeBranch.isPending} onClick={() => removeBranch.mutate({ id: br.id })}>{tx("Delete branch", "احذف الفرع")}</Button>
+                  <Button size="sm" variant="ghost" onClick={() => setAsking(null)}>{tx("Cancel", "إلغاء")}</Button>
+                </div>
+              </div>
+            )}
             {merging === br.id && (
               <div className="mt-3 rounded-lg border border-line bg-paper-2/70 p-3">
                 <p className="text-[12.5px] text-ink-2">

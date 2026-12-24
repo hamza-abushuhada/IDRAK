@@ -45,7 +45,7 @@ function Suppliers() {
     { key: "products", label: tx("Products", "الأصناف"), align: "end", render: (s) => <N v={s.products} /> },
     { key: "open_orders", label: tx("Open orders", "طلبيات مفتوحة"), align: "end", render: (s) => s.open_orders ? <Badge tone="saffron">{s.open_orders}</Badge> : <span className="text-ink-3">0</span> },
     { key: "last_order", label: tx("Last order", "آخر طلبية"), render: (s) => <span className="num whitespace-nowrap text-ink-2">{date(s.last_order, locale)}</span> },
-    { key: "payment_terms_days", label: tx("Payment terms", "شروط الدفع"), render: (s) => s.payment_terms_days ? <span className="whitespace-nowrap">{tx(`${s.payment_terms_days} days`, `${s.payment_terms_days} يوم`)}</span> : <span className="text-ink-3">{tx("Cash", "كاش")}</span> },
+    { key: "payment_terms_days", label: tx("Payment terms", "شروط الدفع"), render: (s) => s.payment_terms_days === null ? <span className="text-ink-3">{tx("Not given", "مش محددة")}</span> : s.payment_terms_days ? <span className="whitespace-nowrap">{tx(`${s.payment_terms_days} days`, `${s.payment_terms_days} يوم`)}</span> : <span className="text-ink-3">{tx("Cash", "كاش")}</span> },
     { key: "phone", label: tx("Phone", "الهاتف"), render: (s) => s.phone ? <span className="num whitespace-nowrap text-ink-2" dir="ltr">{s.phone}</span> : "—" },
   ];
 

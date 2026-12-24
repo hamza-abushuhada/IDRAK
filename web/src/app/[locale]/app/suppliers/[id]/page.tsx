@@ -59,7 +59,8 @@ export default function SupplierDetail() {
 
   const total = s.purchases.reduce((a, p) => a + (p.status === "cancelled" ? 0 : p.total), 0);
   const open = s.purchases.filter((p) => p.status === "sent" || p.status === "draft").length;
-  const leadDays = s.purchases.filter((p) => p.received_at).map((p) => (new Date(p.received_at!).getTime() - new Date(p.ordered_at).getTime()) / 86400000);
+  // A purchase file gives one date, kept as both: that is not a same-day delivery.
+  const leadDays = s.purchases.filter((p) => p.received_at && p.received_at !== p.ordered_at).map((p) => (new Date(p.received_at!).getTime() - new Date(p.ordered_at).getTime()) / 86400000);
   const avgLead = leadDays.length ? leadDays.reduce((a, b) => a + b, 0) / leadDays.length : null;
 
   const poCols: Col<Purchase>[] = [
@@ -100,7 +101,7 @@ export default function SupplierDetail() {
           <KV k={tx("Contact", "الشخص")} v={s.contact_name || "—"} />
           <KV k={tx("Phone", "الهاتف")} v={s.phone ? <a href={`tel:${s.phone}`} className="num hover:text-terra" dir="ltr">{s.phone}</a> : "—"} />
           <KV k={tx("Email", "الإيميل")} v={s.email ? <a href={`mailto:${s.email}`} className="break-all hover:text-terra">{s.email}</a> : "—"} />
-          <KV k={tx("Payment terms", "شروط الدفع")} v={s.payment_terms_days ? tx(`${s.payment_terms_days} days`, `${s.payment_terms_days} يوم`) : tx("Cash", "كاش")} />
+          <KV k={tx("Payment terms", "شروط الدفع")} v={s.payment_terms_days === null ? tx("Not given", "مش محددة") : s.payment_terms_days ? tx(`${s.payment_terms_days} days`, `${s.payment_terms_days} يوم`) : tx("Cash", "كاش")} />
           <KV k={tx("Products supplied", "الأصناف")} v={<N v={s.products.length} />} />
         </Section>
 

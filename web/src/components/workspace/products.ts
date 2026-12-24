@@ -3,6 +3,8 @@ export type ProductRow = {
   cost: number; price: number; tax_rate: number; reorder_level: number; is_perishable: boolean; category_id: string | null; category: string | null; category_ar: string | null;
   supplier: string | null; supplier_ar: string | null; stock: number; stock_known?: boolean; sold30: number; revenue30: number; profit30: number | null; cost_known?: boolean;
   next_expiry: string | null; margin: number | null;
+  // In stock and not selling, over a month with sales on record. The server decides.
+  dead?: boolean;
   // true: margin measured from this window's sales. false: the price list's
   // planned margin, because the product didn't sell (api/app/routers/workspace.py).
   margin_realised?: boolean;
@@ -31,7 +33,7 @@ export function productFlags(p: ProductRow) {
     suspectCost: belowCost && p.cost > p.price * SUSPECT_COST_RATIO,
     // No stock record at all means stock isn't tracked, not that it's out.
     lowStock: p.stock_known !== false && p.stock <= p.reorder_level,
-    dead: p.stock > 0 && p.sold30 <= 0.5,
+    dead: !!p.dead,
     expiring: exp !== null && exp <= 14,
     expDays: exp,
   };

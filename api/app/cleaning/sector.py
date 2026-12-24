@@ -27,8 +27,10 @@ LABELS = {"supermarket": ("Supermarket / grocery", "سوبرماركت / بقا�
           "pharmacy": ("Pharmacy", "صيدلية"), "clothing": ("Clothing & shoes", "ألبسة وأحذية"),
           "general": ("General trade", "تجارة عامة")}
 SAMPLE_ROWS = 25
+OWN_TYPE = "own_type"  # signal: taken from the shop's settings, not from the file
 MIN_SCORE = 3.0   # below this nothing is clear enough: general
 MARGIN = 1.0      # the winner must lead the runner-up by this much
+STRONG = 5.0      # what a file needs to be read as another type than the shop's own
 
 
 @dataclass(frozen=True)
@@ -130,6 +132,7 @@ def detect(headers: list[str], rows: list[list], prior: str | None = None) -> di
 
     scores, expiry_header = _header_score(headers)
     signals: list[str] = []
+    repeated = 0.0  # an "Order type" column scored for its name and again for its values
     for s, v in scores.items():
         if v:
             signals.append(f"headers:{s}")
@@ -150,6 +153,8 @@ def detect(headers: list[str], rows: list[list], prior: str | None = None) -> di
         if sum(1 for k in keys if any(f" {t} " in f" {k} " for t in _ORDER_TYPES)) >= 0.6 * len(keys):
             scores["restaurant"] += 3
             signals.append(f"order_types:{h}")
+            if _header_score([h])[0]["restaurant"]:
+                repeated += 3
         if kinds.get(h) in ("product", "category"):
             for sector, (share, weight, words) in _LEX.items():
                 hit = sum(1 for k in keys if any(w in _tokens(k) or (len(w) > 3 and w in k) for w in words))
@@ -161,10 +166,17 @@ def detect(headers: list[str], rows: list[list], prior: str | None = None) -> di
         scores["supermarket"] += 1.5
         signals.append("expiry_column")
     if prior in scores and scores[prior] >= 1.5:
-        scores[prior] += 0.75  # the shop's own industry breaks a near tie, never decides alone
+        scores[prior] += 0.75  # the shop's own industry breaks a near tie
+    if prior in scores and prior != "restaurant":
+        scores["restaurant"] -= repeated  # groceries deliver too: one column is one hint
     ranked = sorted(scores.items(), key=lambda kv: -kv[1])
     (best, top), (_, second) = ranked[0], ranked[1]
     sector = best if top >= MIN_SCORE and top - second >= MARGIN else "general"
+    # The owner said what the shop is. A customer or price list says nothing about it,
+    # and one odd column does not make a grocery a restaurant.
+    if prior in scores and sector != prior and (sector == "general" or top < STRONG):
+        sector = prior
+        signals.append(OWN_TYPE)
     confidence = round(min(0.97, top / (top + 2)), 2) if sector != "general" else round(min(0.6, top / (top + 4)), 2)
     return {"sector": sector, "confidence": confidence, "scores": {k: round(v, 2) for k, v in scores.items()}, "signals": signals}
 

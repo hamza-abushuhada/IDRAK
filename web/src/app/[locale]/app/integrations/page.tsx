@@ -486,6 +486,7 @@ function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onCl
                   </p>
                 );
               })()}
+              <StoreBranches id={conn.id} />
               <ChannelHistory id={conn.id} />
             </li>
           );
@@ -601,6 +602,22 @@ function ManageSystem({ system, canManage, autoSync, labLinking, storeKeys, onCl
         </>
       )}
     </Drawer>
+  );
+}
+
+// Where each store's sales land: the owner's only way to see that a store is on the right branch.
+function StoreBranches({ id }: { id: string }) {
+  const tx = useTx();
+  const q = useApiQuery<{ stores: { store_id: string; name: string; branch: string | null; branch_ar: string | null }[] }>(`/integrations/connections/${id}/stores`);
+  if (!q.data?.stores.length) return null;
+  return (
+    <ul className="mt-2 space-y-0.5 text-[12px] text-ink-2">
+      {q.data.stores.map((s) => (
+        <li key={s.store_id}>{s.branch
+          ? tx(`Sales from “${s.name}” go to the ${s.branch} branch`, `مبيعات «${s.name}» بتروح لفرع ${s.branch_ar || s.branch}`)
+          : <span className="text-danger">{tx(`“${s.name}” has no branch yet`, `«${s.name}» لسا بدون فرع`)}</span>}</li>
+      ))}
+    </ul>
   );
 }
 

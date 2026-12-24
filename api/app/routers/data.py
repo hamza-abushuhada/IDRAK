@@ -151,7 +151,7 @@ async def _remember_file(ctx: Ctx, headers: list[str], rows: list[list], mapping
 
 
 async def _industry_prior(org_id: str) -> str | None:
-    """The shop's own industry as a business type; only breaks a near tie in sector detection. Fails open."""
+    """The shop's own industry as a business type, used unless the file clearly says otherwise. Fails open."""
     try:
         return SEC.from_industry(await db.fetchval("select industry from organizations where id=$1", org_id))
     except Exception:

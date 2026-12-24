@@ -23,9 +23,9 @@ from app.services import insights as insights_service
 CTX = types.SimpleNamespace(org_id="org-1", role="owner", user=types.SimpleNamespace(id="user-1"), can=lambda perm: True)
 
 
-def product(name, price, cost, stock=0, stock_known=True, reorder=10):
+def product(name, price, cost, stock=0, stock_known=True, reorder=10, sold30=5):
     return {"id": name, "name": name, "name_ar": None, "sku": None, "barcode": None, "tax_rate": 0, "price": price, "cost": cost,
-            "stock": stock, "stock_known": stock_known, "reorder_level": reorder, "category_id": None, "next_expiry": None}
+            "stock": stock, "sold30": sold30, "stock_known": stock_known, "reorder_level": reorder, "category_id": None, "next_expiry": None}
 
 
 ROWS = [
@@ -50,7 +50,10 @@ class ProductFilters(unittest.TestCase):
         async def data_end(org_id):
             return dt.date(2026, 11, 22)
 
-        for target, name, fake in ((db, "fetch", fetch), (insights_service, "data_end", data_end), (insights_service, "window_end", data_end)):
+        async def month_known(sql, *args):
+            return True
+
+        for target, name, fake in ((db, "fetch", fetch), (db, "fetchval", month_known), (insights_service, "data_end", data_end), (insights_service, "window_end", data_end)):
             p = mock.patch.object(target, name, fake)
             p.start()
             self.addCleanup(p.stop)

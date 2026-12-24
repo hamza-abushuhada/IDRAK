@@ -61,6 +61,7 @@ export default function RunPage() {
   const run = useApiQuery<Run>(`/data/runs/${id}`);
   const [tab, setTab] = useState<"fixes" | "merges" | "grid" | "review">("fixes");
   const [busy, setBusy] = useState<string | null>(null);
+  const [askUndo, setAskUndo] = useState(false);
   const [result, setResult] = useState<{ imported: Record<string, number | string[]>; learned_rules: number; skipped?: { count: number; sample: { row: number | null; reason: string; reason_ar: string; data: Record<string, string> }[] }; branches_created?: string[]; returns?: { lines: number; invoices: number; value: number; imported?: boolean } } | null>(null);
   const r = run.data;
   const refresh = () => qc.invalidateQueries({ predicate: (q) => String(q.queryKey[1] || "").includes(`/data/runs/${id}`) });
@@ -99,6 +100,7 @@ export default function RunPage() {
     try {
       const res = await api<{ sales_removed: number; customers_removed: number; products_removed: number; employees_removed?: number; categories_removed?: number }>(`/data/runs/${id}/undo`, { method: "POST" });
       setResult(null);
+      setAskUndo(false);
       refresh();
       qc.invalidateQueries();
       const extra = [
@@ -115,8 +117,15 @@ export default function RunPage() {
   const fixes = r?.stats.issues.filter((i) => i.kind === "fix") || [];
   const flags = r?.stats.issues.filter((i) => i.kind === "flag") || [];
   const imported = !!r?.imported_at && !r?.reverted_at;
+  const added = ["sales", "customers", "products_created", "purchases"].flatMap((k) => {
+    const n = Number(r?.stats.import?.[k]) || 0;
+    return n ? [`${n.toLocaleString()} ${tx(IMPORT_LABELS[k][0], IMPORT_LABELS[k][1])}`] : [];
+  });
   // Fixes the import won't make without a yes. The amounts stop it; the rest go in as written.
   const open = imported ? [] : fixes.filter((i) => r?.safety_tiers?.[i.key] === "review_required" && (r?.rule_status[i.key]?.proposed ?? 0) > 0);
+  // Empty rows leave on their own; a repeated row stays until its owner says so, and still counts here.
+  const dup = r?.rule_status.duplicate_row;
+  const repeatedRows = r ? r.stats.rows_before - r.stats.rows_after + (dup ? dup.proposed + dup.approved : 0) : 0;
   const totalFixes = r ? r.totals.proposed + r.totals.approved + r.totals.rejected : 0;
 
   return (
@@ -127,10 +136,25 @@ export default function RunPage() {
           <>
             <Button variant="ghost" onClick={() => window.print()} className="no-print"><Printer size={15} />{tx("Report", "تقرير")}</Button>
             {imported
-              ? <Button variant="secondary" onClick={undo} loading={busy === "undo"} data-basira="undo-button" disabled={!can("manager")}><Undo2 size={15} />{tx("Undo import", "تراجع عن الاستيراد")}</Button>
+              ? <Button variant="secondary" onClick={() => setAskUndo(true)} data-basira="undo-button" disabled={!can("manager") || askUndo}><Undo2 size={15} />{tx("Undo import", "تراجع عن الاستيراد")}</Button>
               : <Button size="lg" onClick={apply} loading={busy === "apply"} data-basira="apply-button" disabled={!can("manager")}><CheckCheck size={16} />{tx("Apply & import", "طبّق واستورد")}</Button>}
           </>
         )} />
+
+      {imported && askUndo && (
+        <div role="alertdialog" aria-labelledby="undo-title" className="no-print mb-4 rounded-xl border border-danger/25 bg-paper px-4 py-3 text-[13.5px] text-ink">
+          <p id="undo-title" className="font-medium">{tx("Undo this import?", "نتراجع عن هالاستيراد؟")}</p>
+          <p className="mt-1 text-ink-2">
+            {added.length ? tx(`This file added ${added.join(", ")}. `, `هالملف أضاف ${added.join("، ")}. `) : ""}
+            {tx("What it added is removed, and the stock, costs and prices it changed go back. Anything your other files or sales use stays. The file stays in the Data hub, so you can import it again.",
+                "اللي أضافه بينشال، والمخزون والكلف والأسعار اللي غيّرها بترجع. وأي إشي بتستخدمه ملفاتك أو مبيعاتك الثانية بضل. والملف بضل بمركز البيانات، فبتقدر تستورده مرة ثانية.")}
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button size="sm" variant="danger" onClick={undo} loading={busy === "undo"}><Undo2 size={14} />{tx("Yes, undo it", "أيوه، تراجع")}</Button>
+            <Button size="sm" variant="ghost" onClick={() => setAskUndo(false)} disabled={busy === "undo"}>{tx("Cancel", "إلغاء")}</Button>
+          </div>
+        </div>
+      )}
 
       {open.length > 0 && can("manager") && (
         <div className="no-print mb-4 rounded-xl border border-saffron/40 bg-saffron/10 px-4 py-3 text-[13.5px] text-ink">
@@ -165,7 +189,7 @@ export default function RunPage() {
           </div>
           <div className="grid grid-cols-2 gap-x-6 gap-y-4 lg:grid-cols-1">
             <Fig n={totalFixes} l={tx("fixes proposed", "تعديل مقترح")} />
-            <Fig n={r ? r.stats.rows_before - r.stats.rows_after : 0} l={tx("duplicate / empty rows", "صف مكرر أو فاضي")} />
+            <Fig n={repeatedRows} l={tx("duplicate / empty rows", "صف مكرر أو فاضي")} />
             <Fig n={r?.stats.clusters.length || 0} l={tx("value groups merged", "مجموعة قيم مدموجة")} />
             <Fig n={r?.stats.memory_hits || 0} l={tx("fixed from memory", "تصحيح من الذاكرة")} icon={<Brain size={14} className="text-terra" />} />
           </div>
