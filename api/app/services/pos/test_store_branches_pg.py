@@ -159,3 +159,10 @@ class MergingKeepsTheLink(StoreBranchCase):
             await self.merge(two, one)
         self.assertEqual(refused.exception.status_code, 409)
         self.assertEqual(len(await self.names()), 2)
+
+    async def test_a_branch_a_store_writes_to_is_never_cleared_away_as_unused(self):
+        linked, spare = await self.branch("Khalda"), await self.branch("Spare")
+        await self.link({"s1": linked})
+        async with db.transaction() as c:
+            self.assertEqual(await branches.remove_unused(c, str(self.org), [linked, spare]), 1)
+        self.assertEqual(await self.names(), ["Khalda"])

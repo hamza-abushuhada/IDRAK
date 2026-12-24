@@ -628,6 +628,38 @@ class Scenarios(RealDatabase):
         for table in ("employees", "categories", "products", "sales"):
             self.assertEqual(await self.one(f"select count(*) from {table} where org_id=$1", self.org), 0, table)
 
+    async def _ids(self, table):
+        return {r["id"] for r in await self.many(f"select id from {table} where org_id=$1", self.org)}
+
+    async def test_deleting_a_file_never_touches_what_it_did_not_create(self):
+        """Same names in the file, on records that were there before: an idle branch and a new hire."""
+        headers, fields, row = self._staffed()
+        for table, name in (("branches", "name"), ("employees", "full_name"), ("categories", "name")):
+            value = {"branches": "Main", "employees": "New Hire", "categories": "Drinks"}[table]
+            await self.one(f"insert into {table}(org_id,{name}) values($1,$2) returning id", self.org, value)
+        before = {t: await self._ids(t) for t in ("branches", "employees", "categories")}
+        never = await self.upload(headers, [row("1", "2026-01-05", "New Hire", "Drinks")], fields, "sales", "never.csv")
+        await data.delete_upload(str(never), self.ctx)
+        self.assertEqual({t: await self._ids(t) for t in before}, before)
+        up = await self.upload(headers, [row("2", "2026-01-06", "New Hire", "Drinks")], fields, "sales", "undone.csv")
+        run = await self.clean(up)
+        await self.apply(run)
+        await data.undo_run(run, self.ctx)
+        await data.delete_upload(str(up), self.ctx)
+        self.assertEqual({t: await self._ids(t) for t in before}, before)
+
+    async def test_deleting_an_imported_file_takes_what_it_did_create(self):
+        headers, fields, row = self._staffed()
+        kept = await self.one("insert into branches(org_id,name) values($1,'Khalda') returning id", self.org)
+        rows = [row("1", "2026-01-05", "Rana", "Tests")]
+        rows[0][2] = "Sweifieh"
+        up = await self.upload(headers, rows, fields, "sales", "s.csv")
+        await self.apply(await self.clean(up))
+        self.assertEqual(len(await self._ids("branches")), 2)
+        res = await data.delete_upload(str(up), self.ctx)
+        self.assertEqual((res["deleted"]["branches"], res["deleted"]["employees"], res["deleted"]["categories"]), (1, 1, 1))
+        self.assertEqual(await self._ids("branches"), {kept})
+
     # 12. organizations are apart
     async def test_two_organizations_do_not_see_each_other_s_files(self):
         await self.apply(await self.clean(await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales", "shared.csv")))
