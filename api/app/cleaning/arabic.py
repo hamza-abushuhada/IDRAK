@@ -115,7 +115,7 @@ def smart_title(s: str) -> str:
         if m:
             unit = m.group(2) or ""
             return m.group(1) + ("L" if unit == "l" else unit)
-        if mixed and w.isalpha() and (w.islower() or w.istitle()) and len(w) > 1:
+        if mixed and w.isalpha() and not w.isupper() and len(w) > 1:
             return w
         if lw in UNIT_WORDS:
             return "L" if lw == "l" else lw

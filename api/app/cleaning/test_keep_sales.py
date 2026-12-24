@@ -77,7 +77,8 @@ class GoodNamesStay(unittest.TestCase):
         return [fixed.get(i, w) for i, w in enumerate(written)]
 
     def test_a_name_written_in_mixed_case_keeps_its_words(self):
-        good = ["Petra Cola Can 330ml", "Tomatoes per kg", "Kitchen Towels Pack 4", "Box of Dates 1kg"]
+        good = ["Petra Cola Can 330ml", "Tomatoes per kg", "Kitchen Towels Pack 4", "Box of Dates 1kg",
+                "CleanHome Bleach 1L", "McVities Digestive"]
         self.assertEqual(self.names(*good), good)
 
     def test_shouted_and_lower_case_names_are_still_tidied(self):
