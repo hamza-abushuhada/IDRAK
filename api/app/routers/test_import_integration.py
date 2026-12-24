@@ -574,6 +574,60 @@ class Scenarios(RealDatabase):
         self.assertEqual([r["full_name"] for r in await self.many("select full_name from employees where org_id=$1", self.org)], ["Issam"])
         self.assertEqual([r["name"] for r in await self.many("select name from categories where org_id=$1", self.org)], ["Drinks"])
 
+    def _staffed(self):
+        headers, fields = SALES_H + ["Cashier", "Category"], {**SALES_F, "Cashier": "cashier", "Category": "category"}
+        return headers, fields, lambda no, day, who, cat: [no, day, "Main", "Tea " + cat, "", "T-" + cat, "1", "1.250", "0.900", who, cat]
+
+    async def _import(self, rows, name):
+        headers, fields, _ = self._staffed()
+        run = await self.clean(await self.upload(headers, rows, fields, "sales", name))
+        await self.apply(run)
+        return run
+
+    async def test_undo_leaves_a_namesake_someone_else_added(self):
+        """The till adds its own "Rana" at another branch: same name, not this file's."""
+        row = self._staffed()[2]
+        early = await self.one("insert into employees(org_id,full_name) values($1,'Lina') returning id", self.org)
+        run = await self._import([row("1", "2026-01-05", "Rana", "Tests"), row("2", "2026-01-05", "Lina", "Tests")], "s1.csv")
+        till = await self.one("insert into employees(org_id,full_name) values($1,'Rana') returning id", self.org)
+        same = await self.one("insert into categories(org_id,name) values($1,'Tests') returning id", self.org)
+        res = await data.undo_run(run, self.ctx)
+        self.assertEqual({r["id"] for r in await self.many("select id from employees where org_id=$1", self.org)}, {early, till})
+        self.assertEqual([r["id"] for r in await self.many("select id from categories where org_id=$1", self.org)], [same])
+        self.assertEqual((res["employees_removed"], res["categories_removed"]), (1, 1))
+
+    async def test_undo_keeps_staff_and_categories_that_later_work_uses(self):
+        row = self._staffed()[2]
+        run = await self._import([row("1", "2026-01-05", "Rana", "Drinks"), row("2", "2026-01-05", "Huda", "Shelf")], "s1.csv")
+        await self._import([row("3", "2026-02-05", "Rana", "Drinks")], "s2.csv")
+        shelf = await self.one("select id from categories where org_id=$1 and name='Shelf'", self.org)
+        await self.one("insert into categories(org_id,name,parent_id) values($1,'Top shelf',$2) returning id", self.org, shelf)
+        res = await data.undo_run(run, self.ctx)
+        self.assertEqual([r["full_name"] for r in await self.many("select full_name from employees where org_id=$1", self.org)], ["Rana"])
+        self.assertEqual({r["name"] for r in await self.many("select name from categories where org_id=$1", self.org)}, {"Drinks", "Shelf", "Top shelf"})
+        self.assertEqual(await self.one("select count(*) from sales where org_id=$1 and employee_id is null", self.org), 0)
+        self.assertEqual((res["employees_removed"], res["categories_removed"]), (1, 0))
+
+    async def test_undo_of_an_import_from_before_ids_were_kept_takes_only_that_moment_s_staff(self):
+        row = self._staffed()[2]
+        run = await self._import([row("1", "2026-01-05", "Rana", "Tests")], "s1.csv")
+        async with self.pool.acquire() as c:
+            await c.execute("update cleaning_runs set stats = stats - 'employee_ids_created' - 'category_ids_created' where id=$1", run)
+        till = await self.one("insert into employees(org_id,full_name) values($1,'Rana') returning id", self.org)
+        await data.undo_run(run, self.ctx)
+        self.assertEqual([r["id"] for r in await self.many("select id from employees where org_id=$1", self.org)], [till])
+        self.assertEqual(await self.one("select count(*) from categories where org_id=$1", self.org), 1)     # unknown, so left
+
+    async def test_undo_then_import_again_then_undo_ends_where_it_started(self):
+        row = self._staffed()[2]
+        run = await self._import([row("1", "2026-01-05", "Rana", "Tests")], "s1.csv")
+        await data.undo_run(run, self.ctx)
+        await self.apply(run)
+        self.assertEqual(await self.one("select count(*) from employees where org_id=$1", self.org), 1)
+        await data.undo_run(run, self.ctx)
+        for table in ("employees", "categories", "products", "sales"):
+            self.assertEqual(await self.one(f"select count(*) from {table} where org_id=$1", self.org), 0, table)
+
     # 12. organizations are apart
     async def test_two_organizations_do_not_see_each_other_s_files(self):
         await self.apply(await self.clean(await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales", "shared.csv")))

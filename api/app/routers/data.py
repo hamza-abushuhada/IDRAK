@@ -922,16 +922,29 @@ _PRIVATE_STATS = ("old_costs", "old_prices", "purchase_ids", "old_stock", "old_r
                   "batches_written", "aliases_added")
 
 
-async def _remove_unused_staff(c, org_id: str, names: list[str]) -> str:
-    """Delete the named employees an import created, unless they have sales."""
-    return await c.execute("""delete from employees e where e.org_id=$1 and e.full_name = any($2::text[])
-                                and not exists (select 1 from sales s where s.employee_id=e.id)""", org_id, names)
+async def _undo_staff_and_categories(c, org_id: str, run) -> dict[str, int]:
+    """Take back the staff and categories this import created and nothing uses.
 
-
-async def _remove_unused_categories(c, org_id: str, names: list[str]) -> str:
-    """Delete the named categories an import created, unless they have products."""
-    return await c.execute("""delete from categories cc where cc.org_id=$1 and cc.name = any($2::text[])
-                                and not exists (select 1 from products p where p.category_id=cc.id)""", org_id, names)
+    By id, never by name: a till may since have added a cashier of the same name, and
+    that person is not this file's to remove. An import from before the ids were kept
+    is matched on the moment it ran (its rows carry the transaction's own time); its
+    categories carry no time, so they stay.
+    """
+    st = run["stats"] or {}
+    unused = "not exists (select 1 from sales s where s.employee_id=e.id)"
+    if "employee_ids_created" in st:
+        staff = await c.execute(f"delete from employees e where e.org_id=$1 and e.id = any($2::uuid[]) and {unused}",
+                                org_id, st["employee_ids_created"])
+    else:
+        staff = await c.execute(f"""delete from employees e using cleaning_runs r
+                                    where r.id=$2 and r.org_id=$1 and e.org_id=$1 and e.created_at = r.imported_at
+                                      and e.full_name = any($3::text[]) and {unused}""",
+                                org_id, run["id"], [n for n in st.get("employees_created") or [] if n])
+    cats = await c.execute("""delete from categories cc where cc.org_id=$1 and cc.id = any($2::uuid[])
+                                and not exists (select 1 from products p where p.category_id=cc.id)
+                                and not exists (select 1 from categories sub where sub.parent_id=cc.id)""",
+                           org_id, st.get("category_ids_created") or [])
+    return {"employees_removed": _rowcount(staff), "categories_removed": _rowcount(cats)}
 
 
 async def _remove_imported_purchases(c, org_id: str, run_stats: dict) -> int:
@@ -1203,6 +1216,8 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
         aliases_added: list[tuple] = []
         employees_created: list[str] = []
         categories_created: list[str] = []
+        employee_ids: list[str] = []         # what undo takes back; the names above are for the reader
+        category_ids: list[str] = []
 
         emp_branch_done: set[str] = set()
 
@@ -1233,6 +1248,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
             emps[k] = eid
             emp_branch_done.add(eid)
             employees_created.append(name)
+            employee_ids.append(str(eid))
             return eid
 
         async def category_id(name: str):
@@ -1250,6 +1266,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 "insert into categories(org_id,name,name_ar) values($1,$2,$2) returning id", ctx.org_id, name)
             cats[k] = cid
             categories_created.append(name)
+            category_ids.append(str(cid))
             return cid
 
         async def branch_id(name: str):
@@ -1954,6 +1971,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                  "old_stock": stats.get("old_stock", []), "old_reorder": stats.get("old_reorder", []),
                                  "old_batches": stats.get("old_batches", []), "batches_written": stats.get("batches_written", []),
                                  "employees_created": employees_created, "categories_created": categories_created,
+                                 "employee_ids_created": employee_ids, "category_ids_created": category_ids,
                                  "returns": {"lines": returns["lines"], "invoices": returns["invoices"],
                                              "value": float(returns["value"]), "imported": True}})
         await c.execute("update uploads set status='imported', imported_rows=$2 where id=$1", upload_id, imported)
@@ -2094,14 +2112,13 @@ async def undo_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
             kept["products"] = int(left)
         await _remove_imported_purchases(c, ctx.org_id, st)
         # The staff and categories it created go too: an undone test file left its cashier on the staff count.
-        await _remove_unused_staff(c, ctx.org_id, [e for e in st.get("employees_created") or [] if e])
-        await _remove_unused_categories(c, ctx.org_id, [n for n in st.get("categories_created") or [] if n])
+        made = await _undo_staff_and_categories(c, ctx.org_id, run)
         await c.execute("update cleaning_runs set status='reverted', reverted_at=now() where id=$1", run_id)
         await c.execute("update uploads set status='cleaned', imported_rows=0 where id=$1", run["upload_id"])
     db.cache_clear()
-    await db.audit(ctx.org_id, ctx.user.id, "cleaning.undone", "upload", str(run["upload_id"]), {"kept": kept})
+    await db.audit(ctx.org_id, ctx.user.id, "cleaning.undone", "upload", str(run["upload_id"]), {"kept": kept, **made})
     return {"ok": True, "sales_removed": _rowcount(n1), "customers_removed": _rowcount(n2),
-            "products_removed": stuck,
+            "products_removed": stuck, **made,
             # What stayed, and why: later work depends on it.
             "kept": kept}
 
@@ -2204,9 +2221,15 @@ async def delete_upload(upload_id: str, ctx: Ctx = Depends(require("upload_data"
                      and not exists (select 1 from goals g where g.branch_id=b.id)""",
                 ctx.org_id, made_branches)
         if made_emps:
-            emp_n = await _remove_unused_staff(c, ctx.org_id, made_emps)
+            emp_n = await c.execute(
+                """delete from employees e where e.org_id=$1 and e.full_name = any($2::text[])
+                     and not exists (select 1 from sales s where s.employee_id=e.id)""",
+                ctx.org_id, made_emps)
         if made_cats:
-            cat_n = await _remove_unused_categories(c, ctx.org_id, made_cats)
+            cat_n = await c.execute(
+                """delete from categories cc where cc.org_id=$1 and cc.name = any($2::text[])
+                     and not exists (select 1 from products p where p.category_id=cc.id)""",
+                ctx.org_id, made_cats)
         # upload_data / cleaning_runs / cleaning_changes تُحذف بـ cascade.
         await c.execute("delete from uploads where id=$1 and org_id=$2", upload_id, ctx.org_id)
         # لو الدفعة صارت فاضية، نشيلها كمان حتى ما تظل صفوف يتيمة.

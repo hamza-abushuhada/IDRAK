@@ -97,11 +97,15 @@ export default function RunPage() {
   async function undo() {
     setBusy("undo");
     try {
-      const res = await api<{ sales_removed: number; customers_removed: number; products_removed: number }>(`/data/runs/${id}/undo`, { method: "POST" });
+      const res = await api<{ sales_removed: number; customers_removed: number; products_removed: number; employees_removed?: number; categories_removed?: number }>(`/data/runs/${id}/undo`, { method: "POST" });
       setResult(null);
       refresh();
       qc.invalidateQueries();
-      toast(tx("Import undone", "تم التراجع عن الاستيراد"), tx(`Removed: ${res.sales_removed} sales, ${res.customers_removed} customers, ${res.products_removed} products`, `انحذف: ${res.sales_removed} عملية بيع، ${res.customers_removed} زبون، ${res.products_removed} صنف`), "info");
+      const extra = [
+        res.employees_removed ? tx(`${res.employees_removed} staff`, `${res.employees_removed} موظف`) : "",
+        res.categories_removed ? tx(`${res.categories_removed} categories`, `${res.categories_removed} فئة`) : "",
+      ].filter(Boolean).map((x) => tx(`, ${x}`, `، ${x}`)).join("");
+      toast(tx("Import undone", "تم التراجع عن الاستيراد"), tx(`Removed: ${res.sales_removed} sales, ${res.customers_removed} customers, ${res.products_removed} products${extra}`, `انحذف: ${res.sales_removed} عملية بيع، ${res.customers_removed} زبون، ${res.products_removed} صنف${extra}`), "info");
     } catch (e) {
       toast(tx("Undo failed", "فشل التراجع"), (e as Error).message, "error");
     } finally { setBusy(null); }
