@@ -217,6 +217,70 @@ class CatalogueImportTests(CatalogCase):
             "select internal_id from pos_source_records where org_id=$1 and entity='products'", self.org)),
             str(existing), "the link is recorded, so the next pass finds it by id")
 
+    async def shelves(self) -> dict:
+        """Product name -> category name, for every product of the business."""
+        return {r["name"]: r["category"] for r in await self.pool.fetch(
+            """select p.name, k.name as category from products p
+               left join categories k on k.id=p.category_id where p.org_id=$1""", self.org)}
+
+    async def categories(self) -> int:
+        return await self.pool.fetchval("select count(*) from categories where org_id=$1", self.org)
+
+    async def test_a_new_product_is_filed_under_the_category_its_source_gives_it(self):
+        self.items = [item(),
+                      item({"variant_id": "v2", "sku": "10011", "barcode": None}, id="i2", item_name="Cap"),
+                      item({"variant_id": "v3", "sku": "10012", "barcode": None}, id="i3", item_name="Mug",
+                           category_id=None)]
+
+        await self.run_stream()
+
+        self.assertEqual(await self.shelves(), {"T-shirt / Large / Green": "Apparel",
+                                                "Cap / Large / Green": "Apparel", "Mug / Large / Green": None})
+        self.assertEqual(await self.categories(), 1, "one category for both items, none invented for the third")
+
+    async def test_a_category_the_business_already_has_is_used_in_either_language(self):
+        for name, arabic in (("  APPAREL ", None), ("ملابس", "apparel")):
+            with self.subTest(name=name):
+                await self.pool.execute("delete from products where org_id=$1", self.org)
+                await self.pool.execute("delete from pos_source_records where org_id=$1", self.org)
+                await self.pool.execute("delete from pos_entity_map where org_id=$1", self.org)
+                await self.pool.execute("delete from categories where org_id=$1", self.org)
+                await self.pool.execute("update pos_connections set cursor='{}'::jsonb where id=$1", self.connection_id)
+                await self.pool.execute("insert into categories(org_id,name,name_ar) values($1,$2,$3)",
+                                        self.org, name, arabic)
+
+                await self.run_stream()
+
+                self.assertEqual(await self.shelves(), {"T-shirt / Large / Green": name})
+                self.assertEqual(await self.categories(), 1)
+
+    async def test_a_category_chosen_here_or_brought_by_a_file_is_left_alone(self):
+        mine = await self.pool.fetchval(
+            "insert into categories(org_id,name) values($1,'Summer') returning id", self.org)
+        await self.pool.execute("insert into products(org_id,name,sku) values($1,'File shirt','10010')", self.org)
+        self.items = [item(), item({"variant_id": "v2", "sku": "10011", "barcode": None}, id="i2", item_name="Cap")]
+        await self.run_stream()
+        await self.pool.execute("update products set category_id=$2 where org_id=$1 and sku='10011'", self.org, mine)
+        self.items = [item({"variant_id": "v2", "sku": "10011", "barcode": None, "cost": 9}, id="i2",
+                           item_name="Cap", updated_at="2020-12-02T00:00:00.000Z")]
+        await self.pool.execute("update pos_connections set cursor='{}'::jsonb where id=$1", self.connection_id)
+
+        result = await self.run_stream()
+
+        self.assertEqual(result["updated"], 1)
+        self.assertEqual(await self.shelves(), {"File shirt": None, "Cap / Large / Green": "Summer"})
+
+    async def test_an_item_without_a_category_is_filed_when_the_source_next_sends_it(self):
+        self.items = [item(category_id=None)]
+        await self.run_stream()
+        self.assertEqual(await self.shelves(), {"T-shirt / Large / Green": None})
+        self.items = [item({"cost": 6}, updated_at="2020-12-02T00:00:00.000Z")]
+        await self.pool.execute("update pos_connections set cursor='{}'::jsonb where id=$1", self.connection_id)
+
+        await self.run_stream()
+
+        self.assertEqual(await self.shelves(), {"T-shirt / Large / Green": "Apparel"})
+
     async def test_an_item_with_no_codes_is_still_the_merchants_own_item(self):
         """The catalogue is the authority on what exists; a receipt line is not."""
         self.items = [item({"sku": None, "barcode": None, "variant_id": "codeless-variant"})]

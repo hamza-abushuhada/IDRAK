@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from uuid import UUID
 
+from ...cleaning.arabic import match_key
 from . import model
 
 
@@ -86,6 +87,35 @@ class Resolver:
             await self._bind(c, "product", external_id, pid)
         self.cache[key] = pid
         return pid
+
+    async def categorize(self, c, product_id, name: str | None) -> None:
+        """File a product this connection owns under the category its source gives it.
+
+        Only an empty category is filled: one the merchant chose here is theirs,
+        and a product that came from a file belongs to the file. The names are
+        compared the way a file import compares them, in either language, so the
+        same shelf reached from two sources stays one category.
+        """
+        wanted = match_key(name or "")
+        if not wanted or not await c.fetchval(
+                """select 1 from products where id=$1 and org_id=$2 and pos_connection_id=$3
+                   and category_id is null""", product_id, self.org, self.connection_id):
+            return
+        # Two connections of one business may meet the same new category at once.
+        await c.execute("select pg_advisory_xact_lock(hashtext($1))", f"pos-category:{self.org}")
+        category_id = None
+        for row in await c.fetch(
+                "select id, name, name_ar from categories where org_id=$1 order by name, id", self.org):
+            if wanted in (match_key(row["name"]), match_key(row["name_ar"] or "")):
+                category_id = row["id"]
+                break
+        if category_id is None:
+            category_id = await c.fetchval(
+                "insert into categories(org_id,name,name_ar) values($1,$2,$2) returning id",
+                self.org, name.strip()[:200])
+        await c.execute(
+            "update products set category_id=$3 where id=$1 and org_id=$2 and category_id is null",
+            product_id, self.org, category_id)
 
     async def _match_product(self, c, code, sku, external_id):
         if code:
