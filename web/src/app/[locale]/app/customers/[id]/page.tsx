@@ -12,7 +12,7 @@ import { BackLink, DetailSkeleton, KV, SEGMENT_TONE, useHref } from "@/component
 
 type Customer = {
   id: string; full_name: string; full_name_ar: string | null; phone: string | null; email: string | null; gender: string | null; city: string | null; area: string | null;
-  loyalty_card: string | null; loyalty_points: number | null; first_seen: string | null;
+  loyalty_card: string | null; loyalty_points: number | null; first_seen: string | null; first_visit?: string | null;
   sales: { id: string; invoice_number: string; sold_at: string; total: number; branch: string | null }[];
   favorites: { name: string; name_ar: string | null; q: number; rev: number }[];
   monthly: { m: string; rev: number; n: number }[];
@@ -86,7 +86,7 @@ export default function CustomerDetail() {
           <KV k={tx("Area", "المنطقة")} v={[c.area, c.city].filter(Boolean).join(tx(", ", "، ")) || "—"} />
           <KV k={tx("Loyalty card", "بطاقة الولاء")} v={<span className="num">{c.loyalty_card || "—"}</span>} />
           <KV k={tx("Points", "النقاط")} v={<N v={c.loyalty_points} />} />
-          <KV k={tx("Customer since", "زبون من")} v={<span className="num">{date(c.first_seen, locale)}</span>} />
+          <KV k={tx("Customer since", "زبون من")} v={<span className="num">{date([c.first_visit, c.first_seen].filter(Boolean).sort()[0] ?? null, locale)}</span>} />
         </Section>
 
         <Section className="lg:col-span-2" title={tx("Monthly spend", "الصرف الشهري")} subtitle={tx("What they spent and how often they came, month by month.", "قديش صرف وقديش إجا، شهر بشهر.")}>

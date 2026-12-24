@@ -455,3 +455,14 @@ class NewCustomersCase(MoneyCase):
         # The customer report counts the same way: Old bought before the last 30 days.
         month = await Q.customer_totals(str(self.org), self.today - dt.timedelta(29), self.today)
         self.assertEqual((month['known'], month['new_customers']), (2, 1))
+
+
+class CustomerPageCase(MoneyCase):
+    async def test_a_customer_goes_back_to_the_first_purchase_not_to_the_import(self):
+        p = await self.product('Tea', cost='1')
+        cid = await self.pool.fetchval("insert into customers(org_id,full_name,first_seen) values($1,'Dana',$2) returning id", self.org, self.today)
+        await self.sale('a', [(p, '1', '10', '1')], days_ago=200)
+        await self.sale('b', [(p, '1', '10', '1')])
+        await self.pool.execute("update sales set customer_id=$2 where org_id=$1", self.org, cid)
+        c = await W.customer(str(cid), self.ctx)
+        self.assertEqual(str(c['first_visit']), (self.today - dt.timedelta(200)).isoformat())
