@@ -416,6 +416,7 @@ async def _apply_product(c, org_id: str, connection_id: str, ev: "model.Event", 
             """update products set cost=coalesce($4,cost), price=coalesce($5,price)
                where id=$1 and org_id=$2 and pos_connection_id=$3""",
             pid, org_id, connection_id, pu.cost, pu.price)
+    await resolver.categorize(c, pid, pu.product.category)
     return pid
 
 
