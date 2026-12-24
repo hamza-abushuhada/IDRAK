@@ -377,7 +377,7 @@ def synthetic_business():
              "branch_ar": "الصويفية", "quantity": 40, "expiry_date": "2026-12-27", "value": 86.0},
             {"name": "Full-fat milk 1L", "name_ar": "حليب كامل الدسم 1 لتر", "branch": "Downtown",
              "branch_ar": "وسط البلد", "quantity": 72, "expiry_date": "2027-01-04", "value": 64.8}])),
-        mock.patch.object(Q, "slow_movers", lambda o, anchor_, b=None, days=60, limit=50: a([
+        mock.patch.object(Q, "slow_movers", lambda o, anchor_, b=None, days=60: a([
             {"id": "p9", "name": "Paracetamol 500mg", "name_ar": "باراسيتامول 500 ملغ",
              "stock": 140, "value": 322.0, "sold": 2},
             {"id": "p10", "name": "Toothpaste 100ml", "name_ar": "معجون أسنان 100 مل",
