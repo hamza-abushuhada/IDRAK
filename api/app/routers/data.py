@@ -1860,18 +1860,25 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                 ctx.org_id, bid, pid, qty)
                 old_stock.append((str(bid), str(pid), None if was_qty is None else float(was_qty), float(qty)))
                 stats["stock_levels"] = stats.get("stock_levels", 0) + 1
-                exp = g(r, "expiry_date")
-                if exp and qty > 0:
+                exp, day = g(r, "expiry_date"), None
+                if exp:
                     try:
                         day = dt.date.fromisoformat(exp[:10])
                     except ValueError:
                         return
+                if day or qty == 0:
+                    # Counted at zero, there is nothing left to expire: the batch of the date the
+                    # row states, or all of them. Kept, it was reported as expiring for good.
                     gone = await c.fetch("delete from inventory_batches where org_id=$1 and branch_id=$2 and product_id=$3"
-                                         " and expiry_date=$4 returning quantity, received_at",
+                                         " and ($4::date is null or expiry_date=$4) returning quantity, expiry_date, received_at",
                                          ctx.org_id, bid, pid, day)
+                    ours = {w[:3] for w in batches_written}  # a row of this same file is not something to put back
                     for row in gone:
-                        old_batches.append((str(bid), str(pid), day.isoformat(), float(row["quantity"]),
-                                            row["received_at"].isoformat() if row["received_at"] else None))
+                        key = (str(bid), str(pid), dt.date.fromisoformat(str(row["expiry_date"])).isoformat() if row["expiry_date"] else None)
+                        if key[2] and key not in ours:
+                            old_batches.append((*key, float(row["quantity"]),
+                                                str(row["received_at"]) if row["received_at"] else None))
+                if day and qty > 0:
                     await c.execute("""insert into inventory_batches(org_id,branch_id,product_id,quantity,expiry_date,received_at)
                                        values($1,$2,$3,$4,$5,current_date)""", ctx.org_id, bid, pid, qty, day)
                     batches_written.append((str(bid), str(pid), day.isoformat(), float(qty)))

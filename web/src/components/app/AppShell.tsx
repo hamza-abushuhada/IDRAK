@@ -261,10 +261,15 @@ function Notifications() {
   const router = useRouter();
   const { data } = useApiQuery<{ items: { id: string; kind: string; title: string; link: string | null; read_at: string | null; created_at: string }[]; unread: number }>("/notifications", { refetchInterval: 60000 });
   const readAll = useApiMutation("POST", "/notifications/read", { invalidate: ["/notifications"] });
+  // Import notices are stored as one English line; read here in the page's language.
+  const titleOf = (n: { kind: string; title: string }) => {
+    const m = n.kind === "cleaning" && /^(.*) cleaned & imported: (\d+) → (\d+)$/.exec(n.title);
+    return m ? tx(n.title, `تنظّف وانضاف ${m[1]}: من ${m[2]} إلى ${m[3]}`) : n.title;
+  };
   return (
     <DropdownMenu.Root onOpenChange={(o) => { if (!o && data?.unread) readAll.mutate(undefined); }}>
       <DropdownMenu.Trigger asChild>
-        <button className="relative grid size-9 place-items-center rounded-full text-ink-2 hover:bg-sand" data-basira="notifications">
+        <button className="relative grid size-9 place-items-center rounded-full text-ink-2 hover:bg-sand" data-basira="notifications" aria-label={tx("Notifications", "الإشعارات")}>
           <Bell size={17} />
           {!!data?.unread && <span className="num absolute -top-0.5 -end-0.5 grid h-[18px] min-w-[18px] place-items-center rounded-full bg-terra px-1 text-[10px] text-paper">{data.unread}</span>}
         </button>
@@ -276,7 +281,7 @@ function Notifications() {
             <DropdownMenu.Item key={n.id} onSelect={() => n.link && router.push(`/${locale}${n.link}`)}
               className="flex cursor-pointer gap-2.5 rounded-lg px-3 py-2.5 outline-none hover:bg-sand">
               <span className={clsx("mt-1.5 size-2 shrink-0 rounded-full", n.read_at ? "bg-sand-2" : "bg-terra")} />
-              <span className="min-w-0"><span className="block text-[13px] text-ink">{n.title}</span><span className="block text-[11.5px] text-ink-3">{timeAgo(n.created_at, locale)}</span></span>
+              <span className="min-w-0"><span className="block text-[13px] text-ink">{titleOf(n)}</span><span className="block text-[11.5px] text-ink-3">{timeAgo(n.created_at, locale)}</span></span>
             </DropdownMenu.Item>
           ))}
           {!data?.items?.length && <p className="px-3 py-6 text-center text-sm text-ink-3">{tx("All caught up", "ما في إشي جديد")}</p>}

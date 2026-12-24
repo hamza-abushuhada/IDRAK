@@ -482,6 +482,24 @@ class Scenarios(RealDatabase):
                          f"old_costs the run recorded: {recorded!r}")
         self.assertEqual(await self.one("select price from products where id=$1", pid), Decimal("1.250"))
 
+    async def test_an_item_counted_at_zero_has_nothing_left_to_expire(self):
+        head, fields = PRODUCTS_H + ["Expiry"], {**PRODUCTS_F, "Expiry": "expiry_date"}
+        def item(sku, stock, day):
+            return [f"Item {sku}", "", sku, "0.900", "1.250", stock, "5", "Main", day]
+        async def left():
+            return sorted((r["sku"], float(r["quantity"]), str(r["expiry_date"])) for r in await self.many(
+                "select p.sku, b.quantity, b.expiry_date from inventory_batches b join products p on p.id=b.product_id where b.org_id=$1", self.org))
+        await self.apply(await self.clean(await self.upload(head, [
+            item("AA-1", "10", "2027-01-05"), item("BB-2", "4", "2027-01-06"), item("CC-3", "7", "2027-01-07")], fields, "products", "e1.csv")))
+        before = [("AA-1", 10.0, "2027-01-05"), ("BB-2", 4.0, "2027-01-06"), ("CC-3", 7.0, "2027-01-07")]
+        self.assertEqual(await left(), before)
+        run2 = await self.clean(await self.upload(head, [
+            item("AA-1", "0", "2027-01-05"), item("BB-2", "0", ""), item("CC-3", "7", "2027-01-07")], fields, "products", "e2.csv"))
+        await self.apply(run2)
+        self.assertEqual(await left(), before[2:])
+        await data.undo_run(run2, self.ctx)
+        self.assertEqual(await left(), before)
+
     # A product list says which category each item is in: it was read, shown as
     # recognised on the mapping screen, and dropped.
     async def test_a_payment_method_left_unanswered_is_kept_as_written(self):
