@@ -181,6 +181,14 @@ class Matcher:
                 if sk:
                     self.skel.setdefault(sk, i)
 
+    def _sizes_of_one_item(self, cands: list[int], best: int) -> bool:
+        """Whether another catalog item is the best candidate's name with a different number."""
+        def bare(i: int) -> str:
+            return re.sub(r"[\d.]+", "", self.keys[i]).strip()
+        return bool(self.knums[best]) and any(
+            self.owner[i] != self.owner[best] and self.knums[i] and self.knums[i] != self.knums[best]
+            and bare(i) == bare(best) for i in cands)
+
     def match(self, value: str):
         k = match_key(value)
         if not k or not self.keys:
@@ -199,6 +207,10 @@ class Matcher:
         ckeys = [self.keys[i] for i in cands]
         best = process.extractOne(k, ckeys, scorer=fuzz.token_sort_ratio)
         if best and best[1] >= 82:
+            if self.variants and not vn and self._sizes_of_one_item(cands, cands[best[2]]):
+                # "Basmati Rice" with 1kg, 5kg and 10kg in the catalog: the closest spelling
+                # is only the shortest size. The name doesn't say which one was sold.
+                return None, 0
             return self.entries[self.owner[cands[best[2]]]]["name"], round(best[1] / 100, 2)
         sk = skeleton(value)
         if sk in self.skel and nums(self.entries[self.skel[sk]]["name"]) == vn                 and (vsig is None or V.sig_compatible(vsig, V.signature(self.entries[self.skel[sk]]["name"]))):

@@ -36,6 +36,16 @@ class Products(unittest.TestCase):
         self.assertEqual(self.m.match("زيت زياد زيتون")[0], "زيت زيتون زياد 1 لتر")
         self.assertEqual(self.m.match("وجبة شاورما لحم عربي.")[0], "وجبة شاورما لحم عربي")
 
+    def test_a_name_without_its_size_is_not_given_one(self):
+        rice = Matcher([{"name": n, "keys": [n]} for n in
+                        ["Bayader Basmati Rice 1kg", "Bayader Basmati Rice 5kg", "Bayader Basmati Rice 10kg", "Laundry Powder 6kg"]],
+                       variants=True)
+        self.assertIsNone(rice.match("Bayader Basmati Rice")[0])
+        self.assertIsNone(rice.match("bayader basmatti rice")[0])
+        # The size is written, or there is only one: still offered.
+        self.assertEqual(rice.match("Bayader Basmatti Rice 5kg")[0], "Bayader Basmati Rice 5kg")
+        self.assertEqual(rice.match("Landry Powder")[0], "Laundry Powder 6kg")
+
     def test_raw_materials_never_become_menu_items(self):
         for raw in ["ثوم مقشر صيني درجة أولى (كغ)", "لحم عجل مفروم محلي (كغ)", "صدور دجاج طازجة مبردة (كغ)",
                     "خبز شاورما صاج طازج", "خبز برجر سمسم جامبو", "صدور دجاج طازجة مبردة", "فروج دجاج كامل مفرغ",
