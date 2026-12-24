@@ -383,7 +383,7 @@ async def leaks(org_id: str) -> list[dict]:
                 monthly = excess / 3
                 out.append(_finding("cashier_anomaly", "high", monthly,
                                     f"{x['full_name']} ({x['branch']}) gives {rate * 100:.1f}% discounts vs {med * 100:.1f}% for others",
-                                    f"{x['full_name_ar']} ({x['branch_ar'] or x['branch']}) بيعطي خصومات {rate * 100:.1f}% مقابل {med * 100:.1f}% لباقي الكاشيرية",
+                                    f"{x['full_name_ar'] or x['full_name']} ({x['branch_ar'] or x['branch']}) بيعطي خصومات {rate * 100:.1f}% مقابل {med * 100:.1f}% لباقي الكاشيرية",
                                     f"{x['disc_tx']} discounted sales and {x['voids']} voided receipts in 90 days ({vr * 100:.1f}% void rate). Review the receipts and set a discount approval limit.",
                                     f"{x['disc_tx']} عملية بخصم و {x['voids']} فاتورة ملغية خلال 90 يوم (نسبة إلغاء {vr * 100:.1f}%). راجع الفواتير وحط حد للخصم بموافقة المدير.",
                                     f"/app/employees?highlight={x['id']}",
@@ -442,7 +442,7 @@ async def leaks(org_id: str) -> list[dict]:
         monthly = s["extra"] / 1.5
         out.append(_finding("supplier_price", "medium", monthly,
                             f"{s['name']} raised prices {s['pct']:.0f}% on {s['items']} items",
-                            f"{s['name_ar']} رفع الأسعار {s['pct']:.0f}% على {s['items']} أصناف",
+                            f"{s['name_ar'] or s['name']} رفع الأسعار {s['pct']:.0f}% على {s['items']} أصناف",
                             "Compare with another distributor or negotiate a volume discount before the next order.",
                             "قارن مع موزع ثاني أو فاوض على خصم كمية قبل الطلبية الجاية.",
                             f"/app/suppliers?highlight={s['id']}", [{"supplier_id": s["id"], "name": s["name"], "pct": _r(s["pct"], 1), "extra_45d": _r(s["extra"])}]))

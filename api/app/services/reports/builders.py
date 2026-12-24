@@ -755,8 +755,8 @@ async def customers(org_id: str, f: Filters, page: int = 1, **_) -> Document:
                    f"{int(totals['new_customers'] or 0):,} لأول مرة. "
                    f"{100 * anon_tx / all_tx:.0f}% من الفواتير بلا عميل مسجّل." if all_tx else
                    "لا توجد مبيعات في هذه الفترة.")]
-    d.notes = [t("A customer counts as new when their first-seen date falls inside the period.",
-                 "يُعدّ العميل جديداً عندما يقع تاريخ أول ظهور له داخل الفترة.")]
+    d.notes = [t("A customer counts as new when their first recorded purchase falls inside the period.",
+                 "يُعدّ العميل جديداً عندما تقع أول عملية شراء مسجّلة له داخل الفترة.")]
     return d.prune()
 
 

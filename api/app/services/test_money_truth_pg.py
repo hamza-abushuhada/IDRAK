@@ -16,6 +16,7 @@ from app.services import insights as I
 from app.services.pos.test_woocommerce_pg import SyncCase
 from app.services.reports import builders as B
 from app.services.reports import filters as F
+from app.services.reports import queries as Q
 
 
 class MoneyCase(SyncCase):
@@ -302,6 +303,20 @@ class TheDiscountAlertSeesEveryDiscount(MoneyCase):
         r = await _evaluate(str(self.org), {'metric': 'discount_rate_pct', 'operator': '>', 'threshold': 5})
         self.assertEqual(float(r['current']), 20.0)
 
+    async def test_the_arabic_finding_names_a_cashier_with_only_an_english_name(self):
+        when = dt.datetime.combine(self.today, dt.time(0, 5), dt.timezone(dt.timedelta(hours=3)))
+        for name, discount in (('Issam', 1), ('Rawan', 0), ('Ghada', 0)):
+            eid = await self.pool.fetchval(
+                "insert into employees(org_id,branch_id,full_name) values($1,$2,$3) returning id", self.org, self.branch, name)
+            await self.pool.execute(
+                """insert into sales(org_id,branch_id,employee_id,invoice_number,sold_at,subtotal,discount,total)
+                   select $1,$2,$3,$4||n,$5,10,$6::numeric,10-$6::numeric from generate_series(1,60) n""",
+                self.org, self.branch, eid, name, when, D(discount))
+        db.cache_clear()
+        found = [x for x in (await I.leaks(str(self.org))) if x['kind'] == 'cashier_anomaly']
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0]['title_ar'].startswith('Issam ('), found[0]['title_ar'])
+
 
 class APriceIsComparedWithItsCostBeforeTax(MoneyCase):
     """A phone at 339 with tax that cost 315 lost 23 on every sale, and nothing said so."""
@@ -437,3 +452,6 @@ class NewCustomersCase(MoneyCase):
         found = await I.rfm(str(self.org))
         self.assertEqual({c['full_name']: c['segment'] for c in found['customers']},
                          {'Old': 'regular', 'First': 'new', 'Never': 'awaiting'})
+        # The customer report counts the same way: Old bought before the last 30 days.
+        month = await Q.customer_totals(str(self.org), self.today - dt.timedelta(29), self.today)
+        self.assertEqual((month['known'], month['new_customers']), (2, 1))

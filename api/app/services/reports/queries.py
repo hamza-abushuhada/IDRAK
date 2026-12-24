@@ -189,9 +189,12 @@ async def customer_totals(org_id: str, start: dt.date, end: dt.date, branch_id: 
                (select coalesce(sum((total-tax)*sg),0) from s where customer_id is not null) known_revenue,
                (select count(*) from s where customer_id is null and status='completed') anon_tx,
                (select coalesce(sum((total-tax)*sg),0) from s where customer_id is null) anon_revenue,
-               (select count(distinct c.id) from customers c
-                 where c.org_id=$1 and exists (select 1 from s where s.customer_id=c.id)
-                   and c.first_seen is not null and c.first_seen between $2 and $3) new_customers,
+               -- By first purchase in any branch. An import writes its own day in
+               -- customers.first_seen, which made a whole year's customers new today.
+               (select count(*) from (select distinct customer_id from s
+                                       where customer_id is not null and status='completed') k
+                 where not exists (select 1 from sales p where p.org_id=$1 and p.customer_id=k.customer_id
+                                      and p.status='completed' and amman_date(p.sold_at) < $2)) new_customers,
                (select count(*) from (select customer_id from s where customer_id is not null
                    and status='completed' group by 1 having count(*) > 1) r) repeat_customers
         """, org_id, start, end, *ba)
