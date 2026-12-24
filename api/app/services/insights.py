@@ -301,11 +301,6 @@ async def dashboard(org_id: str, days: int = 30, branch_id: str | None = None,
     }
 
 
-async def leaks_checked(org_id: str, items: list[dict]) -> bool:
-    """Finding nothing is only good news where there was something to look at."""
-    return bool(items) or bool(await db.fetchval("select exists(select 1 from sales where org_id=$1)", org_id))
-
-
 @db.cached(300)
 async def leaks(org_id: str) -> list[dict]:
     end = await data_end(org_id)

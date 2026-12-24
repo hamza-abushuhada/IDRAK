@@ -1053,7 +1053,7 @@ async def money_leaks(org_id: str, f: Filters, **_) -> Document:
                     f"detail_{i['kind']}", t(i["title"], i["title_ar"]),
                     table=_leak_table(i)))
 
-    if not await I.leaks_checked(org_id, items):
+    if not items and not (d.data_range or {}).get("first_day"):
         d.summary = [t("There is nothing to check for leaks yet: no sales are recorded. The figures below are "
                        "empty because there is nothing to measure, not because no money is leaking.",
                        "لا يوجد ما يُفحص بعد: لا توجد مبيعات مسجّلة. الأرقام أدناه فارغة لأنه لا يوجد ما يُقاس، لا لأنه "

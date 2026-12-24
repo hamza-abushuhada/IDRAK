@@ -41,7 +41,8 @@ async def attributes(key: str, days: int = 30, branch_id: str | None = None, sta
 async def leaks(ctx: Ctx = Depends(require("view_dashboard"))):
     items = await I.leaks(ctx.org_id)
     return {"items": items,
-            "checked": await I.leaks_checked(ctx.org_id, items),
+            # Finding nothing is only good news where there was something to look at.
+            "checked": bool(items) or await db.fetchval("select exists(select 1 from sales where org_id=$1)", ctx.org_id),
             "total_monthly": round(sum(i["amount_jod"] or 0 for i in items if i["kind"] not in _NOT_MONTHLY), 2),
             "tied_up": round(sum(i["amount_jod"] or 0 for i in items if i["kind"] in _TIED_UP), 2)}
 
