@@ -465,6 +465,15 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
         rows = [r for r in csv.reader(io.StringIO(text)) if r]
         self.assertGreaterEqual(len(rows), table["total"])
 
+    async def test_a_full_view_for_printing_carries_every_row(self):
+        with mock.patch("app.services.reports.builders.PAGE_SIZE", 2):
+            for report_id, key in (("sales_performance", "products"), ("profitability", "by_product"), ("inventory", "stock")):
+                paged = self.section(await self.view(report_id), key)["table"]
+                full = self.section(await self.view(report_id, full=True), key)["table"]
+                self.assertEqual(len(paged["rows"]), 2, report_id)
+                self.assertGreater(paged["total"], 2, report_id)
+                self.assertEqual(len(full["rows"]), paged["total"], report_id)
+
     async def test_an_export_respects_the_branch_filter(self):
         whole = (await self.export("sales_performance", "csv", locale="en")).body.decode("utf-8-sig")
         one = (await self.export("sales_performance", "csv", locale="en",

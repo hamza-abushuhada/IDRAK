@@ -13,11 +13,13 @@ import { Button } from "@/components/ui";
 
 type Fmt = "pdf" | "xlsx" | "csv";
 
-export default function ExportMenu({ reportId, query, disabled }: {
+export default function ExportMenu({ reportId, query, disabled, onPrint, printing }: {
   reportId: string;
   /** The same query string the view was loaded with, so the file matches the screen. */
   query: string;
   disabled?: boolean;
+  onPrint: () => void;
+  printing?: boolean;
 }) {
   const tx = useTx();
   const locale = useLocale();
@@ -38,9 +40,9 @@ export default function ExportMenu({ reportId, query, disabled }: {
 
   return (
     <div className="no-print flex items-center gap-2">
-      <Button variant="secondary" onClick={() => window.print()} disabled={disabled}
+      <Button variant="secondary" onClick={onPrint} disabled={disabled || printing}
         title={tx("Print this report", "اطبع هذا التقرير")}>
-        <Printer size={15} />{tx("Print", "طباعة")}
+        {printing ? <Loader2 size={15} className="animate-spin" /> : <Printer size={15} />}{tx("Print", "طباعة")}
       </Button>
       <DropdownMenu.Root>
         <DropdownMenu.Trigger asChild>

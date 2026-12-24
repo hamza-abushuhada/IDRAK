@@ -130,10 +130,14 @@ async def view(report_id: str,
                page: Annotated[int, Query(ge=1, le=500)] = 1,
                granularity: str = "day",
                stock_view: str = "all",
+               full: bool = False,
                ctx: Ctx = Depends(require("view_dashboard"))):
-    _, _, doc = await _build(report_id, ctx, period=period, start=start, end=end, compare=compare,
+    """`full` is for printing: the paged table comes with every row, as in an export."""
+    _, f, doc = await _build(report_id, ctx, period=period, start=start, end=end, compare=compare,
                              branch_id=branch_id, page=page, granularity=granularity,
                              stock_view=stock_view)
+    if full:
+        await _widen_for_export(report_id, ctx.org_id, f, doc, granularity=granularity, stock_view=stock_view)
     return doc.as_json()
 
 

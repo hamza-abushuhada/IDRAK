@@ -1,0 +1,31 @@
+/* A report on paper. No "size" on @page, so the dialog's portrait / landscape choice works. */
+@page { margin: 12mm 12mm 14mm; @bottom-center { content: counter(page) " / " counter(pages); font: 9px sans-serif; color: #8A786A; } }
+
+.report-print-only { display: none; }
+
+@media print {
+  html, body { background: #fff !important; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+
+  .report-sheet { border: 0 !important; border-radius: 0 !important; box-shadow: none !important; padding: 0 !important; background: #fff !important; }
+  .report-sheet .report-kpis { background: #fff !important; }
+  .report-sheet .report-kpi { background: #fff !important; box-shadow: 0 0 0 1px var(--color-line); }
+  .report-sheet .num { font-family: inherit; font-variant-numeric: tabular-nums; } /* the mono face has no Arabic, so "د.أ" fell back to another font */
+  .report-screen-only { display: none !important; }
+  .report-print-only { display: block; }
+
+  /* Short blocks stay whole. A section may run over pages, or a long table leaves half a sheet empty. */
+  .report-block, .report-chart, .report-sheet li, .report-sheet tr { break-inside: avoid; }
+  .report-sheet h3, .report-section-note { break-after: avoid; }
+
+  .report-chart svg { display: block; width: 100%; height: auto; }
+
+  .report-table { overflow: visible !important; }
+  .report-table table { font-size: 11px; }
+  .report-table tbody tr:nth-child(-n+3) { break-after: avoid; } /* no heading alone at the foot of a page */
+  .report-table thead { display: table-header-group; }
+  .report-table th { white-space: normal; font-size: 10px; vertical-align: bottom; }
+  .report-table th, .report-table td { padding-block: 5px; padding-inline-start: 7px; }
+  .report-table td.num { white-space: nowrap; }
+  .report-table :is(th, td):first-child { padding-inline-start: 0; }
+}
