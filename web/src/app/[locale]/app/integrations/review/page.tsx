@@ -12,6 +12,7 @@ import { Badge, Button, Card, Empty, Input, Select, Skeleton } from "@/component
 import { BackLink, useDebounced, useHref } from "@/components/workspace/common";
 import { type OrgFull } from "@/components/workspace/org";
 import { useSession } from "@/components/app/session";
+import { RoleGate } from "@/components/insights/common";
 
 /** What Connect could not decide for itself, asked in the shop's own terms.
  *
@@ -116,6 +117,10 @@ function useReasonText() {
 }
 
 export default function ReviewPage() {
+  return <RoleGate min="manager"><ReviewScreen /></RoleGate>;
+}
+
+function ReviewScreen() {
   const tx = useTx();
   const locale = useLocale();
   const name = useName();

@@ -36,7 +36,10 @@ async def summary(days: int = 7, start: dt.date | None = None, end: dt.date | No
     # بيسأل "شو صار بين ١ و١٥ أيلول؟" ومو لازم نجيبره على 7/30 يوم بس.
     await db.audit(ctx.org_id, ctx.user.id, "report.viewed", "report",
                    f"{start}..{end}" if start and end else f"{days}d")
-    return await build_summary(ctx.org_id, max(7, min(days, 90)), start, end)
+    s = await build_summary(ctx.org_id, max(7, min(days, 90)), start, end)
+    if not ctx.can("view_finance"):
+        s.pop("compliance")   # the same rule /compliance keeps
+    return s
 
 
 @router.post("/digest")

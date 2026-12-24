@@ -549,7 +549,7 @@ async def finalize_batch(batch_id: str, ctx: Ctx = Depends(require("clean_data")
 
 
 @router.get("/batches/{batch_id}")
-async def get_batch(batch_id: str, ctx: Ctx = Depends(require("view_dashboard"))):
+async def get_batch(batch_id: str, ctx: Ctx = Depends(require("upload_data"))):
     batch = await db.fetchrow("select * from import_batches where id=$1 and org_id=$2", batch_id, ctx.org_id)
     if not batch:
         raise HTTPException(404, "Import batch not found")
@@ -593,7 +593,7 @@ async def import_url(u: UrlIn, ctx: Ctx = Depends(require("upload_data"))):
 
 
 @router.get("/uploads")
-async def list_uploads(ctx: Ctx = Depends(require("view_dashboard"))):
+async def list_uploads(ctx: Ctx = Depends(require("upload_data"))):
     return await db.fetch("""select u.id, u.batch_id, u.file_name, u.file_size, u.source, u.entity, u.row_count, u.column_count, u.status, u.health_before, u.health_after,
                                     u.imported_rows, u.created_at, p.full_name uploaded_by_name,
                                     (select id from cleaning_runs r where r.upload_id=u.id order by started_at desc limit 1) last_run_id,
@@ -602,7 +602,7 @@ async def list_uploads(ctx: Ctx = Depends(require("view_dashboard"))):
 
 
 @router.get("/uploads/{upload_id}")
-async def get_upload(upload_id: str, ctx: Ctx = Depends(require("view_dashboard"))):
+async def get_upload(upload_id: str, ctx: Ctx = Depends(require("upload_data"))):
     u = await db.fetchrow("select * from uploads where id=$1 and org_id=$2", upload_id, ctx.org_id)
     if not u:
         raise HTTPException(404, "Upload not found")
@@ -746,7 +746,7 @@ _HIDDEN_STATS = ("blocking_all",)
 
 
 @router.get("/runs/{run_id}")
-async def get_run(run_id: str, ctx: Ctx = Depends(require("view_dashboard"))):
+async def get_run(run_id: str, ctx: Ctx = Depends(require("upload_data"))):
     r = await db.fetchrow("""select r.*, u.file_name, u.columns, u.mapping, u.row_count, u.entity, u.batch_id from cleaning_runs r join uploads u on u.id=r.upload_id
                              where r.id=$1 and r.org_id=$2""", run_id, ctx.org_id)
     if not r:
@@ -773,7 +773,7 @@ async def get_run(run_id: str, ctx: Ctx = Depends(require("view_dashboard"))):
 
 @router.get("/runs/{run_id}/changes")
 async def run_changes(run_id: str, rule: str | None = None, status: str | None = None, offset: int = 0, limit: int = 200,
-                      ctx: Ctx = Depends(require("view_dashboard"))):
+                      ctx: Ctx = Depends(require("upload_data"))):
     where, args = "run_id=$1 and org_id=$2", [run_id, ctx.org_id]
     if rule:
         args.append(rule)
@@ -787,7 +787,7 @@ async def run_changes(run_id: str, rule: str | None = None, status: str | None =
 
 
 @router.get("/runs/{run_id}/grid")
-async def run_grid(run_id: str, offset: int = 0, limit: int = 100, only_changed: bool = False, ctx: Ctx = Depends(require("view_dashboard"))):
+async def run_grid(run_id: str, offset: int = 0, limit: int = 100, only_changed: bool = False, ctx: Ctx = Depends(require("upload_data"))):
     r = await db.fetchrow("select r.upload_id, r.stats, u.columns from cleaning_runs r join uploads u on u.id=r.upload_id where r.id=$1 and r.org_id=$2", run_id, ctx.org_id)
     if not r:
         raise HTTPException(404)
@@ -2431,7 +2431,7 @@ async def delete_batch(batch_id: str, ctx: Ctx = Depends(require("upload_data"))
 
 
 @router.get("/runs/{run_id}/skipped.csv")
-async def skipped_csv(run_id: str, ctx: Ctx = Depends(require("view_dashboard"))):
+async def skipped_csv(run_id: str, ctx: Ctx = Depends(require("upload_data"))):
     """تنزيل الصفوف المتخطّاة أثناء الاستيراد كـ CSV ليصلحها المستخدم ويرفعها.
 
     أول الملفّ سبب لكل صفّ، ثم أعمدة الصفّ كما كانت. يتولّد مرة
@@ -2480,7 +2480,7 @@ async def skipped_csv(run_id: str, ctx: Ctx = Depends(require("view_dashboard"))
 
 
 @router.get("/rules")
-async def rules(ctx: Ctx = Depends(require("view_dashboard"))):
+async def rules(ctx: Ctx = Depends(require("upload_data"))):
     return await db.fetch("""select r.*, p.full_name created_by_name from cleaning_rules r left join profiles p on p.id=r.created_by
                              where r.org_id=$1 order by r.times_applied desc, r.created_at desc""", ctx.org_id)
 

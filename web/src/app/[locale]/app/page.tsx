@@ -209,14 +209,15 @@ function DashboardScreen() {
 
 function Goals({ d }: { d?: Dashboard }) {
   const tx = useTx();
+  const { can } = useSession();   // only a manager or the owner can set a goal
   const locale = useLocale();
   const nm = useName();
   return (
     <Section id="goal-progress" title={tx("This month's goals", "أهداف هالشهر")} subtitle={tx("Net sales so far, before tax, and where you'll land at this pace", "صافي المبيعات لهلأ قبل الضريبة ووين رح توصل على هالوتيرة")}
-      action={<Link href={`/${locale}/app/insights?tab=goals`} className="text-[12.5px] text-terra hover:underline">{tx("Edit", "تعديل")}</Link>}>
+      action={can("manager") && <Link href={`/${locale}/app/insights?tab=goals`} className="text-[12.5px] text-terra hover:underline">{tx("Edit", "تعديل")}</Link>}>
       {!d ? <div className="space-y-5">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-10 w-full" />)}</div> : !d.goals.length ? (
         <Empty title={tx("No goals set for this month", "ما في أهداف لهالشهر")} body={tx("Set a monthly revenue target per branch to track pace.", "حط هدف مبيعات شهري لكل فرع عشان تتابع الوتيرة.")}
-          action={<Link href={`/${locale}/app/insights?tab=goals`} className="text-sm text-terra underline">{tx("Set goals", "حط أهداف")}</Link>} />
+          action={can("manager") && <Link href={`/${locale}/app/insights?tab=goals`} className="text-sm text-terra underline">{tx("Set goals", "حط أهداف")}</Link>} />
       ) : (
         <ul className="space-y-5">
           {d.goals.map((g) => {

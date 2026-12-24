@@ -228,7 +228,11 @@ async def supplier(sid: str, ctx: Ctx = Depends(require("view_sales"))):
 
 @router.get("/employees")
 async def employees(days: int = 30, ctx: Ctx = Depends(require("view_sales"))):
-    return await I.employees_perf(ctx.org_id, max(7, min(days, 365)))
+    rows = await I.employees_perf(ctx.org_id, max(7, min(days, 365)))
+    if ctx.can("view_finance"):
+        return rows
+    # What a colleague earns is finance. The screen left the column out; the answer must too.
+    return [{k: v for k, v in r.items() if k != "monthly_salary"} for r in rows]
 
 
 @router.get("/branches")

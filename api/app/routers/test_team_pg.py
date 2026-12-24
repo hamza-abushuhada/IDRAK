@@ -4,13 +4,14 @@ Every request goes through the real routes and the real membership check. Only
 the sign-in is replaced: `self.who` is whoever the token would have named.
 """
 
+import re
 import uuid
 from unittest.mock import AsyncMock, patch
 
 import httpx
 
 from app import db
-from app.auth import User, current_user
+from app.auth import PERMISSIONS, ROLE_RANK, User, current_user
 from app.main import app
 from app.routers import me
 from app.services.test_money_truth_pg import MoneyCase
@@ -34,7 +35,7 @@ class Team(MoneyCase):
         self.who = self.owner
 
     async def person(self, email, org=None, role=None):
-        uid = await self.pool.fetchval("insert into auth.users(id) values(gen_random_uuid()) returning id")
+        uid = await self.pool.fetchval("insert into auth.users(id,email) values(gen_random_uuid(),$1) returning id", email)
         await self.pool.execute("insert into profiles(id,full_name) values($1,$2) on conflict (id) do nothing", uid, email.split("@")[0])
         if org:
             await self.pool.execute("insert into memberships(org_id,user_id,role) values($1,$2,$3)", org, uid, role)
@@ -105,3 +106,102 @@ class Team(MoneyCase):
         if r.status_code == 200:
             await self.ask("POST", f"/invitations/{r.json()['link'].rsplit('/', 1)[1]}/accept")
         self.assertEqual(await self.role_of(self.owner), "owner")
+
+    async def member(self, role):
+        return await self.person(f"{role}-{uuid.uuid4().hex[:6]}@example.org", self.shop, role)
+
+    async def test_a_cashier_can_change_nothing_that_belongs_to_the_business(self):
+        """Every route that writes, asked directly: hiding a button is not a permission."""
+        # A person's own things, and work that runs by itself while an app is open.
+        own = {"/me", "/me/join-demo", "/orgs", "/invitations/{token}/accept", "/notifications/read",
+               "/assistant/chat", "/assistant/sessions/{sid}", "/reports/digest", "/insights/simulate",
+               "/integrations/catch-up"}
+        outside = ("/public/", "/integrations/webhooks/", "/integrations/store/notify", "/integrations/loyverse/webhook",
+                   "/integrations/woocommerce/", "/integrations/lab/")
+        cashier, tried = await self.member("cashier"), 0
+        for route in app.routes:
+            for method in sorted(getattr(route, "methods", None) or ()):
+                path = route.path
+                if method not in ("POST", "PUT", "PATCH", "DELETE") or path in own or path.startswith(outside):
+                    continue
+                r = await self.ask(method, re.sub(r"{[^}]+}", str(uuid.uuid4()), path), cashier, json={})
+                self.assertEqual(r.status_code, 403, (method, path, r.text[:200]))
+                tried += 1
+        self.assertGreater(tried, 35)
+
+    async def test_linking_a_shop_is_refused_to_a_cashier(self):
+        cashier = await self.member("cashier")
+        for path in ("/integrations/loyverse/authorize", "/integrations/loyverse/connect",
+                     "/integrations/woocommerce/begin", "/integrations/woocommerce/connect"):
+            self.assertEqual((await self.ask("POST", path, cashier, json={})).status_code, 403, path)
+
+    async def test_salaries_are_told_only_to_those_who_may_see_finance(self):
+        await self.pool.execute("insert into employees(org_id,full_name,monthly_salary) values($1,'Lina',450)", self.org)
+        for role, rank in ROLE_RANK.items():
+            r = await self.ask("GET", "/ws/employees", await self.member(role))
+            self.assertEqual(r.status_code, 200, r.text)
+            if rank >= ROLE_RANK[PERMISSIONS["view_finance"]]:
+                self.assertEqual(float(r.json()[0]["monthly_salary"]), 450, role)
+            else:
+                self.assertNotIn("monthly_salary", r.json()[0], role)
+                self.assertNotIn("450", r.text, role)
+
+    async def test_invoice_readiness_does_not_come_in_through_the_summary(self):
+        for role, may in {"cashier": False, "accountant": True}.items():
+            who = await self.member(role)
+            self.assertEqual((await self.ask("GET", "/compliance", who)).status_code, 200 if may else 403, role)
+            r = await self.ask("GET", "/reports/summary", who)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual("compliance" in r.json(), may, role)
+
+    async def test_what_the_menu_keeps_for_managers_the_server_keeps_too(self):
+        """Uploaded files hold every column the owner's file had, whatever it was."""
+        some = str(uuid.uuid4())
+        doors = ("/data/uploads", f"/data/uploads/{some}", f"/data/batches/{some}", f"/data/runs/{some}",
+                 f"/data/runs/{some}/changes", f"/data/runs/{some}/grid", f"/data/runs/{some}/skipped.csv", "/data/rules",
+                 "/integrations/connections", f"/integrations/connections/{some}", f"/integrations/connections/{some}/jobs",
+                 f"/integrations/connections/{some}/errors", f"/integrations/connections/{some}/stores",
+                 f"/integrations/connections/{some}/observed-stock", "/integrations/conflicts",
+                 "/integrations/conflicts/summary", "/integrations/inventory-authority")
+        for role in ("cashier", "accountant", "manager"):
+            who = await self.member(role)
+            for path in doors:
+                code = (await self.ask("GET", path, who)).status_code
+                if role == "manager":
+                    self.assertIn(code, (200, 404), (role, path))
+                else:
+                    self.assertEqual(code, 403, (role, path))
+
+    async def test_reading_your_notifications_leaves_other_peoples_alone(self):
+        cashier = await self.member("cashier")
+        await self.pool.execute("insert into notifications(org_id,user_id,kind,title) values($1,$2,'alert','For the owner')",
+                                self.org, uuid.UUID(self.owner.id))
+        self.assertEqual((await self.ask("POST", "/notifications/read", cashier)).status_code, 200)
+        self.assertEqual((await self.ask("GET", "/notifications")).json()["unread"], 1)
+
+    async def test_a_new_role_counts_at_once_and_the_only_owner_stays(self):
+        sara = await self.person("sara@example.org", self.shop, "cashier")
+        ids = {str(r["user_id"]): str(r["id"]) for r in await self.pool.fetch("select id,user_id from memberships where org_id=$1", self.org)}
+        self.assertEqual((await self.ask("GET", "/audit", sara)).status_code, 403)
+        self.assertEqual((await self.ask("PATCH", f"/team/{ids[sara.id]}", json={"role": "manager"})).status_code, 200)
+        self.assertEqual((await self.ask("GET", "/audit", sara)).status_code, 200)
+        self.assertEqual((await self.ask("PATCH", f"/team/{ids[self.owner.id]}", json={"role": "cashier"})).status_code, 400)
+        self.assertEqual((await self.ask("DELETE", f"/team/{ids[self.owner.id]}")).status_code, 400)
+        self.assertEqual(await self.role_of(self.owner), "owner")
+
+    async def test_the_audit_log_says_who_it_happened_to(self):
+        """A removed member has no membership left to look up, so the line itself must name them."""
+        sara = await self.person("sara@example.org", self.shop, "cashier")
+        mid = await self.pool.fetchval("select id from memberships where org_id=$1 and user_id=$2", self.org, uuid.UUID(sara.id))
+        await self.ask("PATCH", f"/team/{mid}", json={"role": "manager"})
+        await self.ask("DELETE", f"/team/{mid}")
+        self.assertEqual((await self.ask("GET", "/ws/products", sara)).status_code, 403)
+        await self.pool.execute("insert into invitations(org_id,email,role,token) values($1,'omar@example.org','cashier','t-omar')", self.org)
+        inv = await self.pool.fetchval("select id from invitations where token='t-omar' and org_id=$1", self.org)
+        for _ in range(2):   # a second click revokes nothing and is not written down again
+            self.assertEqual((await self.ask("DELETE", f"/team/invites/{inv}")).status_code, 200)
+        log = [(r["action"], r["details"]) for r in (await self.ask("GET", "/audit")).json() if r["action"].startswith("team.")]
+        self.assertCountEqual(log, [
+            ("team.role_changed", {"member": "sara@example.org", "from": "cashier", "to": "manager"}),
+            ("team.removed", {"member": "sara@example.org", "role": "manager"}),
+            ("team.invite_revoked", {"member": "omar@example.org", "role": "cashier"})])

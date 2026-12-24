@@ -321,6 +321,11 @@ async def accept_invite(token: str, user: User = Depends(current_user)):
     return {"org_id": inv["org_id"]}
 
 
+async def _email_of(user_id) -> str | None:
+    """Who a line of the audit log is about, kept as text: the membership may be gone when it is read."""
+    return await db.fetchval("select email from auth.users where id=$1", user_id)
+
+
 class RolePatch(BaseModel):
     role: str
 
@@ -342,7 +347,8 @@ async def change_role(membership_id: str, p: RolePatch, ctx: Ctx = Depends(requi
     # إبطال ذاكرة الصلاحيات للمستخدم بعد تغيير الدور. بدونه يظلّ عاملاً
     # برتبته السابقة حتى 30 ثانية.
     db.cache_evict(("member", str(target["user_id"]), ctx.org_id))
-    await db.audit(ctx.org_id, ctx.user.id, "team.role_changed", "membership", membership_id, {"role": p.role})
+    await db.audit(ctx.org_id, ctx.user.id, "team.role_changed", "membership", membership_id,
+                   {"member": await _email_of(target["user_id"]), "from": target["role"], "to": p.role})
     return {"ok": True}
 
 
@@ -370,13 +376,17 @@ async def remove_member(membership_id: str, ctx: Ctx = Depends(require("manage_t
     # إبطال ذاكرة الصلاحيات للمستخدم المحذوف. بدونه يظلّ قادراً على
     # استخدام رتبته السابقة حتى 30 ثانية (TTL في auth.py:89).
     db.cache_evict(("member", str(target["user_id"]), ctx.org_id))
-    await db.audit(ctx.org_id, ctx.user.id, "team.removed", "membership", membership_id)
+    await db.audit(ctx.org_id, ctx.user.id, "team.removed", "membership", membership_id,
+                   {"member": await _email_of(target["user_id"]), "role": target["role"]})
     return {"ok": True}
 
 
 @router.delete("/team/invites/{invite_id}")
 async def revoke_invite(invite_id: str, ctx: Ctx = Depends(require("manage_team"))):
-    await db.execute("update invitations set status='revoked' where id=$1 and org_id=$2", invite_id, ctx.org_id)
+    inv = await db.fetchrow("""update invitations set status='revoked' where id=$1 and org_id=$2 and status='pending'
+                               returning email, role""", invite_id, ctx.org_id)
+    if inv:
+        await db.audit(ctx.org_id, ctx.user.id, "team.invite_revoked", "invitation", inv["email"], {"member": inv["email"], "role": inv["role"]})
     return {"ok": True}
 
 
@@ -388,7 +398,7 @@ async def notifications(ctx: Ctx = Depends(org_ctx)):
 
 @router.post("/notifications/read")
 async def read_all(ctx: Ctx = Depends(org_ctx)):
-    await db.execute("update notifications set read_at=now() where org_id=$1 and read_at is null", ctx.org_id)
+    await db.execute("update notifications set read_at=now() where org_id=$1 and (user_id is null or user_id=$2) and read_at is null", ctx.org_id, ctx.user.id)
     return {"ok": True}
 
 

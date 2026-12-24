@@ -8,6 +8,7 @@ import { useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
 import { Badge, Card, Empty, Skeleton } from "@/components/ui";
 import { StatSkeleton } from "@/components/app/kit";
+import { useSession } from "@/components/app/session";
 import type { OrgDetail } from "./types";
 
 export function useParamState(key: string, def: string): [string, (v: string) => void] {
@@ -100,10 +101,17 @@ export function RoleNotice({ min }: { min: "accountant" | "manager" }) {
   const role = min === "manager" ? tx("a manager or the owner", "مدير أو صاحب المحل") : tx("an accountant, manager or the owner", "محاسب أو مدير أو صاحب المحل");
   return (
     <Card>
-      <Empty icon={<Lock size={22} />} title={tx("This screen is for finance roles", "هالشاشة لأصحاب الصلاحيات المالية")}
+      <Empty icon={<Lock size={22} />} title={min === "manager" ? tx("This screen is for managers", "هالشاشة للمدير أو صاحب المحل") : tx("This screen is for finance roles", "هالشاشة لأصحاب الصلاحيات المالية")}
         body={tx(`Ask ${role} to open it, or to change your role from Settings → Team.`, `اطلب من ${role} يفتحها، أو يغيّر صلاحيتك من الإعدادات ← الفريق.`)} />
     </Card>
   );
+}
+
+/** Opens a screen only to those the server will answer. The menu already leaves it out for everyone else. */
+export function RoleGate({ min, children }: { min: "accountant" | "manager"; children: React.ReactNode }) {
+  const { can, loading, org } = useSession();
+  if (loading || !org) return <PageSkeleton />;
+  return can(min) ? <>{children}</> : <RoleNotice min={min} />;
 }
 
 export async function copyText(text: string): Promise<boolean> {

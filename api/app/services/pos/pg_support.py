@@ -38,7 +38,7 @@ class ConnectPostgresCase(unittest.IsolatedAsyncioTestCase):
             await admin.close()
         conn = await asyncpg.connect(cls.url)
         try:
-            await conn.execute("CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY)")
+            await conn.execute("CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY, email text)")
             await imports.RealDatabase._migrate(conn)
         finally:
             await conn.close()

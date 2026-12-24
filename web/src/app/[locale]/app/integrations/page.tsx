@@ -16,6 +16,7 @@ import { PageHeader, Section, ErrorBox } from "@/components/app/kit";
 import { Badge, Button, Card, Empty, Input, Skeleton } from "@/components/ui";
 import { Drawer, useHref } from "@/components/workspace/common";
 import { useSession } from "@/components/app/session";
+import { RoleGate } from "@/components/insights/common";
 import ConnectWizard, { type Choice } from "@/components/app/connect/ConnectWizard";
 import { VendorLogo } from "@/components/app/connect/vendors";
 import { takeFlash, type Flash } from "@/components/app/connect/pending";
@@ -66,6 +67,10 @@ function useSystemLabels() {
 }
 
 export default function IntegrationsPage() {
+  return <RoleGate min="manager"><IntegrationsScreen /></RoleGate>;
+}
+
+function IntegrationsScreen() {
   const tx = useTx();
   const qc = useQueryClient();
   const { can, me } = useSession();
