@@ -109,7 +109,7 @@ test('no screen invents a synchronisation percentage', () => {
 
 test('unavailable data is said plainly and never shown as a zero', () => {
   assert.match(page, /not available from this system|غير متاح من هذا النظام/);
-  assert.match(page, /doesn't keep what your goods cost|ما بيحفظ كلفة بضاعتك/);
+  assert.match(page, /doesn't say what your goods cost, profit on those sales is shown as incomplete/);
 });
 
 test('a state that asks for something offers the action that answers it', () => {
