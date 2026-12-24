@@ -644,3 +644,26 @@ class ASplitPaymentShowsItsParts(MoneyCase):
     async def test_every_method_a_source_can_state_has_a_name(self):
         from app.services.pos import model
         self.assertEqual(sorted(model.VALID_PAYMENTS - set(B.PAYMENT_LABELS)), [])
+
+
+class ABranchGrowsByTheSameAmountOnEveryPage(MoneyCase):
+    """Thirty days against the thirty before them: no day in both, none in neither."""
+
+    async def grown(self, **days_ago):
+        p = await self.product('Tea', cost='1')
+        for no, (ago, price) in days_ago.items():
+            await self.sale(no, [(p, '1', price, '1')], days_ago=ago)
+        page = {b['name']: b['growth'] for b in (await W.branches(ctx=self.ctx))['items']}
+        dash = {b['name']: b['growth'] for b in (await I.dashboard(str(self.org), 30))['branches']}
+        self.assertEqual(page['Till'], dash['Till'])
+        return page['Till']
+
+    async def test_the_day_before_the_window_is_in_the_comparison(self):
+        self.assertEqual(await self.grown(now=(0, '100'), eve=(30, '80')), 25.0)
+
+    async def test_both_ends_of_both_windows(self):
+        self.assertEqual(await self.grown(now=(0, '60'), first=(29, '60'), eve=(30, '50'), last=(59, '50'),
+                                          older=(60, '900')), 20.0)
+
+    async def test_nothing_to_compare_with_is_not_a_percentage(self):
+        self.assertIsNone(await self.grown(now=(0, '100')))

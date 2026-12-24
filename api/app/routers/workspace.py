@@ -239,7 +239,7 @@ async def branches(ctx: Ctx = Depends(require("view_sales"))):
           coalesce(sum({N.NET_SALE}*{N.SIGN}) filter (where amman_date(s.sold_at) > $2::date - 30),0) revenue30,
           coalesce(sum({N.NET_SALE}) filter (where s.status='completed' and amman_date(s.sold_at) > $2::date - 30),0) gross30,
           count(s.*) filter (where s.status='completed' and amman_date(s.sold_at) > $2::date - 30) tx30,
-          coalesce(sum({N.NET_SALE}*{N.SIGN}) filter (where amman_date(s.sold_at) between $2::date - 60 and $2::date - 31),0) prev30,
+          coalesce(sum({N.NET_SALE}*{N.SIGN}) filter (where amman_date(s.sold_at) between $2::date - 59 and $2::date - 30),0) prev30,
           coalesce(sum({N.SALE_DISCOUNT}) filter (where s.status='completed' and amman_date(s.sold_at) > $2::date - 30),0) disc30,
           (select count(*) from employees e where e.branch_id=b.id) staff,
           (select coalesce(sum(il.quantity*p.cost),0) from inventory_levels il join products p on p.id=il.product_id where il.branch_id=b.id) stock_value,
@@ -253,7 +253,7 @@ async def branches(ctx: Ctx = Depends(require("view_sales"))):
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 30 group by 1""", ctx.org_id, end)}
     for r in rows:
         r["basket"] = round(r["gross30"] / r["tx30"], 3) if r["tx30"] else 0
-        r["growth"] = round(100 * (r["revenue30"] - r["prev30"]) / r["prev30"], 1) if r["prev30"] else None
+        r["growth"] = I._growth(r["revenue30"], r["prev30"])   # the dashboard's own comparison
         m = margins.get(str(r["id"]))
         r["margin"] = None if m is None else round(m, 1)
     trend = await db.fetch(f"""select b.name, date_trunc('week', amman_date(s.sold_at))::date w, sum({N.NET_SALE}*{N.SIGN}) rev from sales s join branches b on b.id=s.branch_id
