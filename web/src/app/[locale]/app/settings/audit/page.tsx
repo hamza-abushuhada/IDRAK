@@ -54,6 +54,12 @@ const ACTIONS: Record<string, [string, string]> = {
   "pos.inventory_authority_set": ["Stock source chosen", "تحدد مصدر المخزون"],
   "pos.inventory_authority_cleared": ["Stock source cleared", "انشال مصدر المخزون"],
   "pos.webhook_health": ["Live updates checked", "انفحصت التحديثات المباشرة"],
+  "pos.catalog_sync": ["Products updated", "تحدّثت الأصناف"],
+  "pos.inventory_sync": ["Stock updated", "تحدّث المخزون"],
+  "pos.loyverse_connected": ["Loyverse connected", "انربط Loyverse"],
+  "pos.woocommerce_connected": ["WooCommerce connected", "انربط WooCommerce"],
+  "pos.store_key_connected": ["Online store connected", "انربط متجر إلكتروني"],
+  "pos.lab_paired": ["Idrak Lab paired", "انربط Idrak Lab"],
 };
 const toneFor = (a: string): "terra" | "olive" | "sky" | "saffron" | "neutral" =>
   a.startsWith("team.") ? "sky" : a.startsWith("settings.") || a.startsWith("org.") || a.startsWith("branch.") ? "terra" : a.startsWith("product.") || a.startsWith("purchase.") ? "saffron" : a.startsWith("clean") || a.startsWith("upload") ? "olive" : "neutral";

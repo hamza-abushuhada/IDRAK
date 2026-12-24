@@ -159,9 +159,12 @@ async def _industry_prior(org_id: str) -> str | None:
         return None
 
 
-_BLOCKED = ("Confirm the file type first: Idrak isn't sure what this file is "
-            "(sales, customers, products, supplier prices or a generic table). "
-            "Choose it on the column mapping step, then clean again.")
+_BLOCKED = {"en": "Confirm the file type first: Idrak isn't sure what this file is "
+                  "(sales, customers, products, supplier prices or a generic table). "
+                  "Choose it on the column mapping step, then clean again.",
+            "ar": "أكّد نوع الملف أول: إدراك مش متأكد شو هالملف "
+                  "(مبيعات، زبائن، أصناف، أسعار موردين أو جدول عام). "
+                  "اختاره بخطوة ربط الأعمدة وبعدين نظّف من جديد."}
 
 
 def _too_big(e: Exception) -> HTTPException:
@@ -178,9 +181,13 @@ async def _create_upload(ctx: Ctx, filename: str, data: bytes, source: str = "up
     except (TooManyRows, TooLarge) as e:
         raise _too_big(e) from e
     except Exception as e:
-        raise HTTPException(422, f"Could not read this file: {e}") from e
+        raise HTTPException(422, {"en": f"Could not read this file: {e}",
+                                  "ar": "ما قدرنا نقرأ هالملف. ارفع ملف CSV أو Excel سليم."}) from e
     if not headers:
-        raise HTTPException(422, "No header row found")
+        raise HTTPException(422, {"en": "No header row found", "ar": "ما لقينا صف عناوين بالملف."})
+    if not rows:            # else it is scored 0 and offered for import, with nothing in it
+        raise HTTPException(422, {"en": "This file has column headings but no rows under them.",
+                                  "ar": "الملف فيه عناوين أعمدة بس ما فيه ولا صف تحتها."})
     for reserved in _HIDDEN_KEYS & set(headers):
         raise HTTPException(422, f"A column can't be named {reserved}")
     # بصمة الملف: نفس أعمدة ملف نظّفته الشركة قبل؟ ربطه المؤكَّد بيرجع فوراً
@@ -988,6 +995,18 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
         raise HTTPException(409, "The file type changed after this file was cleaned. Clean it again before importing.")
     d = await db.fetchrow("select raw_rows from upload_data where upload_id=$1", run["upload_id"])
     changes = await db.fetch("select * from cleaning_changes where run_id=$1", run_id)
+    # An amount that looks like fils is a question, and importing is not an answer to it:
+    # left open, 8950 went in as JD 8,950 and one test day of JD 676 showed JD 35,760.
+    # Converting them unasked would be a guess too, so the import waits for a yes or a no.
+    unanswered = sum(1 for ch in changes if ch["rule"] in safety.ALL_OR_NOTHING and ch["status"] == "proposed")
+    if unanswered:
+        raise HTTPException(409, {
+            "code": "amounts_unanswered",
+            "en": f"Amounts that look like fils: {unanswered}. On the fix \"Amounts written in fils\", "
+                  "press ✓ to convert them to dinars or ✕ to keep them as written. Then import.",
+            "ar": f"مبالغ شكلها بالفلس: {unanswered}. عند \"مبالغ مكتوبة بالفلس\" "
+                  "اضغط ✓ لتحويلها لدينار أو ✕ لتبقى متل ما هي، وبعدين استورد.",
+            "count": unanswered})
     headers = run["columns"]
     rows = _materialize(headers, d["raw_rows"], changes)
     # Merges and row drops nobody approved: not written, and said so in the result

@@ -455,3 +455,39 @@ class NewCustomersCase(MoneyCase):
         # The customer report counts the same way: Old bought before the last 30 days.
         month = await Q.customer_totals(str(self.org), self.today - dt.timedelta(29), self.today)
         self.assertEqual((month['known'], month['new_customers']), (2, 1))
+
+
+class CustomerPageCase(MoneyCase):
+    async def test_a_customer_goes_back_to_the_first_purchase_not_to_the_import(self):
+        p = await self.product('Tea', cost='1')
+        cid = await self.pool.fetchval("insert into customers(org_id,full_name,first_seen) values($1,'Dana',$2) returning id", self.org, self.today)
+        await self.sale('a', [(p, '1', '10', '1')], days_ago=200)
+        await self.sale('b', [(p, '1', '10', '1')])
+        await self.pool.execute("update sales set customer_id=$2 where org_id=$1", self.org, cid)
+        c = await W.customer(str(cid), self.ctx)
+        self.assertEqual(str(c['first_visit']), (self.today - dt.timedelta(200)).isoformat())
+
+
+class AnotherServerCopySeesTheChange(MoneyCase):
+    """Production, Dec 2026: right after an import the dashboard showed the day's figures from before it."""
+    async def test_a_change_made_elsewhere_ends_the_cached_figures(self):
+        rice = await self.product('Rice', '5')
+        await self.sale('A-1', [(rice, 1, 10, 5)])
+        self.assertEqual((await I.dashboard(self.org, 30))["kpis"]["revenue"], 10)
+        # Another copy imports: this one's cache_clear() is never called (sale() calls it, so put it back).
+        kept = dict(db._cache), dict(db._versions)
+        await self.sale('A-2', [(rice, 2, 10, 5)])
+        db._cache.update(kept[0]), db._versions.update(kept[1])
+        self.assertEqual((await I.dashboard(self.org, 30))["kpis"]["revenue"], 10)
+        await db.audit(self.org, None, "cleaning.applied", "upload", "x", {})
+        db._versions.clear()  # the two seconds a version is remembered for
+        self.assertEqual((await I.dashboard(self.org, 30))["kpis"]["revenue"], 30)
+
+    async def test_another_shops_change_leaves_these_figures_cached(self):
+        rice = await self.product('Rice', '5')
+        await self.sale('A-1', [(rice, 1, 10, 5)])
+        first = await I.dashboard(self.org, 30)
+        other = await self.pool.fetchval("insert into organizations(name,slug) values('Other','other-'||gen_random_uuid()) returning id")
+        await db.audit(other, None, "cleaning.applied", "upload", "x", {})
+        db._versions.clear()
+        self.assertIs(await I.dashboard(self.org, 30), first)

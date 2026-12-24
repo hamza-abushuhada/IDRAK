@@ -152,6 +152,21 @@ class EveryReportBuilds(unittest.TestCase):
                 + " ".join(k.label["en"].lower() for k in doc.kpis))
         self.assertNotIn("shrinkage", text)
 
+    def test_finding_tables_name_their_rows_and_their_branch_in_both_languages(self):
+        """An employee or a supplier is not a "Product", and an Arabic table does not name branches in English."""
+        from app.services.reports import builders as B
+        row = {"name": "Omar", "name_ar": "عمر", "branch": "Khalda", "branch_ar": "خلدا", "pct": 9.0}
+        for kind, head in {"cashier_anomaly": "Employee", "supplier_price": "Supplier", "stockout": "Product"}.items():
+            with self.subTest(kind):
+                table = B._leak_table({"kind": kind, "items": [row]})
+                self.assertEqual([c.label["en"] for c in table.columns], [head, "Branch", "Increase"])
+                self.assertEqual(table.rows[0]["branch"], {"en": "Khalda", "ar": "خلدا"})
+
+    def test_a_returns_finding_has_no_raw_column_names(self):
+        from app.services.reports import builders as B
+        table = B._leak_table({"kind": "returns", "items": [{"id": "p", "name": "A", "name_ar": None, "qty": 2, "refunded": 3.0, "profit_lost": 1.0}]})
+        self.assertEqual([c.label["en"] for c in table.columns], ["Product", "Returned", "Refunded", "Profit lost"])
+
     def test_inventory_says_its_stock_figures_are_a_snapshot(self):
         doc = self.docs["inventory"]
         what = " ".join(u["metric"]["en"].lower() for u in doc.unavailable)

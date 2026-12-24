@@ -39,6 +39,15 @@ class WindowEndTests(unittest.IsolatedAsyncioTestCase):
             await I.window_end("org")
             self.assertEqual(q.await_count, 2)
 
+    async def test_the_employees_tab_covers_the_same_days_as_the_branches_tab(self):
+        """Both say "last 30 days" side by side; one used to end on the last sale, the other today."""
+        db.cache_clear()
+        with patch.object(I, "window_end", new=AsyncMock(return_value=TODAY)), \
+                patch.object(I, "data_end", new=AsyncMock(return_value=TODAY - dt.timedelta(days=1))), \
+                patch.object(db, "fetch", new=AsyncMock(return_value=[])) as q:
+            await I.employees_perf("org-employees", 30)
+        self.assertEqual(q.await_args.args[1:], ("org-employees", TODAY, 30))
+
     async def test_dashboard_default_window_ends_today_custom_ranges_untouched(self):
         db.cache_clear()
         with patch.object(I, "window_end", new=AsyncMock(return_value=TODAY)) as we, \
