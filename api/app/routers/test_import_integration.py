@@ -482,6 +482,36 @@ class Scenarios(RealDatabase):
                          f"old_costs the run recorded: {recorded!r}")
         self.assertEqual(await self.one("select price from products where id=$1", pid), Decimal("1.250"))
 
+    async def test_correcting_one_cell_changes_that_cell_only(self):
+        head = ["Receipt", "Date", "Product", "Qty", "Price", "Total", "Branch"]
+        fields = {"Receipt": "invoice_number", "Date": "date", "Product": "product", "Qty": "quantity",
+                  "Price": "unit_price", "Total": "total", "Branch": "branch"}
+        rows = [["R-1", "2026-06-01", "Rice", "١", "JD 2.500", "JD 2.500", "Main"],
+                ["R-2", "2026-06-01", "Rice", "١", "JD 2.500", "JD 2.500", "Main"],
+                ["R-2", "2026-06-01", "Rice", "١", "JD 2.500", "JD 2.500", "Main"]]
+        up = await self.upload(head, rows, fields, "sales", "cells.csv")
+        run = await self.clean(up)
+        for col, value in (("Price", "3.000"), ("Total", "3.000"), ("Receipt", "R-9")):
+            res = await data.edit_cell(run, data.EditIn(row=0, column=col, value=value), self.ctx)
+            self.assertFalse(res["learned"], col)
+        self.assertEqual(await self.one("select count(*) from cleaning_rules where org_id=$1", self.org), 0)
+        for bad in ({"row": 9, "column": "Price"}, {"row": 0, "column": "Nope"}):
+            with self.assertRaises(HTTPException) as e:
+                await data.edit_cell(run, data.EditIn(value="1", **bad), self.ctx)
+            self.assertEqual(e.exception.status_code, 404)
+        before = await self.one("select score_after from cleaning_runs where id=$1", uuid.UUID(run))
+        await self.decide(run, status="approved", all=True)
+        await self.apply(run)
+        got = await self.many("select invoice_number, total from sales where org_id=$1 order by 1", self.org)
+        self.assertEqual([(g["invoice_number"], float(g["total"])) for g in got], [("R-2", 2.5), ("R-9", 3.0)])
+        after = await self.one("select score_after from cleaning_runs where id=$1", uuid.UUID(run))
+        self.assertLess(before["dimensions"]["uniqueness"], 100)
+        self.assertEqual(after["dimensions"]["uniqueness"], 100)
+        self.assertEqual(float(await self.one("select health_after from uploads where id=$1", uuid.UUID(up))), after["score"])
+        with self.assertRaises(HTTPException) as e:
+            await data.edit_cell(run, data.EditIn(row=0, column="Price", value="1"), self.ctx)
+        self.assertEqual(e.exception.status_code, 409)
+
     async def test_an_item_counted_at_zero_has_nothing_left_to_expire(self):
         head, fields = PRODUCTS_H + ["Expiry"], {**PRODUCTS_F, "Expiry": "expiry_date"}
         def item(sku, stock, day):

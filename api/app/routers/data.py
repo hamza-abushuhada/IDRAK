@@ -840,10 +840,15 @@ class EditIn(BaseModel):
 
 @router.post("/runs/{run_id}/edit")
 async def edit_cell(run_id: str, e: EditIn, ctx: Ctx = Depends(require("clean_data"))):
-    r = await db.fetchrow("select r.upload_id, u.columns, u.mapping from cleaning_runs r join uploads u on u.id=r.upload_id where r.id=$1 and r.org_id=$2", run_id, ctx.org_id)
+    r = await db.fetchrow("""select r.upload_id, r.imported_at, r.reverted_at, u.columns, u.mapping
+                             from cleaning_runs r join uploads u on u.id=r.upload_id where r.id=$1 and r.org_id=$2""", run_id, ctx.org_id)
     if not r:
         raise HTTPException(404)
+    if r["imported_at"] and not r["reverted_at"]:
+        raise HTTPException(409, "Already imported")
     d = await db.fetchrow("select raw_rows from upload_data where upload_id=$1", r["upload_id"])
+    if e.column not in r["columns"] or not 0 <= e.row < len(d["raw_rows"]):
+        raise HTTPException(404, "No such cell")
     ci = r["columns"].index(e.column)
     old = d["raw_rows"][e.row][ci]
     old = "" if old is None else str(old)
@@ -853,7 +858,9 @@ async def edit_cell(run_id: str, e: EditIn, ctx: Ctx = Depends(require("clean_da
     learned = False
     field = (r["mapping"].get(e.column) or {}).get("field")
     kind = kind_of(field)
-    if e.remember and kind and old:
+    # Only a name has other spellings. A corrected amount, date or receipt number is about
+    # that one cell: carried to every equal value, it rewrote sales nobody had looked at.
+    if e.remember and kind in engine.CATEGORICAL and old:
         await db.execute("""insert into cleaning_rules(org_id,column_kind,match_value,replace_value,created_by) values($1,$2,$3,$4,$5)
                             on conflict (org_id,column_kind,match_value) do update set replace_value=excluded.replace_value""", ctx.org_id, kind, old, e.value, ctx.user.id)
         learned = True
@@ -1034,6 +1041,12 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
             "count": unanswered})
     headers = run["columns"]
     rows = _materialize(headers, d["raw_rows"], changes)
+    # The score shown until now was the engine's estimate, from before any answer was given.
+    # This one is of the rows being imported, so an approved duplicate counts as gone.
+    fields_of = {h: ((run["mapping"] or {}).get(h) or {}).get("field") for h in headers}
+    pay = {i for i, h in enumerate(headers) if fields_of[h] == "payment_method"}
+    score_after = engine.score(headers, [[PAYMENT_LOOKUP.get(match_key(v), v) if i in pay else v for i, v in enumerate(r)] for r in rows],
+                               fields_of, run["entity"], dt.date.today(), cleaned=True)
     # Merges and row drops nobody approved: not written, and said so in the result
     # instead of passing silently as "cleaned".
     held_back: dict[str, int] = defaultdict(int)
@@ -1976,7 +1989,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
         # قد تكون كبيرة، فنقصّها على 500 سبب مع عدّاد كلّي.
         skipped_blob = {"count": len(skipped), "items": skipped[:500]}
         await branch_upkeep.retire_placeholder(c, ctx.org_id)
-        await c.execute("update cleaning_runs set status='imported', imported_at=now(), reverted_at=null, stats = stats || $2 where id=$1",
+        await c.execute("update cleaning_runs set status='imported', imported_at=now(), reverted_at=null, score_after=$3, stats = stats || $2 where id=$1",
                         run_id, {"import": {k: v for k, v in stats.items() if k not in _PRIVATE_STATS}, "learned_rules": learned, "old_costs": stats.get("old_costs", []), "old_prices": stats.get("old_prices", []), "purchase_ids": stats.get("purchase_ids", []),
                                  "suppliers_created": stats.get("suppliers_created", []),
                                  "skipped": skipped_blob, "branches_created": branches_created,
@@ -1989,13 +2002,14 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                  "employee_ids_created": employee_ids, "category_ids_created": category_ids,
                                  "branch_ids_created": branch_ids,
                                  "returns": {"lines": returns["lines"], "invoices": returns["invoices"],
-                                             "value": float(returns["value"]), "imported": True}})
-        await c.execute("update uploads set status='imported', imported_rows=$2 where id=$1", upload_id, imported)
+                                             "value": float(returns["value"]), "imported": True}}, score_after)
+        await c.execute("update uploads set status='imported', imported_rows=$2, health_after=$3 where id=$1",
+                        upload_id, imported, score_after["score"])
     db.cache_clear()
     await db.audit(ctx.org_id, ctx.user.id, "cleaning.applied", "upload", str(upload_id), {"file": run["file_name"], "skipped": len(skipped),
                                                                                            **{k: v for k, v in stats.items() if k not in _PRIVATE_STATS}})
     await db.execute("insert into notifications(org_id,kind,title,link) values($1,'cleaning',$2,$3)", ctx.org_id,
-                     f"{run['file_name']} cleaned & imported: {run['score_before']['score']:.0f} → {run['score_after']['score']:.0f}", f"/app/data/runs/{run_id}")
+                     f"{run['file_name']} cleaned & imported: {run['score_before']['score']:.0f} → {score_after['score']:.0f}", f"/app/data/runs/{run_id}")
     return {"ok": True, "imported": {k: v for k, v in stats.items() if k not in _PRIVATE_STATS}, "learned_rules": learned,
             "skipped": {"count": len(skipped), "sample": skipped[:20]},
             # Items kept apart because the file's own identity columns disagreed, and
