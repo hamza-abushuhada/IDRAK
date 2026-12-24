@@ -1053,6 +1053,12 @@ async def money_leaks(org_id: str, f: Filters, **_) -> Document:
                     f"detail_{i['kind']}", t(i["title"], i["title_ar"]),
                     table=_leak_table(i)))
 
+    if not await I.leaks_checked(org_id, items):
+        d.summary = [t("There is nothing to check for leaks yet: no sales are recorded. The figures below are "
+                       "empty because there is nothing to measure, not because no money is leaking.",
+                       "لا يوجد ما يُفحص بعد: لا توجد مبيعات مسجّلة. الأرقام أدناه فارغة لأنه لا يوجد ما يُقاس، لا لأنه "
+                       "لا يوجد تسرّب.")]
+        return d.prune()
     d.summary = [t(f"An estimated JD {monthly_total:,.0f} a month is leaking, and JD {tied_total:,.0f} of "
                    f"capital is tied up in stock that is not moving.",
                    f"يُقدَّر تسرّب {monthly_total:,.0f} د.أ شهرياً، و{tied_total:,.0f} د.أ رأس مال عالق في "

@@ -42,6 +42,14 @@ test('a report is taken away through Export alone, in all three formats', () => 
   }
 });
 
+test('a shop with nothing uploaded is never told it has no leaks', () => {
+  for (const tab of ['LeaksTab', 'OverviewTab']) {
+    const source = code(read(`components/workspace/insights/${tab}.tsx`));
+    const asked = source.search(/checked === false \? \([\s\S]{0,120}Nothing to check yet/);
+    assert.ok(asked > 0 && asked < source.search(/We check again every few minutes/), `${tab} calls an empty shop clean`);
+  }
+});
+
 test('exactly two platforms are offered, one per type', () => {
   const codes = [...vendors.matchAll(/code: "([a-z_]+)"/g)].map((m) => m[1]);
   assert.deepEqual(codes, ['loyverse', 'woocommerce']);

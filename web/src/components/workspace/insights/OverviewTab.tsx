@@ -94,7 +94,10 @@ export default function InsightsOverviewTab({ onOpenTab }: { onOpenTab: (t: Insi
             {tx("Money leaks", "تسرب الأرباح")}<Arrow size={13} /></Button>}>
           {!d ? <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-8 w-full" />)}</div>
             : !byKind.length ? (
-              <Empty icon={<Siren size={22} />} title={tx("No recurring leaks", "ما في تسريب شهري")}
+              d.checked === false ? (
+                <Empty icon={<Siren size={22} />} title={tx("Nothing to check yet", "لسا ما في إشي نفحصه")}
+                  body={tx("Upload your sales, purchases or stock, or connect your till, and we'll look for leaks.", "ارفع مبيعاتك أو مشترياتك أو مخزونك، أو اربط الكاشير، ومنفتّش عن التسريب.")} />
+              ) : <Empty icon={<Siren size={22} />} title={tx("No recurring leaks", "ما في تسريب شهري")}
                 body={tx("We check again every few minutes as new sales come in.", "منرجع نفحص كل كم دقيقة مع كل مبيعات جديدة.")} />
             ) : (
               <>

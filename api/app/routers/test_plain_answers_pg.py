@@ -20,6 +20,8 @@ from app.main import app
 from app.routers import insights as R
 from app.routers import me
 from app.routers import workspace as W
+from app.services.reports.builders import money_leaks
+from app.services.reports.filters import resolve
 from app.services.test_money_truth_pg import MoneyCase
 
 
@@ -67,6 +69,16 @@ class NothingFoundIsNotNothingChecked(Shop):
         self.assertFalse((await R.leaks(ctx=user))["checked"])
         await self.sale("1", [(await self.product("Tea", cost="1"), 1, "2", "1")])
         self.assertTrue((await R.leaks(ctx=user))["checked"])
+
+    async def test_nor_does_its_report_say_nothing_is_leaking(self):
+        said = lambda: " ".join(p["en"] for p in doc.summary)
+        doc = await money_leaks(str(self.org), await resolve(str(self.org)))
+        self.assertIn("nothing to check for leaks yet", said())
+        self.assertNotIn("JD 0", said())
+        await self.sale("1", [(await self.product("Tea", cost="1"), 1, "2", "1")])
+        db.cache_clear()
+        doc = await money_leaks(str(self.org), await resolve(str(self.org)))
+        self.assertIn("a month is leaking", said())
 
 
 class ActivityLog(Shop):
