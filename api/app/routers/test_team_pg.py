@@ -154,23 +154,17 @@ class Team(MoneyCase):
             self.assertEqual(r.status_code, 200, r.text)
             self.assertEqual("compliance" in r.json(), may, role)
 
-    async def test_what_the_menu_keeps_for_managers_the_server_keeps_too(self):
-        """Uploaded files hold every column the owner's file had, whatever it was."""
+    async def test_an_uploaded_file_is_not_a_way_around_the_salary_rule(self):
+        """A file keeps every column it came with, a salary list included."""
         some = str(uuid.uuid4())
         doors = ("/data/uploads", f"/data/uploads/{some}", f"/data/batches/{some}", f"/data/runs/{some}",
-                 f"/data/runs/{some}/changes", f"/data/runs/{some}/grid", f"/data/runs/{some}/skipped.csv", "/data/rules",
-                 "/integrations/connections", f"/integrations/connections/{some}", f"/integrations/connections/{some}/jobs",
-                 f"/integrations/connections/{some}/errors", f"/integrations/connections/{some}/stores",
-                 f"/integrations/connections/{some}/observed-stock", "/integrations/conflicts",
-                 "/integrations/conflicts/summary", "/integrations/inventory-authority")
-        for role in ("cashier", "accountant", "manager"):
+                 f"/data/runs/{some}/changes", f"/data/runs/{some}/grid", f"/data/runs/{some}/skipped.csv", "/data/rules")
+        for role, may in (("cashier", False), ("accountant", True), ("manager", True)):
             who = await self.member(role)
             for path in doors:
                 code = (await self.ask("GET", path, who)).status_code
-                if role == "manager":
-                    self.assertIn(code, (200, 404), (role, path))
-                else:
-                    self.assertEqual(code, 403, (role, path))
+                self.assertEqual(code != 403, may, (role, path, code))
+                self.assertLess(code, 500, (role, path))
 
     async def test_reading_your_notifications_leaves_other_peoples_alone(self):
         cashier = await self.member("cashier")

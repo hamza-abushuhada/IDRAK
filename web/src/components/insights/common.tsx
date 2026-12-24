@@ -101,7 +101,7 @@ export function RoleNotice({ min }: { min: "accountant" | "manager" }) {
   const role = min === "manager" ? tx("a manager or the owner", "مدير أو صاحب المحل") : tx("an accountant, manager or the owner", "محاسب أو مدير أو صاحب المحل");
   return (
     <Card>
-      <Empty icon={<Lock size={22} />} title={min === "manager" ? tx("This screen is for managers", "هالشاشة للمدير أو صاحب المحل") : tx("This screen is for finance roles", "هالشاشة لأصحاب الصلاحيات المالية")}
+      <Empty icon={<Lock size={22} />} title={tx("This screen is for finance roles", "هالشاشة لأصحاب الصلاحيات المالية")}
         body={tx(`Ask ${role} to open it, or to change your role from Settings → Team.`, `اطلب من ${role} يفتحها، أو يغيّر صلاحيتك من الإعدادات ← الفريق.`)} />
     </Card>
   );

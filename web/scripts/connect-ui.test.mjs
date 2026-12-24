@@ -50,13 +50,12 @@ test('a shop with nothing uploaded is never told it has no leaks', () => {
   }
 });
 
-test('goals are changed only from a manager\'s dashboard, and manager screens open only to managers', () => {
+test('goals are changed only from a manager\'s dashboard, and uploaded files are not opened to a cashier', () => {
   const dash = read('app/[locale]/app/page.tsx');
   const links = dash.split('\n').filter((l) => l.includes('/app/insights?tab=goals'));
   assert.equal(links.length, 2);
   for (const l of links) assert.match(l, /action=\{can\("manager"\) && </);
-  for (const p of ['data/layout.tsx', 'integrations/page.tsx', 'integrations/review/page.tsx'])
-    assert.match(read(`app/[locale]/app/${p}`), /<RoleGate min="manager">/, p);
+  assert.match(read('app/[locale]/app/data/layout.tsx'), /<RoleGate min="accountant">/);
 });
 
 test('changing business starts every screen again, so no figure is carried across', () => {

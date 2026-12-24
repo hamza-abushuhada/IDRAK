@@ -465,7 +465,7 @@ async def providers(include_internal: bool = False,
 
 @router.get("/connections")
 async def list_connections(include_internal: bool = False,
-                           ctx: Ctx = Depends(require("manage_integrations"))):
+                           ctx: Ctx = Depends(require("view_dashboard"))):
     """The systems this business has linked, as a merchant should see them.
 
     IDRAK's own test connectors — Demo POS and the Connect Lab — are left out
@@ -610,7 +610,7 @@ async def create_connection(body: ConnectIn, ctx: Ctx = Depends(require("manage_
 
 
 @router.get("/connections/{conn_id}")
-async def get_connection(conn_id: str, ctx: Ctx = Depends(require("manage_integrations"))):
+async def get_connection(conn_id: str, ctx: Ctx = Depends(require("view_dashboard"))):
     detail = await _detail(conn_id, ctx.org_id)
     if detail is None:
         raise HTTPException(404, "Connection not found")
@@ -648,7 +648,7 @@ async def sync_now(conn_id: str, background: BackgroundTasks, ctx: Ctx = Depends
 
 
 @router.get("/connections/{conn_id}/jobs")
-async def connection_jobs(conn_id: str, ctx: Ctx = Depends(require("manage_integrations"))):
+async def connection_jobs(conn_id: str, ctx: Ctx = Depends(require("view_dashboard"))):
     conn = await db.fetchval("select 1 from pos_connections where id=$1 and org_id=$2", conn_id, ctx.org_id)
     if not conn:
         raise HTTPException(404, "Connection not found")
@@ -659,7 +659,7 @@ async def connection_jobs(conn_id: str, ctx: Ctx = Depends(require("manage_integ
 
 
 @router.get("/connections/{conn_id}/errors")
-async def connection_errors(conn_id: str, ctx: Ctx = Depends(require("manage_integrations"))):
+async def connection_errors(conn_id: str, ctx: Ctx = Depends(require("view_dashboard"))):
     conn = await db.fetchval("select 1 from pos_connections where id=$1 and org_id=$2", conn_id, ctx.org_id)
     if not conn:
         raise HTTPException(404, "Connection not found")
@@ -689,7 +689,7 @@ class AuthorityIn(BaseModel):
 
 @router.get("/conflicts")
 async def list_conflicts(status: str = "open", limit: int = 100,
-                         ctx: Ctx = Depends(require("manage_integrations"))):
+                         ctx: Ctx = Depends(require("view_dashboard"))):
     """Everything Connect could not decide for itself, for the whole business.
 
     Until now a conflict was recorded faithfully and seen by nobody: an unmatched
@@ -703,7 +703,7 @@ async def list_conflicts(status: str = "open", limit: int = 100,
 
 
 @router.get("/conflicts/summary")
-async def conflicts_summary(ctx: Ctx = Depends(require("manage_integrations"))):
+async def conflicts_summary(ctx: Ctx = Depends(require("view_dashboard"))):
     """One line per kind, so a screen can show a badge without reading the list."""
     rows = await db.fetch(
         """select kind, reason, count(*) n from pos_conflicts
@@ -762,7 +762,7 @@ async def match_product(conflict_id: str, body: ProductMatchIn, background: Back
 
 
 @router.get("/connections/{conn_id}/stores")
-async def list_stores(conn_id: str, ctx: Ctx = Depends(require("manage_integrations"))):
+async def list_stores(conn_id: str, ctx: Ctx = Depends(require("view_dashboard"))):
     """Every store this connection can see, and the branch its sales land in.
 
     A store with no branch is not a cosmetic gap. Every sale from it is refused
@@ -879,7 +879,7 @@ async def map_store(conn_id: str, body: StoreMapIn, background: BackgroundTasks,
 
 
 @router.get("/inventory-authority")
-async def list_authority(ctx: Ctx = Depends(require("manage_integrations"))):
+async def list_authority(ctx: Ctx = Depends(require("view_dashboard"))):
     """Who owns each branch's stock, and which other sources are only watching."""
     return await db.fetch(
         """select a.branch_id, b.name as branch, a.connection_id, p.display_name,
@@ -930,7 +930,7 @@ async def set_authority(body: AuthorityIn, ctx: Ctx = Depends(require("manage_in
 
 @router.get("/connections/{conn_id}/observed-stock")
 async def observed_stock(conn_id: str, limit: int = 200,
-                         ctx: Ctx = Depends(require("manage_integrations"))):
+                         ctx: Ctx = Depends(require("view_dashboard"))):
     """What a non-authoritative source thinks the stock is, beside what IDRAK holds.
 
     For comparison only: nothing here has been written to inventory_levels, and no
