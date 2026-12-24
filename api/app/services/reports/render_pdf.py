@@ -57,6 +57,15 @@ def ltr_dates(s: str, rtl: bool) -> str:
     return re.sub(r"\d{4}-\d\d-\d\d(?: – \d{4}-\d\d-\d\d)?", lambda m: ltr(m[0], rtl), s)
 
 
+def signed(s: str, rtl: bool) -> str:
+    """A minus belongs in front of its number, also in an Arabic line."""
+    return re.sub(r"^[−-]\d[\d,.]*%?", lambda m: ltr(m[0], rtl), s)
+
+
+def shown(v, fmt, locale: str = "en", decimals: int | None = None) -> str:
+    return signed(fmt_value(v, fmt, locale, decimals), locale == "ar")
+
+
 TABLE_START = 22      # a table's header row and its first rows
 
 
@@ -268,7 +277,7 @@ class ReportPDF(FPDF):
                 else:
                     self.set_font("plex", "B", 13)
                     self.set_text_color(*INK)
-                    self.cell(box_w - 6, 6, fmt_value(k.value, k.fmt, self.locale), align=self._start())
+                    self.cell(box_w - 6, 6, shown(k.value, k.fmt, self.locale), align=self._start())
                     self.set_xy(x + 2.5, y + 12.6)
                     if k.delta is not None:
                         good = (k.delta < 0) if k.inverse else (k.delta >= 0)
@@ -330,14 +339,14 @@ class ReportPDF(FPDF):
     def _cell_text(self, row: dict, col) -> str:
         v = row.get(col.key)
         if isinstance(v, dict) and ("en" in v or "ar" in v):
-            return pick(v, self.locale)
+            return signed(pick(v, self.locale), self.rtl)
         if v is None:
             return "—"
         if col.fmt == "date":
             return ltr(str(v), self.rtl)
         if col.fmt == "text":
             return str(v)
-        return fmt_value(v, col.fmt, self.locale, col.decimals)
+        return shown(v, col.fmt, self.locale, col.decimals)
 
     def _column_widths(self, cols) -> list[float]:
         """Text columns get the room; a number column never needs 40mm, and a
@@ -434,7 +443,7 @@ class ReportPDF(FPDF):
         self.set_xy(x0, top - 4)
         self.set_font("plex", "", 6.2)
         self.set_text_color(*INK3)
-        self.cell(w, 3, fmt_value(hi, "money0", self.locale), align="R")
+        self.cell(w, 3, shown(hi, "money0", self.locale), align="R")
 
     def _hbar_chart(self, chart: Chart, x0: float, y0: float, w: float) -> None:
         data = chart.series[0]["data"]
@@ -472,10 +481,10 @@ class ReportPDF(FPDF):
             self.set_text_color(*INK2)
             if self.rtl:
                 self.set_xy(MARGIN, y)
-                self.cell(value_w, row_h, fmt_value(v, fmt, self.locale), align="L")
+                self.cell(value_w, row_h, shown(v, fmt, self.locale), align="L")
             else:
                 self.set_xy(MARGIN + label_w + 2 + bar_w + 2, y)
-                self.cell(value_w, row_h, fmt_value(v, fmt, self.locale), align="R")
+                self.cell(value_w, row_h, shown(v, fmt, self.locale), align="R")
             self.set_xy(MARGIN, y + row_h)
         self.ln(2)
 
@@ -517,7 +526,7 @@ class ReportPDF(FPDF):
             self.set_xy(lx + 4, ly)
             self.set_font("plex", "", 7.4)
             self.set_text_color(*INK2)
-            self.cell(lw - 4, 4.4, f"{lbl} — {fmt_value(v, fmt, self.locale)} "
+            self.cell(lw - 4, 4.4, f"{lbl} — {shown(v, fmt, self.locale)} "
                                    f"({100 * abs(v) / total:.0f}%)", align="L")
             ly += 5.0
         self.set_xy(MARGIN, max(cy + r_out + 4, ly) + 2)
@@ -549,7 +558,7 @@ class ReportPDF(FPDF):
             amount = f.get("amount")
             if amount is not None:
                 basis = pick(f.get("basis") or {}, self.locale)
-                title = f"{title} — {fmt_value(amount, 'money0', self.locale)} ({basis})"
+                title = f"{title} — {shown(amount, 'money0', self.locale)} ({basis})"
             self.multi_cell(CONTENT_W, 4.6, f"{i}. {title}", align=self._start(),
                             new_x=XPos.LMARGIN, new_y=YPos.NEXT)
             self.paragraph(pick(f.get("body") or {}, self.locale), 7.8, INK2, space=1.6)

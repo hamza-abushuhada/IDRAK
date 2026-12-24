@@ -6,7 +6,7 @@ import { useLocale, useTx } from "@/i18n";
 import { date, dateTime } from "@/lib/format";
 import { Badge, Button, Card, Skeleton } from "@/components/ui";
 import { Delta } from "@/components/app/kit";
-import { formatValue, isolate, isTxt, pick } from "./format";
+import { formatValue, isolate, isolateDates, pick } from "./format";
 import type { Col, ReportDoc, Row, Section, Table as TableSpec } from "./types";
 
 // ECharts is the heaviest thing on this page by far, and a report of tables
@@ -128,7 +128,7 @@ function SectionBlock({ section, onPage }: { section: Section; onPage?: (page: n
   return (
     <section className="report-block mt-8">
       <H>{pick(section.title, locale)}</H>
-      {section.note && <p className="mb-3 max-w-3xl text-[12.5px] leading-relaxed text-ink-3">{pick(section.note, locale)}</p>}
+      {section.note && <p className="mb-3 max-w-3xl text-[12.5px] leading-relaxed text-ink-3">{isolateDates(pick(section.note, locale))}</p>}
 
       {section.chart && (
         <Suspense fallback={<Skeleton className="h-[260px] w-full" />}>
@@ -164,7 +164,6 @@ function SectionBlock({ section, onPage }: { section: Section; onPage?: (page: n
 
 function cellContent(row: Row, col: Col, locale: "ar" | "en") {
   const v = row[col.key];
-  if (isTxt(v)) return pick(v, locale);
   if (col.format === "date" && typeof v === "string") return isolate(date(v, locale));
   return formatValue(v, col.format, locale, col.decimals);
 }

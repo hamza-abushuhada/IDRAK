@@ -1,5 +1,15 @@
 export type Loc = "ar" | "en";
 
+/**
+ * Keep the sign in front of its number. In an Arabic line the bidi algorithm
+ * moves a leading minus to the far side ("86.6%−"); a left-to-right isolate
+ * around the sign and its digits holds them together. Same as `signed` in the
+ * API's render_pdf.py.
+ */
+export function signed(s: string): string {
+  return s.replace(/^[+−-](?:JD )?\d[\d,.]*[KMB]?%?/, (m) => `\u2066${m}\u2069`);
+}
+
 export function jd(v: number | null | undefined, locale: Loc = "en", opts: { compact?: boolean; decimals?: number } = {}) {
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
   const abs = Math.abs(v);
@@ -10,17 +20,17 @@ export function jd(v: number | null | undefined, locale: Loc = "en", opts: { com
     const d = opts.decimals ?? (abs >= 1000 ? 0 : abs >= 100 ? 1 : 3);
     s = new Intl.NumberFormat("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }).format(v);
   }
-  return locale === "ar" ? `${s} د.أ` : `JD ${s}`;
+  return locale === "ar" ? signed(`${s} د.أ`) : `JD ${s}`;
 }
 
 export function num(v: number | null | undefined, decimals = 0) {
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
-  return new Intl.NumberFormat("en-US", { maximumFractionDigits: decimals, minimumFractionDigits: 0 }).format(v);
+  return signed(new Intl.NumberFormat("en-US", { maximumFractionDigits: decimals, minimumFractionDigits: 0 }).format(v));
 }
 
 export function pct(v: number | null | undefined, decimals = 1) {
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
-  return `${v >= 0 ? "" : "−"}${Math.abs(v).toFixed(decimals)}%`;
+  return signed(`${v >= 0 ? "" : "−"}${Math.abs(v).toFixed(decimals)}%`);
 }
 
 export function delta(v: number | null | undefined) {

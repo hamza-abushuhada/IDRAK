@@ -5,7 +5,7 @@
 // `null` is an em dash, never a zero: a report that prints 0 for "we have no
 // record of this" is worse than one that admits it.
 
-import { jd, num, pct, type Loc } from "@/lib/format";
+import { jd, num, pct, signed, type Loc } from "@/lib/format";
 import type { Cell, Fmt, Txt } from "./types";
 
 export function isTxt(v: unknown): v is Txt {
@@ -26,7 +26,7 @@ export function pick(v: Txt | null | undefined, locale: Loc): string {
  */
 export function formatValue(v: Cell | undefined, fmt: Fmt, locale: Loc,
                             decimals?: number | null): string {
-  if (isTxt(v)) return pick(v, locale);
+  if (isTxt(v)) return signed(pick(v, locale));
   if (v === null || v === undefined || v === "") return "—";
   if (fmt === "text" || fmt === "date") return String(v);
   const n = typeof v === "number" ? v : Number(v);
@@ -55,4 +55,9 @@ export function formatValue(v: Cell | undefined, fmt: Fmt, locale: Loc,
  */
 export function isolate(s: string): string {
   return `\u2068${s}\u2069`;
+}
+
+/** The same for ISO dates inside a sentence: "Against 2026-12-23 – 2026-12-23." */
+export function isolateDates(s: string): string {
+  return s.replace(/\d{4}-\d\d-\d\d(?: – \d{4}-\d\d-\d\d)?/g, (m) => `\u2066${m}\u2069`);
 }

@@ -263,3 +263,15 @@ test('an owner comes back from Loyverse in the language they started in', async 
   assert.ok(callback.indexOf('returnInOwnLanguage("loyverse"') < callback.indexOf('takePending("loyverse")'));
   assert.match(code(wizard), /locale: tx\.locale \}, "loyverse"\)/);
 });
+
+test('in an Arabic line a minus stays in front of its number', async () => {
+  const f = await import('../src/lib/format.ts');
+  assert.equal(f.pct(-86.6), '\u2066−86.6%\u2069');
+  assert.equal(f.num(-3), '\u2066-3\u2069');
+  assert.equal(f.jd(-0.007, 'ar'), '\u2066-0.007\u2069 د.أ');
+  assert.equal(f.signed('+JD 12'), '\u2066+JD 12\u2069');
+  assert.equal(f.jd(-0.007, 'en'), 'JD -0.007');
+  assert.equal(f.pct(12.5), '12.5%');
+  assert.equal(f.num(1240), '1,240');
+  assert.match(code(read('components/reports/ReportView.tsx')), /isolateDates\(pick\(section\.note, locale\)\)/);
+});

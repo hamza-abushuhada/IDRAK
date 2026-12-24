@@ -6,7 +6,7 @@ import { RotateCcw } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { api, getOrgId } from "@/lib/api";
 import { useApiQuery } from "@/lib/useApi";
-import { jd, num, pct } from "@/lib/format";
+import { jd, num, pct, signed } from "@/lib/format";
 import { AskIdrak, ErrorBox, Money, Section, useName } from "@/components/app/kit";
 import { Button, Card, Field, Select, Skeleton, Spinner, Tabs } from "@/components/ui";
 import { useDebounced } from "@/components/insights/common";
@@ -173,7 +173,7 @@ function Result({ r, locale }: { r: SimResult; locale: "ar" | "en" }) {
         <p className="text-[13px] text-ink-2">{tx("Monthly profit would", "الربح الشهري رح")}</p>
         <p className={clsx("mt-1 font-serif text-[30px] leading-tight", same ? "text-ink" : dp >= 0 ? "text-olive" : "text-danger")}>
           {same ? tx("stay the same", "يضل نفسه") : <>{dp >= 0 ? tx("rise by ", "يزيد ") : tx("fall by ", "ينقص ")}<Money v={Math.abs(dp)} decimals={0} />
-            <span className="num ms-2 text-[16px]">({dpPct >= 0 ? "+" : "−"}{num(Math.abs(dpPct), 1)}%)</span></>}
+            <span className="num ms-2 text-[16px]">({signed(`${dpPct >= 0 ? "+" : "−"}${num(Math.abs(dpPct), 1)}%`)})</span></>}
         </p>
         {!same && (
           <p className="mt-1.5 text-[13px] text-ink-2">
@@ -203,7 +203,7 @@ function Result({ r, locale }: { r: SimResult; locale: "ar" | "en" }) {
                   <td className="num px-3 py-2.5 text-end text-ink-2">{fmt(a)}</td>
                   <td className="num px-3 py-2.5 text-end font-medium text-ink">{fmt(c)}</td>
                   <td className={clsx("num py-2.5 text-end", Math.abs(diff) < 0.05 ? "text-ink-3" : good ? "text-olive" : "text-danger")}>
-                    {Math.abs(diff) < 0.05 ? "—" : `${diff > 0 ? "+" : "−"}${row.money ? jd(Math.abs(diff), locale, { decimals: 0 }) : row.pctv ? `${num(Math.abs(diff), 1)} ${tx("pt", "نقطة")}` : num(Math.abs(diff))}`}
+                    {Math.abs(diff) < 0.05 ? "—" : signed(`${diff > 0 ? "+" : "−"}${row.money ? jd(Math.abs(diff), locale, { decimals: 0 }) : row.pctv ? `${num(Math.abs(diff), 1)} ${tx("pt", "نقطة")}` : num(Math.abs(diff))}`)}
                   </td>
                 </tr>
               );

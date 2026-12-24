@@ -377,6 +377,13 @@ class Exports(unittest.TestCase):
         self.assertEqual(render_pdf.ltr_dates(note, True), "مقارنة بـ \u20662026-10-20 – 2026-11-18\u2069.")
         self.assertEqual(render_pdf.ltr_dates(note, False), note)
 
+    def test_a_minus_stays_in_front_of_its_number_in_arabic(self):
+        self.assertEqual(render_pdf.shown(-86.6, "pct", "ar"), "\u2066−86.6%\u2069")
+        self.assertTrue(render_pdf.shown(-0.007, "money", "ar").startswith("\u2066-0.007\u2069 "))
+        self.assertEqual(render_pdf.shown(-86.6, "pct", "en"), "−86.6%")
+        self.assertEqual(render_pdf.shown(12.5, "pct", "ar"), "12.5%")
+        self.assertEqual(render_pdf.signed("Dates 500g - 2", True), "Dates 500g - 2")
+
     def test_one_day_is_not_one_days(self):
         self.assertEqual([B._ar_days(n) for n in (1, 2, 3, 10, 11, 30, 101, 103, 365)],
                          ["يوم واحد", "يومين", "3 أيام", "10 أيام", "11 يوماً", "30 يوماً", "101 يوم", "103 أيام", "365 يوماً"])
