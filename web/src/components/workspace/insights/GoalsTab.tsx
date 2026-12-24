@@ -50,7 +50,7 @@ export default function GoalsTab() {
       </div>
       {q.error ? <ErrorBox error={q.error} retry={() => q.refetch()} /> : (
         <div className="grid gap-5 lg:grid-cols-3">
-          <div data-basira="goals-list" className="space-y-5 lg:col-span-2">
+          <div data-basira="goals-list" className="min-w-0 space-y-5 lg:col-span-2">
             {!goals ? [0, 1].map((i) => <Card key={i} className="p-5"><Skeleton className="h-5 w-40" /><Skeleton className="mt-4 h-20 w-full" /></Card>) :
               !months.length ? <Card><Empty icon={<Target size={22} />} title={tx("No goals yet", "ما في أهداف لسّا")} body={tx("Add your first monthly target with the “New goal” form.", "ضيف أول هدف شهري من النموذج.")} /></Card> :
                 months.map(([m, gs]) => <MonthCard key={m} month={m} goals={gs} isCurrent={m === thisMonth} today={today} />)}

@@ -242,7 +242,7 @@ export default function ProductDetail() {
             screen with a product picker; here the product is already chosen, so
             the question it answers ("what would changing this price do?") sits
             next to the price you would change. Same POST /insights/simulate. */}
-        <div className="lg:col-span-3">
+        <div className="min-w-0 lg:col-span-3">
           <h2 className="mb-1 font-serif text-[20px] text-ink">{tx("Try a price change before you make it", "جرّب تغيير السعر قبل ما تعمله")}</h2>
           <p className="mb-4 max-w-2xl text-[13.5px] text-ink-2">
             {tx("What a price rise, a change in supplier cost or a discount would do to a month of this product's sales and profit.",

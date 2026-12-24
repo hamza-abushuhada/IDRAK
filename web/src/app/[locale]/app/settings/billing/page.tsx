@@ -78,7 +78,7 @@ export default function BillingPage() {
                         </span>
                       </div>
                       {m.max ? <ProgressBar value={pct} tone={pct >= 100 ? "terra" : pct >= 80 ? "saffron" : "olive"} /> : <div className="h-2 rounded-full bg-sand/60" />}
-                      {m.max && pct >= 100 ? <p className="mt-1 text-[12px] text-terra">{tx("Over the limit — consider the next plan up.", "تجاوزت الحد — فكّر بالباقة الأعلى.")}</p> : null}
+                      {m.max && pct >= 100 ? <p className="mt-1 text-[12px] text-terra">{pct > 100 ? tx("Over the limit — consider the next plan up.", "تجاوزت الحد — فكّر بالباقة الأعلى.") : tx("You've reached your plan's limit.", "وصلت لحد باقتك.")}</p> : null}
                     </li>
                   );
                 })}

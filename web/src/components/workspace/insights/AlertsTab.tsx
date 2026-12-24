@@ -58,7 +58,7 @@ export default function AlertsTab() {
       </div>
       {q.error ? <ErrorBox error={q.error} retry={() => q.refetch()} /> : (
         <div className="grid gap-5 lg:grid-cols-3">
-          <div data-basira="alerts-list" className="space-y-3 lg:col-span-2">
+          <div data-basira="alerts-list" className="min-w-0 space-y-3 lg:col-span-2">
             {!rules ? [0, 1, 2].map((i) => <Card key={i} className="p-5"><Skeleton className="h-5 w-48" /><Skeleton className="mt-3 h-4 w-72 max-w-full" /></Card>) :
               !rules.length ? <Card><Empty icon={<BellRing size={22} />} title={tx("No alert rules yet", "ما في تنبيهات لسّا")} body={tx("Start with “Items running low” — it's the one shop owners use most.", "ابدأ بـ«أصناف قرّبت تخلص» — هو أكثر واحد بيستعملوه أصحاب المحلات.")} /></Card> :
                 rules.map((r) => <RuleCard key={r.id} r={r} allowed={allowed} noPerm={noPerm} locale={locale} />)}

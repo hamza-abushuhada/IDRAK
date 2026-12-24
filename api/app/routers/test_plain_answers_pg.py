@@ -69,6 +69,20 @@ class NothingFoundIsNotNothingChecked(Shop):
         self.assertTrue((await R.leaks(ctx=user))["checked"])
 
 
+class ActivityLog(Shop):
+    async def test_checks_that_found_nothing_do_not_hide_what_people_did(self):
+        quiet = {"job": str(uuid.uuid4()), "trigger": "scheduled", "initial": False, "imported": 0, "updated": 0, "skipped": 4, "failed": 0}
+        add = "insert into audit_log(org_id,action,entity,details,created_at) values($1,$2,'x',$3,now()-make_interval(mins=>$4))"
+        await self.pool.execute(add, self.org, "branch.merged", {"from": "A"}, 5000)
+        for i in range(205):
+            await self.pool.execute(add, self.org, "pos.sync", quiet, i)
+        for i, loud in enumerate(({**quiet, "imported": 3}, {**quiet, "failed": 1}, {**quiet, "initial": True}, {**quiet, "trigger": "manual"})):
+            await self.pool.execute(add, self.org, "pos.sync", loud, 1000 + i)
+        rows = [r for r in await me.audit_log(ctx=self.ctx) if r["entity"] == "x"]
+        self.assertEqual([r["action"] for r in rows], ["pos.sync"] * 4 + ["branch.merged"])
+        self.assertEqual(await self.pool.fetchval("select count(*) from audit_log where org_id=$1 and entity='x'", self.org), 210)
+
+
 class SupplierTerms(Shop):
     async def test_only_terms_somebody_gave_are_shown(self):
         add = "insert into suppliers(org_id,name) values($1,$2) returning id"

@@ -78,7 +78,7 @@ export default function CustomersOverviewTab({ onOpenTab }: { onOpenTab: (t: "cu
             )}
         </Section>
 
-        <div className="space-y-5 lg:col-span-3">
+        <div className="min-w-0 space-y-5 lg:col-span-3">
           <Section bodyClass="p-0" title={tx("Call these first", "اتصل فيهم أول")}
             subtitle={tx("Regulars who stopped coming, biggest spenders first", "زبائن دايمين بطّلوا ييجوا، الأكثر صرفاً أول")}
             action={<Button size="sm" variant="ghost" onClick={() => onOpenTab("insights")}>{tx("Win them back", "رجّعهم")}<Arrow size={13} /></Button>}>

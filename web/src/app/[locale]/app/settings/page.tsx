@@ -40,7 +40,7 @@ export default function SettingsPage() {
         <div className="grid gap-5 lg:grid-cols-3"><Skeleton className="h-[460px] lg:col-span-2" /><Skeleton className="h-[300px]" /></div>
       ) : (
         <div className="grid gap-5 lg:grid-cols-3">
-          <div className="space-y-5 lg:col-span-2">
+          <div className="min-w-0 space-y-5 lg:col-span-2">
             <BusinessForm org={org} owner={owner} />
           </div>
           <div className="space-y-5">

@@ -90,8 +90,8 @@ export default function TeamPage() {
 
       {error ? <ErrorBox error={error} retry={refetch} /> : (
         <div className="grid gap-5 lg:grid-cols-3">
-          <div className="space-y-5 lg:col-span-2">
-            <Section id="members-list" title={tx("Members", "الأعضاء")} subtitle={data ? tx(`${data.members.length} people`, `${data.members.length} أشخاص`) : " "} bodyClass="p-0">
+          <div className="min-w-0 space-y-5 lg:col-span-2">
+            <Section id="members-list" title={tx("Members", "الأعضاء")} subtitle={data ? tx(data.members.length === 1 ? "1 person" : `${data.members.length} people`, `عدد الأعضاء: ${data.members.length}`) : " "} bodyClass="p-0">
               <Table<Member> rows={data?.members} cols={cols} empty={tx("Just you so far.", "لحد هلّق إنت بس.")} />
             </Section>
 

@@ -350,5 +350,11 @@ async def read_all(ctx: Ctx = Depends(org_ctx)):
 
 @router.get("/audit")
 async def audit_log(ctx: Ctx = Depends(require("view_audit"))):
+    # A connected till is checked every few minutes. Each check stays on record, but one that
+    # changed nothing and failed nothing is not listed: within a day they filled all 200 rows
+    # and no action by a person was left to see.
     return await db.fetch("""select a.*, p.full_name from audit_log a left join profiles p on p.id=a.user_id
-                             where a.org_id=$1 order by a.created_at desc limit 200""", ctx.org_id)
+                             where a.org_id=$1 and not (
+                                 a.user_id is null and a.action='pos.sync' and a.details->>'trigger'='scheduled'
+                                 and not exists (select 1 from jsonb_each_text(a.details) d where d.key<>'skipped' and d.value ~ '^([1-9][0-9]*|true)$'))
+                             order by a.created_at desc limit 200""", ctx.org_id)

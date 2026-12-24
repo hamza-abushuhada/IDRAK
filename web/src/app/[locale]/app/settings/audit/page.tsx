@@ -105,7 +105,7 @@ export default function AuditPage() {
       <PageHeader
         eyebrow={tx("Admin · Settings", "الإدارة · الإعدادات")}
         title={tx("Audit log", "سجل النشاط")}
-        subtitle={tx("Who changed what, and when — the last 200 actions.", "مين غيّر شو، وإمتى — آخر 200 إجراء.")}
+        subtitle={tx("Who changed what, and when — the last 200 actions. Automatic checks that found nothing new are left out.", "مين غيّر شو، وإمتى — آخر 200 إجراء. الفحوصات التلقائية اللي ما لقت إشي جديد مش معروضة.")}
         actions={<AskIdrak q={tx("Summarise what changed in my business settings and prices this week.", "لخّصلي شو تغيّر بإعدادات المشروع والأسعار هالأسبوع.")} />}
       />
       <SettingsNav />

@@ -119,7 +119,7 @@ export default function InsightsOverviewTab({ onOpenTab }: { onOpenTab: (t: Insi
             )}
         </Section>
 
-        <div className="space-y-5 lg:col-span-2">
+        <div className="min-w-0 space-y-5 lg:col-span-2">
           <Section title={tx("This month's pace", "وتيرة هالشهر")}
             subtitle={tx("Revenue against target, per branch", "المبيعات مقابل الهدف، لكل فرع")}
             action={<Button size="sm" variant="ghost" onClick={() => onOpenTab("goals")}>{tx("Goals", "الأهداف")}<Arrow size={13} /></Button>}>
