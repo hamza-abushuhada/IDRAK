@@ -21,7 +21,7 @@ from ..cleaning import engine
 from ..cleaning import parsers as cleaning_parsers
 from ..cleaning.arabic import PAYMENT_LOOKUP, match_key, place_key
 from ..cleaning.context import KIND_ALIAS, load_context
-from ..cleaning import learning, referee, safety
+from ..cleaning import learning, receipt_tax, referee, safety
 from ..cleaning import sector as SEC
 from ..cleaning.fields import (ENTITIES, ENTITY_KEY, ENTITY_LABELS, FIELDS, LABELS, LINE_ATTRS, NEEDS, SALE_ATTRS, auto_map,
                                entity_state, field_signature, kind_of, remembered_entity)
@@ -1165,6 +1165,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
     # المرتجعات (كمية سالبة) لا تُستورد: قيمتها سالبة وتقلب الإيراد والربح،
     # والمحل يحتاج يشوفها بحسابه على حدة. نعدّها ونبلّغ عنها بصراحة.
     returns = {"lines": 0, "invoices": 0, "value": Decimal("0")}
+    taxed = {"receipts": 0, "value": Decimal("0"), "unread": 0, "unread_sample": []}
     # الصفوف المتخطّاة: لا نرفض الملف، نجمعها ونعرضها للمستخدم.
     skipped: list[dict] = []
 
@@ -1516,6 +1517,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
 
         if entity == "sales":
             sale_recs, item_recs = [], []
+            tax_docs: list[tuple[int, receipt_tax.Receipt]] = []  # (place in sale_recs, its tax as written)
             # Sector columns (size, colour, batch, order type...) kept with the line / the invoice.
             attr_recs: list[tuple] = []  # (kind, id, attributes as json)
 
@@ -1624,6 +1626,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                         new_custs[cust][2] = sold.date()
                     items, subtotal = [], Decimal("0")
                     ret_items, ret_total = [], Decimal("0")
+                    tax_lines, ret_tax_lines = [], []
                     disc_lines, has_pct = Decimal("0"), False
                     for _ri, r in lines:
                         name = item_name(r)
@@ -1646,6 +1649,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                             ret_items.append((rpid, Decimal(str(rq)), rprice, rcost, rlt, Decimal("0"),
                                               {k: g(r, k) for k in LINE_ATTRS if g(r, k)}))
                             ret_total += rlt
+                            ret_tax_lines.append(receipt_tax.Line(rlt, g(r, "tax"), _money(g(r, "total"))))
                             continue
                         if not name or q is None or q <= 0 or q > 200:
                             if name and q:
@@ -1679,6 +1683,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                 d_amt = _money(d_raw) or Decimal("0")
                         disc_lines += d_amt
                         subtotal += lt
+                        tax_lines.append(receipt_tax.Line(lt, g(r, "tax"), _money(g(r, "total"))))
                         items.append((pid, Decimal(str(q)), price, cost, lt, d_amt, {k: g(r, k) for k in LINE_ATTRS if g(r, k)}))
                     if not items and not ret_items:
                         continue
@@ -1693,6 +1698,8 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                         stats["payment_other"] = stats.get("payment_other", 0) + 1
                     if ret_items:
                         rid = uuid.uuid4()
+                        if receipt_tax.has_tax(ret_tax_lines):
+                            tax_docs.append((len(sale_recs), receipt_tax.Receipt(ret_total, ret_tax_lines, bool(items))))
                         sale_recs.append((rid, uuid.UUID(str(ctx.org_id)), br, emp, cust, inv, sold, ret_total, Decimal("0"),
                                           Decimal("0"), ret_total, pm, "returned", upload_id))
                         item_recs.extend(_line_recs(rid, ret_items))
@@ -1706,9 +1713,10 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                     sid = uuid.uuid4()
                     # لو الملف يحمل نسباً، مجموع خصومات البنود هو خصم الفاتورة.
                     discount = disc_lines if has_pct else (_money(g(r0, "discount") or 0) or Decimal("0"))
-                    net_subtotal, tax, total = subtotal, Decimal("0"), subtotal - discount
-                    sale_recs.append((sid, uuid.UUID(str(ctx.org_id)), br, emp, cust, inv, sold, net_subtotal, discount, tax,
-                                      total, pm, "completed", upload_id))
+                    if receipt_tax.has_tax(tax_lines):
+                        tax_docs.append((len(sale_recs), receipt_tax.Receipt(subtotal - discount, tax_lines, bool(ret_items))))
+                    sale_recs.append((sid, uuid.UUID(str(ctx.org_id)), br, emp, cust, inv, sold, subtotal, discount, Decimal("0"),
+                                      subtotal - discount, pm, "completed", upload_id))
                     item_recs.extend(_line_recs(sid, items))
                     if sale_attrs:
                         attr_recs.append(("sale", sid, json.dumps(sale_attrs, ensure_ascii=False)))
@@ -1717,6 +1725,26 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                 except SkippedRow as exc:
                     _skip(exc.row_index if exc.row_index is not None else ri0, r0, exc.reason, exc.reason_ar)
                     continue
+            # The tax the file wrote, once every receipt has been read: whether prices hold
+            # their tax is the file's habit, and a clear receipt settles an unclear one. Tax
+            # inside the price stays inside the total; tax added at the till is added to it.
+            # Net sales are total - tax either way (services/salesnet.py).
+            for (at, _doc), found in zip(tax_docs, receipt_tax.read([doc for _at, doc in tax_docs])):
+                rec = list(sale_recs[at])
+                if found is None:
+                    taxed["unread"] += 1
+                    if len(taxed["unread_sample"]) < 20:
+                        taxed["unread_sample"].append(rec[5])
+                    continue
+                tax, how = found
+                rec[9] = tax
+                if how == "added":
+                    rec[10] += tax
+                    if rec[12] == "returned":
+                        returns["value"] += tax
+                sale_recs[at] = tuple(rec)
+                taxed["receipts"] += 1
+                taxed["value"] += -tax if rec[12] == "returned" else tax
             await flush_products()
             if new_custs:
                 # Before the sales that point at them. upload_id: deleting the file removes them too.
@@ -2025,6 +2053,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
                                  "employees_created": employees_created, "categories_created": categories_created,
                                  "employee_ids_created": employee_ids, "category_ids_created": category_ids,
                                  "branch_ids_created": branch_ids,
+                                 "tax": {**taxed, "value": float(taxed["value"])},
                                  "returns": {"lines": returns["lines"], "invoices": returns["invoices"],
                                              "value": float(returns["value"]), "imported": True}}, score_after)
         await c.execute("update uploads set status='imported', imported_rows=$2, health_after=$3 where id=$1",
@@ -2044,6 +2073,7 @@ async def apply_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
             "branches_created": branches_created,
             "employees_created": employees_created,
             "categories_created": categories_created,
+            "tax": {**taxed, "value": float(taxed["value"])},
             "returns": {"lines": returns["lines"], "invoices": returns["invoices"],
                         "value": float(returns["value"]), "imported": True}}
 
