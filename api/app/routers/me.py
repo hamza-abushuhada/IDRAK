@@ -316,6 +316,10 @@ async def accept_invite(token: str, user: User = Depends(current_user)):
             raise HTTPException(400, {"en": "Can't demote the last owner", "ar": "ما بصير تغيّر دور آخر مالك."})
         await c.execute("insert into memberships(org_id,user_id,role) values($1,$2,$3) on conflict (org_id,user_id) do update set role=excluded.role", inv["org_id"], user.id, inv["role"])
         await c.execute("update invitations set status='accepted' where id=$1", inv["id"])
+        # One person, one way in: another invitation left open would let somebody back in after
+        # they were removed, or give back a role that was taken from them.
+        await c.execute("""update invitations set status='revoked'
+                           where org_id=$1 and status='pending' and lower(trim(email))=lower(trim($2))""", inv["org_id"], inv["email"])
     db.cache_evict(("member", str(user.id), str(inv["org_id"])))
     await db.audit(inv["org_id"], user.id, "team.joined", "membership", user.id, {"role": inv["role"]})
     return {"org_id": inv["org_id"]}

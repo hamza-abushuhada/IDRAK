@@ -5,6 +5,7 @@ import { useRouter } from "@/lib/router";
 import { Suspense, useState } from "react";
 import { useLocale, useTx } from "@/i18n";
 import { supabase } from "@/lib/supabase";
+import { inviteIn, localPath } from "@/lib/invite";
 import { Button, Field, Input } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import GoogleButton, { OrDivider } from "@/components/GoogleButton";
@@ -29,8 +30,9 @@ function LoginInner() {
   const tx = useTx();
   const router = useRouter();
   const params = useSearchParams();
-  const next = params.get("next") || `/${locale}/app`;
-  const [email, setEmail] = useState("");
+  const back = localPath(params.get("next"));
+  const next = back || `/${locale}/app`;
+  const [email, setEmail] = useState(params.get("email") || "");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [magicSent, setMagicSent] = useState(false);
@@ -41,13 +43,13 @@ function LoginInner() {
     const { error } = await supabase().auth.signInWithPassword({ email: em, password: pw });
     setLoading(false);
     if (error) return toast(tx("Couldn't sign in", "ما زبط تسجيل الدخول"), error.message, "error");
-    router.replace(next.startsWith("/") ? next : `/${locale}/app`);
+    router.replace(next);
   }
 
   async function magic() {
     if (!email) return toast(tx("Enter your email first", "اكتب إيميلك أول"), undefined, "info");
     setLoading(true);
-    const { error } = await supabase().auth.signInWithOtp({ email, options: { emailRedirectTo: `${window.location.origin}/${locale}/app`, shouldCreateUser: false } });
+    const { error } = await supabase().auth.signInWithOtp({ email, options: { emailRedirectTo: `${window.location.origin}${inviteIn(back) ? back : `/${locale}/app`}`, shouldCreateUser: false } });
     setLoading(false);
     if (error) return toast(tx("Couldn't send the link", "ما قدرنا نبعث الرابط"), error.message, "error");
     setMagicSent(true);
@@ -69,7 +71,7 @@ function LoginInner() {
         {magicSent && <p className="rounded-lg bg-olive-soft px-3 py-2 text-sm text-olive">{tx("Check your inbox for the sign-in link.", "شيّك إيميلك، بعتنالك رابط الدخول.")}</p>}
         <Button type="submit" size="lg" className="w-full" loading={loading}>{tx("Sign in", "تسجيل الدخول")}</Button>
       </form>
-      <p className="mt-6 text-center text-sm text-ink-2">{tx("New to Idrak?", "جديد على إدراك؟")} <Link href={`/${locale}/signup`} className="font-medium text-terra">{tx("Create an account", "أنشئ حساب")}</Link></p>
+      <p className="mt-6 text-center text-sm text-ink-2">{tx("New to Idrak?", "جديد على إدراك؟")} <Link href={`/${locale}/signup${back && inviteIn(back) ? `?${new URLSearchParams({ ...(params.get("email") && { email: params.get("email")! }), next: back })}` : ""}`} className="font-medium text-terra">{tx("Create an account", "أنشئ حساب")}</Link></p>
 
       {DEMO_ENABLED && (
       <div className="mt-10 rounded-2xl border border-dashed border-sand-2 p-4">

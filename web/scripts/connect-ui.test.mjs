@@ -373,6 +373,40 @@ test('a tab never asks the server as another account than the one it shows', asy
   releaseTab();
 });
 
+test('an invitation leads an account back to itself, and nowhere outside the site', async () => {
+  const { localPath, inviteIn, registeredFrom, inviteState, sameEmail } = await import('../src/lib/invite.ts');
+  const token = 'AbcDef-123_example-token';
+  assert.equal(localPath(`/en/invite/${token}`), `/en/invite/${token}`);
+  assert.equal(localPath('/ar/app?a=1#b'), '/ar/app?a=1#b');
+  for (const bad of [null, '', 'https://evil.example/en', '//evil.example', '/\\evil.example', '/\t/evil.example', '/.//evil.example', 'javascript:alert(1)'])
+    assert.equal(localPath(bad), null, String(bad));
+  assert.equal(inviteIn(`/en/invite/${token}`), token);
+  for (const other of [null, '/en/app', `/en/invite/${token}/x`, `/en/invite/${token}?x=1`, '/en/invite/short', '/en/invite/..%2F..%2Fapp-somewhere'])
+    assert.equal(inviteIn(other), null, String(other));
+  assert.equal(registeredFrom({ invite: token }), token);
+  for (const meta of [undefined, {}, { invite: 5 }, { invite: '../app/settings/billing' }]) assert.equal(registeredFrom(meta), null);
+  const later = '2027-01-01T00:00:00Z', now = Date.parse('2026-12-25T00:00:00Z');
+  assert.equal(inviteState({ status: 'pending', expires_at: later }, now), 'open');
+  assert.equal(inviteState({ status: 'pending', expires_at: '2026-12-24T00:00:00Z' }, now), 'expired');
+  assert.equal(inviteState({ status: 'revoked', expires_at: later }, now), 'revoked');
+  assert.equal(inviteState({ status: 'accepted', expires_at: later }, now), 'accepted');
+  assert.ok(sameEmail(' Sara@Example.org', 'sara@example.org') && !sameEmail('sara@example.org', 'sara@example.com'));
+});
+
+test('only the invited address is offered Accept, and registering from an invitation returns to it', () => {
+  const page = code(read('app/[locale]/invite/[token]/page.tsx')), signup = code(read('app/[locale]/(auth)/signup/page.tsx'));
+  const login = code(read('app/[locale]/(auth)/login/page.tsx')), onboarding = code(read('app/[locale]/onboarding/page.tsx'));
+  assert.match(page, /sameEmail\(account, found\.email\) \? \([\s\S]{0,160}onClick=\{accept\}/);
+  assert.equal(page.match(/onClick=\{accept\}/g).length, 1);
+  assert.match(page, /onAuthStateChange\(/);
+  assert.match(page, /signOut\(\{ scope: "local" \}\)/);          // other devices stay signed in
+  assert.match(signup, /emailRedirectTo: `\$\{window\.location\.origin\}\$\{invite \? next :/);
+  assert.match(signup, /\.\.\.\(invite && \{ invite \}\)/);
+  assert.match(login, /inviteIn\(back\) \? back :/);
+  assert.match(onboarding, /registeredFrom\([\s\S]*inviteState\(i\) === "open"[\s\S]*\/invite\/\$\{token\}/);
+  for (const f of [signup, login, code(read('components/GoogleButton.tsx'))]) assert.doesNotMatch(f, /startsWith\("\/"\)/);   // one rule, in one place
+});
+
 test('every request is held to its tab, and a changed account, business or role is not shown old figures', () => {
   const api = code(read('lib/api.ts')), session = code(read('components/app/session.tsx'));
   const order = ['getOrgId()', 'auth.getSession()', 'throw new ApiError(0, "network")', 'if (!stillOurs(', 'h.set("Authorization"'].map((x) => api.indexOf(x, api.indexOf('async function headers')));

@@ -5,9 +5,10 @@ import clsx from "clsx";
 import { Check, Plus, Trash2 } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { supabase } from "@/lib/supabase";
-import { api, setOrgId } from "@/lib/api";
+import { api, ApiError, publicApi, setOrgId } from "@/lib/api";
+import { type Invitation, inviteState, registeredFrom } from "@/lib/invite";
 import { Logo } from "@/components/Logo";
-import { Button, Card, Field, Input, Select } from "@/components/ui";
+import { Button, Card, Field, Input, Select, Spinner } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 
 const INDUSTRIES = [
@@ -24,6 +25,7 @@ export default function Onboarding() {
   const locale = useLocale();
   const tx = useTx();
   const router = useRouter();
+  const [ready, setReady] = useState(false);
   const [step, setStep] = useState(0);
   const [loading, setLoading] = useState(false);
   const [name, setName] = useState("");
@@ -34,7 +36,14 @@ export default function Onboarding() {
   const [branches, setBranches] = useState([{ name: "", name_ar: "", area: "" }]);
 
   useEffect(() => {
-    supabase().auth.getSession().then(({ data }) => { if (!data.session) router.replace(`/${locale}/login?next=/${locale}/onboarding`); });
+    supabase().auth.getSession().then(({ data }) => {
+      if (!data.session) return router.replace(`/${locale}/login?next=/${locale}/onboarding`);
+      // Somebody who registered from an invitation came to join that business, not to make one.
+      const token = registeredFrom(data.session.user.user_metadata);
+      if (!token || new URLSearchParams(window.location.search).has("new")) return setReady(true);
+      publicApi<Invitation>(`/invitations/${token}`).then((i) => inviteState(i) === "open", (e) => !(e instanceof ApiError && e.status === 404))
+        .then((waiting) => { if (waiting) router.replace(`/${locale}/invite/${token}`); else setReady(true); });
+    });
   }, [locale, router]);
 
   async function create(then: "upload" | "app") {
@@ -64,6 +73,7 @@ export default function Onboarding() {
   }
 
   const steps = [tx("Your business", "مشروعك"), tx("Branches", "الفروع"), tx("Start", "البداية")];
+  if (!ready) return <div className="grain grid min-h-dvh place-items-center bg-paper"><Spinner /></div>;
   return (
     <div className="grain min-h-dvh bg-paper px-5 py-8">
       <div className="mx-auto max-w-2xl">

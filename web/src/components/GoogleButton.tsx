@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { supabase } from "@/lib/supabase";
+import { localPath } from "@/lib/invite";
 import { toast } from "@/components/ui/toast";
 
 export default function GoogleButton({ next }: { next?: string }) {
@@ -11,7 +12,7 @@ export default function GoogleButton({ next }: { next?: string }) {
   const [loading, setLoading] = useState(false);
   async function go() {
     setLoading(true);
-    const target = next && next.startsWith("/") ? next : `/${locale}/app`;
+    const target = localPath(next) || `/${locale}/app`;
     const { error } = await supabase().auth.signInWithOAuth({
       provider: "google",
       options: { redirectTo: `${window.location.origin}${target}`, queryParams: { prompt: "select_account" } },

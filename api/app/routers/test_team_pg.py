@@ -69,6 +69,33 @@ class Team(Members):
         self.assertEqual(await self.role_of(sara), "accountant")
         self.assertEqual((await self.ask("POST", f"/invitations/{token}/accept", sara)).status_code, 404)  # once only
 
+    async def test_joining_closes_the_other_invitations_of_that_person_and_nobody_elses(self):
+        sara = await self.person("sara@example.org")
+        first, second = await self.invite("sara@example.org", "manager"), await self.invite("Sara@example.org", "cashier")
+        omars = await self.invite("omar@example.org", "cashier")
+        elsewhere = uuid.uuid4().hex
+        await self.pool.execute("insert into invitations(org_id,email,role,token) values($1,'sara@example.org','cashier',$2)", uuid.UUID(self.other), elsewhere)
+        self.assertEqual((await self.ask("POST", f"/invitations/{second}/accept", sara)).status_code, 200)
+        self.assertEqual((await self.ask("POST", f"/invitations/{first}/accept", sara)).status_code, 404)   # no way up to manager
+        self.assertEqual(await self.role_of(sara), "cashier")
+        self.assertEqual(await self.pool.fetchval("select count(*) from memberships where org_id=$1 and user_id=$2", self.org, uuid.UUID(sara.id)), 1)
+        state = {t: await self.pool.fetchval("select status from invitations where token=$1", t) for t in (first, second, omars, elsewhere)}
+        self.assertEqual(list(state.values()), ["revoked", "accepted", "pending", "pending"])
+        seat = await self.pool.fetchval("select id from memberships where org_id=$1 and user_id=$2", self.org, uuid.UUID(sara.id))
+        self.assertEqual((await self.ask("DELETE", f"/team/{seat}")).status_code, 200)
+        self.assertEqual((await self.ask("POST", f"/invitations/{first}/accept", sara)).status_code, 404)   # removed is removed
+        self.assertIsNone(await self.role_of(sara))
+
+    async def test_a_refused_invitation_stays_open_for_the_person_it_was_sent_to(self):
+        token = await self.invite("new@example.org", "cashier")
+        somebody = await self.person("somebody@example.org")
+        self.assertEqual((await self.ask("POST", f"/invitations/{token}/accept", somebody)).status_code, 403)
+        self.assertEqual((await self.ask("GET", f"/invitations/{token}")).json()["status"], "pending")
+        new = await self.person("new@example.org")                       # registers only afterwards
+        self.assertEqual((await self.ask("POST", f"/invitations/{token}/accept", new)).status_code, 200)
+        self.assertEqual(await self.role_of(new), "cashier")
+        self.assertEqual(await self.pool.fetchval("select count(*) from memberships where user_id=$1", uuid.UUID(new.id)), 1)
+
     async def test_a_link_is_no_use_to_anybody_else_or_after_it_is_withdrawn(self):
         sara, omar = await self.person("sara@example.org"), await self.person("omar@example.org")
         token = await self.invite("sara@example.org", "manager")
