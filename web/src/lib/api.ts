@@ -1,14 +1,12 @@
 "use client";
 import { supabase } from "./supabase";
+import { keepOrg, orgOfTab, stillOurs, wasDenied } from "./tab";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
-const ORG_KEY = "basira_org";
-export const getOrgId = () => (typeof window === "undefined" ? null : localStorage.getItem(ORG_KEY));
+export const getOrgId = () => (typeof window === "undefined" ? null : orgOfTab(sessionStorage, localStorage));
 export const setOrgId = (id: string | null) => {
-  if (typeof window === "undefined") return;
-  if (id) localStorage.setItem(ORG_KEY, id);
-  else localStorage.removeItem(ORG_KEY);
+  if (typeof window !== "undefined") keepOrg(id, sessionStorage, localStorage);
 };
 
 export class ApiError extends Error {
@@ -23,6 +21,7 @@ export function inPageLanguage(m: { en: string; ar: string }): string {
 
 // استخراج موحّد لرسالة الخطأ من استجابة فاشلة (كان مكرّراً في 4 دوال).
 async function errorFromResponse(res: Response): Promise<ApiError> {
+  if (res.status === 403) wasDenied();
   let msg: unknown = res.statusText;
   try { const j = await res.json(); msg = j.detail || msg; } catch {}
   if (msg && typeof msg === "object" && "en" in msg && "ar" in msg) msg = inPageLanguage(msg as { en: string; ar: string });
@@ -31,9 +30,13 @@ async function errorFromResponse(res: Response): Promise<ApiError> {
 
 async function headers(extra?: HeadersInit, json = true): Promise<Headers> {
   const h = new Headers(extra);
-  const { data } = await supabase().auth.getSession();
+  const org = getOrgId(); // before any wait: the business on screen when this was asked
+  const { data, error } = await supabase().auth.getSession();
+  // A sign-in that could not be renewed for want of a connection is not a sign-out.
+  if (!data.session && error) throw new ApiError(0, "network");
+  if (!stillOurs(data.session?.user.id ?? null)) throw new ApiError(401, inPageLanguage({
+    en: "This browser is signed in to another account now.", ar: "هاد المتصفح صار داخل بحساب تاني." }));
   if (data.session) h.set("Authorization", `Bearer ${data.session.access_token}`);
-  const org = getOrgId();
   if (org) h.set("X-Org-Id", org);
   if (json && !h.has("Content-Type")) h.set("Content-Type", "application/json");
   return h;

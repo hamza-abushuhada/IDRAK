@@ -32,6 +32,7 @@ type S = {
   ask: (q: string) => void;
   takePending: () => string | null;
   reset: () => void;
+  forget: () => void;
   send: (q: string, opts: SendOpts) => Promise<void>;
   stop: (label: string) => void;
   load: (id: string) => Promise<void>;
@@ -93,6 +94,8 @@ export const useAssistant = create<S>((set, get) => {
     ask: (q) => set({ pending: q }),
     takePending: () => { const p = get().pending; set({ pending: null }); return p; },
     reset: () => { if (!get().busy) set({ msgs: [], sessionId: null }); },
+    // Another account, business or role: what was said belongs to the one before.
+    forget: () => { abort?.abort(); set({ msgs: [], sessionId: null, pending: null }); },
     async send(text, { locale, thinking, network }) {
       const q = text.trim();
       if (!q || get().busy) return;

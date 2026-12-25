@@ -111,10 +111,10 @@ test('the Team page names every area a cashier has, in both languages', () => {
     /لوحة التحكم والمبيعات والأصناف والمخزون والزبائن/, /بلا تكاليف ولا أرباح/]) assert.match(role, words);
 });
 
-test('changing business starts every screen again, so no figure is carried across', () => {
+test('changing business or role starts every screen again, so no figure is carried across', () => {
   const mains = code(read('components/app/AppShell.tsx')).match(/<main\b[^>]*>/g);
   assert.ok(mains?.length);
-  for (const main of mains) assert.match(main, /key=\{org\.id\}/);
+  for (const main of mains) assert.match(main, /key=\{`\$\{org\.id\}:\$\{org\.role\}`\}/);
 });
 
 test('exactly two platforms are offered, one per type', () => {
@@ -335,4 +335,55 @@ test('in an Arabic line a minus stays in front of its number', async () => {
   assert.equal(f.pct(12.5), '12.5%');
   assert.equal(f.num(1240), '1,240');
   assert.match(code(read('components/reports/ReportView.tsx')), /isolateDates\(pick\(section\.note, locale\)\)/);
+});
+
+const box = (o = {}) => { const m = new Map(Object.entries(o)); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k) }; };
+
+test('choosing another business in one tab does not move the other tabs', async () => {
+  const { orgOfTab, keepOrg } = await import('../src/lib/tab.ts');
+  const browser = box({ basira_org: 'A' }), one = box(), two = box();
+  assert.equal(orgOfTab(one, browser), 'A');
+  assert.equal(orgOfTab(two, browser), 'A');
+  keepOrg('B', two, browser);
+  assert.equal(orgOfTab(two, browser), 'B');
+  assert.equal(orgOfTab(one, browser), 'A');          // what this tab shows is what it saves into
+  assert.equal(orgOfTab(box(), browser), 'B');        // a new tab opens in the last one used
+  keepOrg(null, two, browser);
+  assert.equal(orgOfTab(two, browser), null);
+  assert.equal(orgOfTab(one, browser), 'A');
+});
+
+test('a tab never asks the server as another account than the one it shows', async () => {
+  const { holdTab, releaseTab, stillOurs, wasDenied } = await import('../src/lib/tab.ts');
+  const left = []; let denied = 0;
+  assert.equal(stillOurs('anybody'), true);           // no account on screen, as on the invitation page
+  assert.equal(holdTab('owner', (now) => left.push(now), () => denied++), false);
+  assert.equal(stillOurs('owner'), true);
+  wasDenied();
+  assert.equal(stillOurs('cashier'), false);
+  assert.equal(stillOurs('cashier'), false);          // refused each time, told to leave once
+  wasDenied();
+  assert.deepEqual(left, ['cashier']);
+  assert.equal(denied, 1);
+  releaseTab();                                       // signing out here is no surprise to this tab
+  assert.equal(stillOurs(null), true);
+  assert.equal(holdTab('cashier', (now) => left.push(now), () => {}), true);   // the page was the owner's before
+  assert.equal(stillOurs(null), false);               // signed out in another tab
+  assert.deepEqual(left, ['cashier', null]);
+  releaseTab();
+});
+
+test('every request is held to its tab, and a changed account, business or role is not shown old figures', () => {
+  const api = code(read('lib/api.ts')), session = code(read('components/app/session.tsx'));
+  const order = ['getOrgId()', 'auth.getSession()', 'throw new ApiError(0, "network")', 'if (!stillOurs(', 'h.set("Authorization"'].map((x) => api.indexOf(x, api.indexOf('async function headers')));
+  assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), order.join());
+  assert.match(api, /if \(res\.status === 403\) wasDenied\(\)/);
+  assert.match(session, /onAuthStateChange\(\(_e, s\) => \{ if \(stillOurs\(/);
+  const leave = session.slice(session.indexOf('const leave ='), session.indexOf('window.location.replace('));
+  assert.match(leave, /setMe\(null\)[\s\S]*forget\(\)/);
+  assert.match(session, /if \(shown\.current && shown\.current !== now\) forget\(\)/);
+  assert.match(session, /const forget = [^\n]*qc\.clear\(\); useAssistant\.getState\(\)\.forget\(\)/);
+  // The chosen business is read and kept in one place only.
+  for (const f of ['lib/api.ts', 'lib/useApi.ts', 'components/app/AppShell.tsx', 'components/app/LabPairing.tsx'])
+    assert.doesNotMatch(code(read(f)), /localStorage\.(get|set|remove)Item/, f);
 });
