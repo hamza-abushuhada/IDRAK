@@ -4,7 +4,7 @@ import { useSearchParams } from "next/navigation";
 import { useRouter } from "@/lib/router";
 import { Suspense, useState } from "react";
 import { useLocale, useTx } from "@/i18n";
-import { supabase } from "@/lib/supabase";
+import { signInAs, supabase } from "@/lib/supabase";
 import { inviteIn, localPath } from "@/lib/invite";
 import { Button, Field, Input } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
@@ -40,7 +40,8 @@ function LoginInner() {
   async function login(e?: React.FormEvent, em = email, pw = password) {
     e?.preventDefault();
     setLoading(true);
-    const { error } = await supabase().auth.signInWithPassword({ email: em, password: pw });
+    const { error, moved } = await signInAs(em, (auth) => auth.signInWithPassword({ email: em, password: pw }));
+    if (moved) return window.location.replace(next);
     setLoading(false);
     if (error) return toast(tx("Couldn't sign in", "ما زبط تسجيل الدخول"), error.message, "error");
     router.replace(next);

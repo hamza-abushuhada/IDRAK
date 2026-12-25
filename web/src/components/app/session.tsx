@@ -5,8 +5,8 @@ import { useRouter } from "@/lib/router";
 import { useQueryClient } from "@tanstack/react-query";
 import type { Session } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase";
-import { api, getOrgId, setOrgId } from "@/lib/api";
-import { holdTab, releaseTab, stillOurs } from "@/lib/tab";
+import { api, besideSignIn, getOrgId, setOrgId } from "@/lib/api";
+import { holdTab, ME_KEY, openBeside, releaseTab, stillOurs } from "@/lib/tab";
 import { useAssistant } from "@/components/assistant/store";
 import { useLocale } from "@/i18n";
 
@@ -27,9 +27,6 @@ type Ctx = {
   switchOrg: (id: string) => void;
   refresh: () => Promise<Me | null>;
   signOut: () => Promise<void>;
-  // Set when another tab signed in to a different account and this one followed it.
-  followed: boolean;
-  dismissFollowed: () => void;
   can: (min: Role) => boolean;
 };
 
@@ -37,18 +34,15 @@ const RANK: Record<Role, number> = { cashier: 1, accountant: 2, manager: 3, owne
 // The last answer to "who am I and which businesses are mine", kept beside the
 // sign-in it belongs to, so a reload opens the workspace at once while the server
 // is asked again. It decides nothing: every request is authorised by the server.
-const ME_KEY = "basira_me";
 function rememberedMe(userId: string): Me | null {
   try {
-    const m = JSON.parse(localStorage.getItem(ME_KEY) || "null") as Me | null;
+    const m = JSON.parse(besideSignIn().getItem(ME_KEY) || "null") as Me | null;
     return m && m.id === userId && Array.isArray(m.orgs) && m.orgs.length ? m : null;
   } catch { return null; }
 }
 function rememberMe(m: Me | null) {
-  try { if (m) localStorage.setItem(ME_KEY, JSON.stringify(m)); else localStorage.removeItem(ME_KEY); } catch { /* storage full or blocked */ }
+  try { if (m) besideSignIn().setItem(ME_KEY, JSON.stringify(m)); else besideSignIn().removeItem(ME_KEY); } catch { /* storage full or blocked */ }
 }
-
-const FOLLOWED = "basira_followed";
 
 const SessionCtx = createContext<Ctx | null>(null);
 
@@ -63,7 +57,6 @@ export function SessionProvider({ children, requireOrg = true }: { children: Rea
   const pathname = usePathname();
   const locale = useLocale();
   const qc = useQueryClient();
-  const [followed, setFollowed] = useState(false);
   const shown = useRef<string | null>(null);
   const asked = useRef({ routine: 0, denied: 0 });
 
@@ -103,15 +96,14 @@ export function SessionProvider({ children, requireOrg = true }: { children: Rea
     if (m && requireOrg && m.orgs.length === 0) router.replace(`/${locale}/onboarding`);
   }, [refresh, requireOrg, router, locale]);
 
-  /** The browser's sign-in is no longer the one shown here. Load the page afresh: nothing the
-   *  tab remembers may stay on screen for whoever is signed in now, or for nobody. */
-  const leave = useCallback((now: string | null) => {
+  /** The account shown here was signed out in another tab. Load the page afresh: nothing the tab
+   *  remembers may stay on screen, and it does not become whoever may have signed in since. */
+  const leave = useCallback(() => {
     setMe(null);
     setLoading(true);
     forget();
     sessionStorage.removeItem("basira_org");
-    if (now) sessionStorage.setItem(FOLLOWED, "1"); else sessionStorage.removeItem(FOLLOWED);
-    window.location.replace(now ? `/${locale}/app` : `/${locale}/login?next=${encodeURIComponent(window.location.pathname)}`);
+    window.location.replace(`/${locale}/login?next=${encodeURIComponent(window.location.pathname)}`);
   }, [forget, locale]);
 
   useEffect(() => {
@@ -126,7 +118,6 @@ export function SessionProvider({ children, requireOrg = true }: { children: Rea
         return;
       }
       if (holdTab(data.session.user.id, leave, () => void recheck("denied"))) forget();
-      setFollowed(!!sessionStorage.getItem(FOLLOWED));
       asked.current.routine = Date.now();
       // A business made or joined a moment ago is not in the remembered list. Opening
       // from that list would swap it for the first one, so wait for the server.
@@ -163,6 +154,13 @@ export function SessionProvider({ children, requireOrg = true }: { children: Rea
     return () => { document.removeEventListener("visibilitychange", back); window.removeEventListener("focus", back); };
   }, [recheck]);
 
+  useEffect(() => {
+    const opened = (e: MouseEvent) => openBeside(e, sessionStorage);
+    document.addEventListener("click", opened, true);
+    document.addEventListener("auxclick", opened, true);
+    return () => { document.removeEventListener("click", opened, true); document.removeEventListener("auxclick", opened, true); };
+  }, []);
+
   const org = me?.orgs.find((o) => o.id === orgId) ?? null;
   const value: Ctx = {
     session, me, org, role: org?.role ?? null, loading, refresh, unreachable,
@@ -170,8 +168,7 @@ export function SessionProvider({ children, requireOrg = true }: { children: Rea
     // it runs; bumping `attempt` is what makes it run again.
     retry: () => { setUnreachable(false); setLoading(true); setAttempt((n) => n + 1); },
     switchOrg: (id) => { setOrgId(id); if (me) accept(me); router.push(`/${locale}/app`); },
-    followed, dismissFollowed: () => { sessionStorage.removeItem(FOLLOWED); setFollowed(false); },
-    signOut: async () => { releaseTab(); sessionStorage.removeItem(FOLLOWED); await supabase().auth.signOut(); rememberMe(null); setOrgId(null); shown.current = null; forget(); router.replace(`/${locale}/login`); },
+    signOut: async () => { releaseTab(); await supabase().auth.signOut(); rememberMe(null); setOrgId(null); shown.current = null; forget(); router.replace(`/${locale}/login`); },
     can: (min) => !!org && RANK[org.role] >= RANK[min],
   };
   return <SessionCtx.Provider value={value}>{children}</SessionCtx.Provider>;

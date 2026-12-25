@@ -68,7 +68,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const tx = useTx();
   const pathname = usePathname();
   const router = useRouter();
-  const { me, org, role, switchOrg, signOut, loading, unreachable, retry, followed, dismissFollowed } = useSession();
+  const { me, org, role, switchOrg, signOut, loading, unreachable, retry } = useSession();
   const [mobileNav, setMobileNav] = useState(false);
   const rel = pathname.replace(/^\/(ar|en)/, "") || "/";
   const onAssistant = rel === "/app/assistant";
@@ -217,15 +217,6 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
             <Notifications />
           </div>
         </header>
-        {followed && (
-          <div role="status" className="no-print flex items-start gap-3 border-b border-line bg-saffron-soft px-4 py-2.5 text-[13px] text-ink sm:px-8">
-            <p className="min-w-0 flex-1">
-              {tx(`This browser is now signed in as ${me.full_name || me.email}, because another tab signed in. To use two accounts at once, open the second one in a private window or another browser profile.`,
-                  `هاد المتصفح صار داخل باسم ${me.full_name || me.email}، لأنه في تبويب تاني سجّل دخول. إذا بدك تستخدم حسابين مع بعض، افتح التاني بنافذة خاصة أو بملف متصفح تاني.`)}
-            </p>
-            <button onClick={dismissFollowed} aria-label={tx("Close", "إغلاق")} className="shrink-0 rounded p-0.5 text-ink-3 hover:text-ink"><X size={16} /></button>
-          </div>
-        )}
         {/* Keyed by business and role: a screen keeps its last figures while the next ones load, and
             must not keep one business's sales under another's name, or a manager's costs for a cashier. */}
         {onAssistant ? (

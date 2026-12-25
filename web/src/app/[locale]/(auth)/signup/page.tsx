@@ -4,7 +4,7 @@ import { useSearchParams } from "next/navigation";
 import { useRouter } from "@/lib/router";
 import { Suspense, useState } from "react";
 import { useLocale, useTx } from "@/i18n";
-import { supabase } from "@/lib/supabase";
+import { signInAs } from "@/lib/supabase";
 import { inviteIn, localPath } from "@/lib/invite";
 import { Button, Field, Input } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
@@ -27,15 +27,16 @@ function SignupInner() {
     e.preventDefault();
     if (form.password.length < 8) return toast(tx("Password must be at least 8 characters", "كلمة المرور لازم تكون 8 أحرف أو أكثر"), undefined, "error");
     setLoading(true);
-    const { data, error } = await supabase().auth.signUp({
+    const { session, error, moved } = await signInAs(form.email, (auth) => auth.signUp({
       email: form.email, password: form.password,
       // The invitation is kept with the account as well: the email may be opened elsewhere, or
       // its link lost, and onboarding would then offer a business of their own instead.
       options: { data: { full_name: form.name, locale, ...(invite && { invite }) }, emailRedirectTo: `${window.location.origin}${invite ? next : `/${locale}/onboarding`}` },
-    });
+    }));
+    if (moved) return window.location.replace(next || `/${locale}/onboarding`);
     setLoading(false);
     if (error) return toast(tx("Couldn't create the account", "ما قدرنا ننشئ الحساب"), error.message, "error");
-    if (data.session) {
+    if (session) {
       router.replace(next || `/${locale}/onboarding`);
     } else setSent(true);
   }

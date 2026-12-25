@@ -1,12 +1,15 @@
 "use client";
 import { supabase } from "./supabase";
-import { keepOrg, orgOfTab, stillOurs, wasDenied } from "./tab";
+import { keepOrg, orgOfTab, ownSignIn, stillOurs, wasDenied } from "./tab";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
-export const getOrgId = () => (typeof window === "undefined" ? null : orgOfTab(sessionStorage, localStorage));
+/** What is remembered beside a sign-in is kept where the sign-in is: in the browser, or in this tab alone. */
+export const besideSignIn = () => (ownSignIn(sessionStorage) ? sessionStorage : localStorage);
+
+export const getOrgId = () => (typeof window === "undefined" ? null : orgOfTab(sessionStorage, besideSignIn()));
 export const setOrgId = (id: string | null) => {
-  if (typeof window !== "undefined") keepOrg(id, sessionStorage, localStorage);
+  if (typeof window !== "undefined") keepOrg(id, sessionStorage, besideSignIn());
 };
 
 export class ApiError extends Error {

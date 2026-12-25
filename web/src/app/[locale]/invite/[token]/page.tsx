@@ -22,7 +22,7 @@ export default function InvitePage() {
   useEffect(() => {
     publicApi<Invitation>(`/invitations/${token}`).then(setInv)
       .catch((e) => setInv(e instanceof ApiError && e.status === 404 ? "none" : "unreachable"));
-    // Followed, not read once: the sign-in can change in another tab while this page is open.
+    // Followed, not read once: the account can be signed out in another tab while this page is open.
     const { data } = supabase().auth.onAuthStateChange((_e, s) => setAccount(s?.user.email ?? null));
     return () => data.subscription.unsubscribe();
   }, [token]);
@@ -37,19 +37,17 @@ export default function InvitePage() {
       setLoading(false);
     }
   }
-  /** Sign this browser out, and only this browser, and stay on the invitation. */
-  async function switchAccount() {
-    setLoading(true);
-    const { error } = await supabase().auth.signOut({ scope: "local" });
-    setLoading(false);
-    if (error) return toast(tx("Couldn't sign out", "ما زبط تسجيل الخروج"), error.message, "error");
-    setOrgId(null);
-  }
   const roles: Record<string, [string, string]> = { owner: ["Owner", "مالك"], manager: ["Manager", "مدير"], accountant: ["Accountant", "محاسب"], cashier: ["Cashier", "كاشير"] };
   const next = encodeURIComponent(`/${locale}/invite/${token}`);
   const found = typeof inv === "object" ? inv : null;
   const state = found && inviteState(found);
   const address = (email: string) => <b dir="ltr" className="break-all">{email}</b>;
+  const choices = found && (
+    <div className="grid gap-2">
+      <Button href={`/${locale}/signup?email=${encodeURIComponent(found.email)}&next=${next}`} size="lg">{tx("Create account to join", "أنشئ حساب وانضم")}</Button>
+      <Button href={`/${locale}/login?email=${encodeURIComponent(found.email)}&next=${next}`} variant="secondary">{tx("I already have an account", "عندي حساب")}</Button>
+    </div>
+  );
   return (
     <div className="grain grid min-h-dvh place-items-center bg-paper px-5">
       <Card className="w-full max-w-md p-8 text-center">
@@ -69,21 +67,17 @@ export default function InvitePage() {
             {state === "accepted" ? <p className="mt-6 text-sm text-ink-3">{tx("This invitation was already used.", "الدعوة مستخدمة.")}</p>
             : state === "revoked" ? <p className="mt-6 text-sm text-ink-3">{tx("This invitation was withdrawn. Ask the business for a new one.", "الدعوة انسحبت. اطلب من المشروع دعوة جديدة.")}</p>
             : state === "expired" ? <p className="mt-6 text-sm text-ink-3">{tx("This invitation has expired. Ask the business for a new one.", "الدعوة انتهت. اطلب من المشروع دعوة جديدة.")}</p>
-            : account === null ? (
-              <div className="mt-8 grid gap-2">
-                <Button href={`/${locale}/signup?email=${encodeURIComponent(found.email)}&next=${next}`} size="lg">{tx("Create account to join", "أنشئ حساب وانضم")}</Button>
-                <Button href={`/${locale}/login?email=${encodeURIComponent(found.email)}&next=${next}`} variant="secondary">{tx("I already have an account", "عندي حساب")}</Button>
-              </div>
-            ) : sameEmail(account, found.email) ? (
+            : account === null ? <div className="mt-8">{choices}</div>
+            : sameEmail(account, found.email) ? (
               <Button className="mt-8 w-full" size="lg" loading={loading} onClick={accept}>{tx("Accept invitation", "قبول الدعوة")}</Button>
             ) : (
               <div className="mt-6 grid gap-4">
                 <div role="alert" className="rounded-lg bg-saffron-soft px-4 py-3 text-start text-sm text-ink">
-                  <p>{tx("This browser is signed in as", "هاد المتصفح داخل بحساب")} {address(account)}</p>
+                  <p>{tx("You're signed in as", "إنت داخل بحساب")} {address(account)}</p>
                   <p className="mt-1">{tx("The invitation is for", "والدعوة لـ")} {address(found.email)}</p>
                 </div>
-                <Button className="w-full" size="lg" loading={loading} onClick={switchAccount}>{tx("Use the invited address", "استعمل الإيميل المدعو")}</Button>
-                <p className="text-xs text-ink-3">{tx("You'll be signed out here first, in every tab of this browser. Then sign in or create an account with the invited address.", "أول إشي رح نطلعك من حسابك هون، بكل تبويبات هاد المتصفح. بعدها سجّل دخول أو أنشئ حساب بالإيميل المدعو.")}</p>
+                {choices}
+                <p className="text-xs text-ink-3">{tx("Only this tab will use the invited address. Your other tabs stay signed in as they are.", "بس هاد التبويب رح يستعمل الإيميل المدعو. باقي التبويبات بتضل داخلة متل ما هي.")}</p>
               </div>
             )}
           </>

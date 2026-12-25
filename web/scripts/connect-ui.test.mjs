@@ -357,19 +357,19 @@ test('a tab never asks the server as another account than the one it shows', asy
   const { holdTab, releaseTab, stillOurs, wasDenied } = await import('../src/lib/tab.ts');
   const left = []; let denied = 0;
   assert.equal(stillOurs('anybody'), true);           // no account on screen, as on the invitation page
-  assert.equal(holdTab('owner', (now) => left.push(now), () => denied++), false);
+  assert.equal(holdTab('owner', () => left.push('left'), () => denied++), false);
   assert.equal(stillOurs('owner'), true);
   wasDenied();
   assert.equal(stillOurs('cashier'), false);
   assert.equal(stillOurs('cashier'), false);          // refused each time, told to leave once
   wasDenied();
-  assert.deepEqual(left, ['cashier']);
+  assert.deepEqual(left, ['left']);
   assert.equal(denied, 1);
   releaseTab();                                       // signing out here is no surprise to this tab
   assert.equal(stillOurs(null), true);
-  assert.equal(holdTab('cashier', (now) => left.push(now), () => {}), true);   // the page was the owner's before
+  assert.equal(holdTab('cashier', () => left.push('left'), () => {}), true);   // the page was the owner's before
   assert.equal(stillOurs(null), false);               // signed out in another tab
-  assert.deepEqual(left, ['cashier', null]);
+  assert.deepEqual(left, ['left', 'left']);
   releaseTab();
 });
 
@@ -399,7 +399,8 @@ test('only the invited address is offered Accept, and registering from an invita
   assert.match(page, /sameEmail\(account, found\.email\) \? \([\s\S]{0,160}onClick=\{accept\}/);
   assert.equal(page.match(/onClick=\{accept\}/g).length, 1);
   assert.match(page, /onAuthStateChange\(/);
-  assert.match(page, /signOut\(\{ scope: "local" \}\)/);          // other devices stay signed in
+  assert.doesNotMatch(page, /signOut\(/);                          // nobody is signed out to answer one
+  assert.equal(page.match(/\{choices\}/g).length, 2);              // signed out, or signed in as someone else
   assert.match(signup, /emailRedirectTo: `\$\{window\.location\.origin\}\$\{invite \? next :/);
   assert.match(signup, /\.\.\.\(invite && \{ invite \}\)/);
   assert.match(login, /inviteIn\(back\) \? back :/);
@@ -420,4 +421,61 @@ test('every request is held to its tab, and a changed account, business or role 
   // The chosen business is read and kept in one place only.
   for (const f of ['lib/api.ts', 'lib/useApi.ts', 'components/app/AppShell.tsx', 'components/app/LabPairing.tsx'])
     assert.doesNotMatch(code(read(f)), /localStorage\.(get|set|remove)Item/, f);
+});
+
+const signedIn = (id) => JSON.stringify({ expires_at: 2e9, user: { id, email: `${id}@a.test` } });
+const store = (seed = {}) => {
+  const m = new Map(Object.entries(seed));
+  return { m, get length() { return m.size; }, key: (i) => [...m.keys()][i] ?? null, getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k) };
+};
+
+test('whoever signs in second gets a sign-in of their own, and the first keeps theirs', async () => {
+  const { arriving, moveTab, ownSignIn, placeFor, SIGN_IN, signInKey } = await import('../src/lib/tab.ts');
+  const browser = store(), tab = store({ basira_org: 'owners-shop', basira_me: '{}' });
+  assert.equal(placeFor({ email: 'owner@a.test' }, tab, browser), null);            // nobody yet: the browser's, as always
+  browser.setItem(SIGN_IN, signedIn('owner'));
+  assert.equal(placeFor({ email: ' Owner@A.test' }, tab, browser), null);           // the same person again
+  assert.equal(placeFor({ id: 'owner' }, tab, browser), null);
+  const name = placeFor({ email: 'cashier@a.test' }, tab, browser);
+  assert.ok(name && placeFor({ id: 'cashier' }, tab, browser));
+  moveTab(name, tab);
+  assert.deepEqual([...tab.m.keys()], ['basira_own']);                              // nothing of the owner's comes along
+  assert.equal(signInKey(tab), `${SIGN_IN}:${name}`);
+  assert.equal(placeFor({ email: 'cashier@a.test' }, tab, browser), name);          // empty still, or signing in again
+  browser.setItem(signInKey(tab), signedIn('cashier'));
+  assert.equal(placeFor({ id: 'cashier' }, tab, browser), name);
+  assert.notEqual(placeFor({ id: 'third' }, tab, browser) ?? name, name);           // a duplicate of this tab may still use the name
+  assert.equal(placeFor({ id: 'owner' }, tab, browser), null);
+  assert.equal(browser.getItem(SIGN_IN), signedIn('owner'));
+  browser.removeItem(SIGN_IN);
+  assert.equal(placeFor({ id: 'cashier' }, tab, browser), null);                    // the owner signed out: an ordinary sign-in
+  moveTab(null, tab);
+  assert.equal(ownSignIn(tab), null);
+
+  const token = (sub) => `x.${Buffer.from(JSON.stringify({ sub, name: 'سارة?>' })).toString('base64url')}.x`;
+  assert.deepEqual(arriving(`#access_token=${token('new')}&type=signup`), { id: 'new' });
+  for (const h of ['', '#error=expired', '#access_token=nonsense', '#access_token=a.b.c', `#access_token=${token(5)}`]) assert.equal(arriving(h), null, h);
+});
+
+test('sign-ins left by closed tabs are cleared, and those in use are not', async () => {
+  const { dropAbandoned } = await import('../src/lib/tab.ts');
+  const day = 86_400, now = 2e9, at = (d) => JSON.stringify({ expires_at: now - d * day });
+  const browser = store({ 'basira-auth': at(90), 'basira-auth:old': at(8), 'basira-auth:bad': '{', 'basira-auth:asleep': at(6), 'basira-auth:open': at(-0.04), other: 'x' });
+  dropAbandoned(browser, now * 1000);
+  assert.deepEqual([...browser.m.keys()], ['basira-auth', 'basira-auth:asleep', 'basira-auth:open', 'other']);
+});
+
+test('every way in chooses its place first, and no tab turns into another account', () => {
+  const client = code(read('lib/supabase.ts')), session = code(read('components/app/session.tsx'));
+  assert.ok(client.indexOf('moveTab(placeFor(who') > 0 && client.indexOf('moveTab(placeFor(who') < client.indexOf('client = open(signInKey('));
+  assert.match(client, /if \(!stays && data\.session\) moveTab\(/);                 // a wrong password moves nothing
+  for (const f of ['app/[locale]/(auth)/login/page.tsx', 'app/[locale]/(auth)/signup/page.tsx']) {
+    const page = code(read(f));
+    assert.match(page, /await signInAs\(/, f);
+    assert.match(page, /if \(moved\) return window\.location\.replace\(/, f);
+    assert.doesNotMatch(page, /supabase\(\)\.auth\.(signInWithPassword|signUp)/, f);
+  }
+  assert.match(code(read('lib/api.ts')), /ownSignIn\(sessionStorage\) \? sessionStorage : localStorage/);
+  assert.doesNotMatch(session, /localStorage|followed/i);
+  assert.match(session, /window\.location\.replace\(`\/\$\{locale\}\/login\?next=/);
 });
