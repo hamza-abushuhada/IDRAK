@@ -9,6 +9,9 @@ from .config import settings
 
 ROLE_RANK = {"cashier": 1, "accountant": 2, "manager": 3, "owner": 4}
 
+# A cashier reads the dashboard, sales, products and stock, and customers, and in
+# those only what services/cashier.py lists. Everything that tells what the
+# business pays, earns or plans is "view_finance".
 PERMISSIONS = {
     "view_dashboard": "cashier",
     "view_sales": "cashier",

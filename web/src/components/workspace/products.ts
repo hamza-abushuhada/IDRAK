@@ -1,3 +1,5 @@
+// A cashier is sent no cost, supplier, profit or margin (api/app/services/cashier.py):
+// those fields are missing for them, so read them only where the role may see them.
 export type ProductRow = {
   id: string; sku: string | null; barcode: string | null; name: string; name_ar: string | null; brand: string | null; size: string | null;
   cost: number; price: number; tax_rate: number; reorder_level: number; is_perishable: boolean; category_id: string | null; category: string | null; category_ar: string | null;

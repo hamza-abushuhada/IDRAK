@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from .. import db
 from ..auth import Ctx, require
 from ..config import settings
-from ..services import email
+from ..services import cashier, email
 from ..services import insights as I
 from ..services import salesnet as N
 
@@ -24,12 +24,13 @@ _NOT_MONTHLY = _TIED_UP + ("shrinkage",)
 async def dashboard(days: int = 30, branch_id: str | None = None, start: dt.date | None = None, end: dt.date | None = None,
                     ctx: Ctx = Depends(require("view_dashboard"))):
     # Typed as dates so a malformed date is a 422, not a 500 from fromisoformat.
-    return await I.dashboard(ctx.org_id, max(7, min(days, 365)), branch_id, start, end)
+    d = await I.dashboard(ctx.org_id, max(7, min(days, 365)), branch_id, start, end)
+    return d if ctx.can("view_finance") else cashier.dashboard(d)
 
 
 @router.get("/insights/attributes")
 async def attributes(key: str, days: int = 30, branch_id: str | None = None, start: dt.date | None = None, end: dt.date | None = None,
-                     where_key: str | None = None, where_value: str | None = None, ctx: Ctx = Depends(require("view_dashboard"))):
+                     where_key: str | None = None, where_value: str | None = None, ctx: Ctx = Depends(require("view_finance"))):
     """Sales grouped by a sector attribute (size, colour, batch, order type...), filterable by another one."""
     try:
         return await I.attribute_breakdown(ctx.org_id, key, max(7, min(days, 365)), branch_id, start, end, where_key, where_value)
@@ -38,7 +39,7 @@ async def attributes(key: str, days: int = 30, branch_id: str | None = None, sta
 
 
 @router.get("/insights/leaks")
-async def leaks(ctx: Ctx = Depends(require("view_dashboard"))):
+async def leaks(ctx: Ctx = Depends(require("view_finance"))):
     items = await I.leaks(ctx.org_id)
     return {"items": items,
             # Finding nothing is only good news where there was something to look at.
@@ -49,7 +50,7 @@ async def leaks(ctx: Ctx = Depends(require("view_dashboard"))):
 
 @router.get("/insights/forecast")
 async def forecast(product_id: str | None = None, category_id: str | None = None, horizon: int = 120, branch_id: str | None = None,
-                   ctx: Ctx = Depends(require("view_dashboard"))):
+                   ctx: Ctx = Depends(require("view_finance"))):
     res = await I.forecast(ctx.org_id, product_id, category_id, max(14, min(horizon, 200)), branch_id)
     res["ramadan_movers"] = await I.ramadan_movers(ctx.org_id)
     res["products"] = await db.fetch("select id, name, name_ar from products where org_id=$1 and is_active order by name", ctx.org_id)
@@ -58,7 +59,7 @@ async def forecast(product_id: str | None = None, category_id: str | None = None
 
 
 @router.get("/insights/reorder")
-async def reorder(cover_days: int = 14, branch_id: str | None = None, ctx: Ctx = Depends(require("view_dashboard"))):
+async def reorder(cover_days: int = 14, branch_id: str | None = None, ctx: Ctx = Depends(require("view_finance"))):
     return await I.reorder(ctx.org_id, max(1, min(cover_days, 90)), branch_id)
 
 
@@ -145,7 +146,7 @@ async def customers(ctx: Ctx = Depends(require("view_dashboard"))):
 
 
 @router.get("/insights/basket")
-async def basket(days: int = 60, ctx: Ctx = Depends(require("view_dashboard"))):
+async def basket(days: int = 60, ctx: Ctx = Depends(require("view_finance"))):
     # basket تُرجع الآن {"pairs":[...], "coverage":{...}} — لا نلفّها.
     # قيد days (7..365) من main.
     return await I.basket(ctx.org_id, max(7, min(days, 365)))
@@ -161,7 +162,7 @@ class SimIn(BaseModel):
 
 
 @router.post("/insights/simulate")
-async def simulate(s: SimIn, ctx: Ctx = Depends(require("view_dashboard"))):
+async def simulate(s: SimIn, ctx: Ctx = Depends(require("view_finance"))):
     return await I.simulate(ctx.org_id, s.product_ids, s.category_id, s.price_pct, s.cost_pct, s.discount_pct, s.elasticity)
 
 
@@ -171,7 +172,7 @@ async def compliance(days: int = 90, ctx: Ctx = Depends(require("view_finance"))
 
 
 @router.get("/goals")
-async def goals(ctx: Ctx = Depends(require("view_dashboard"))):
+async def goals(ctx: Ctx = Depends(require("view_finance"))):
     end = await I.window_end(ctx.org_id)
     # b.org_id=g.org_id و s.org_id=g.org_id يمنعان قراءة اسم أو إيرادات فرع
     # لا ينتمي إلى مؤسسة المتصل، حتى لو كان صفّ هدف ملوّث قد خُزّن سابقاً
@@ -231,7 +232,7 @@ async def _evaluate(org_id: str, rule: dict) -> dict:
 
 
 @router.get("/alerts")
-async def alerts(ctx: Ctx = Depends(require("view_dashboard"))):
+async def alerts(ctx: Ctx = Depends(require("view_finance"))):
     rules = await db.fetch("select * from alert_rules where org_id=$1 order by created_at", ctx.org_id)
     return [await _evaluate(ctx.org_id, r) for r in rules]
 

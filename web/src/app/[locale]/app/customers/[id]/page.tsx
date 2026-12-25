@@ -68,7 +68,7 @@ export default function CustomerDetail() {
         eyebrow={tx("Customer", "زبون")}
         title={<span className="inline-flex flex-wrap items-center gap-3">{name(c.full_name, c.full_name_ar)}{seg && <Badge tone={SEGMENT_TONE[seg.key] || "neutral"}>{tx(seg.en, seg.ar)}</Badge>}</span>}
         subtitle={[c.area, c.city].filter(Boolean).join(tx(", ", "، ")) || undefined}
-        actions={<AskIdrak q={tx(`What does ${c.full_name} usually buy, and what could I offer them next?`, `شو عادةً بيشتري ${c.full_name_ar || c.full_name}، وشو ممكن أعرض عليه؟`)} />}
+        actions={<AskIdrak min="accountant" q={tx(`What does ${c.full_name} usually buy, and what could I offer them next?`, `شو عادةً بيشتري ${c.full_name_ar || c.full_name}، وشو ممكن أعرض عليه؟`)} />}
       />
 
       <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

@@ -5,6 +5,7 @@ import { useLocale, useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
 import { dateTime, num } from "@/lib/format";
 import { AskIdrak, ErrorBox, Money, N, PageHeader, Section, Table, useName, type Col } from "@/components/app/kit";
+import { useSession } from "@/components/app/session";
 import { Badge, Button, Input, Select, Skeleton } from "@/components/ui";
 import { Drawer, KV, PAYMENTS, qs, SALE_STATUSES, SearchBox, useDebounced, useQueryParams } from "@/components/workspace/common";
 
@@ -12,6 +13,7 @@ type SaleRow = {
   id: string; invoice_number: string; sold_at: string; total: number; net: number; discount: number; tax: number; payment_method: string; status: string;
   branch: string | null; branch_ar: string | null; cashier: string | null; cashier_ar: string | null; customer: string | null; customer_ar: string | null; items: number;
 };
+// A cashier is sent the lines without unit_cost and cost_known.
 type SaleLine = { id: string; name: string | null; name_ar: string | null; quantity: number; unit_price: number; unit_cost: number; cost_known: boolean; discount: number; line_total: number };
 type SaleDetail = SaleRow & { subtotal: number; net: number; discounts: number; collected: number; shipping: number; fees: number; charges_tax: number; customer_phone: string | null; buyer_tax_number: string | null; lines: SaleLine[]; payments?: { method: string; amount: number }[] };
 type OrgBranches = {
@@ -87,7 +89,7 @@ function Sales() {
         eyebrow={tx("Business · Sales", "الشغل · المبيعات")}
         title={tx("Sales", "المبيعات")}
         subtitle={tx("Every invoice across your branches. Filter, search, and open one to see its lines.", "كل فاتورة بكل فروعك. فلتر، دوّر، وافتح أي فاتورة لتشوف تفاصيلها.")}
-        actions={<AskIdrak q={tx("Which branch and cashier gave the most discounts this month, and is it normal?", "مين الفرع والكاشير اللي عطوا أكثر خصومات هالشهر، وهل هاد طبيعي؟")} />}
+        actions={<AskIdrak min="accountant" q={tx("Which branch and cashier gave the most discounts this month, and is it normal?", "مين الفرع والكاشير اللي عطوا أكثر خصومات هالشهر، وهل هاد طبيعي؟")} />}
       />
 
       <div data-basira="sales-filters" className="mb-4 flex flex-wrap items-end gap-2.5 rounded-[var(--radius-card)] border border-line bg-paper-2/60 p-3">
@@ -180,6 +182,7 @@ function SaleDetailBody({ s, row, payLabel }: { s: SaleDetail; row: SaleRow | nu
   const tx = useTx();
   const locale = useLocale();
   const name = useName();
+  const { can } = useSession();
   const m = SALE_STATUSES.find((x) => x.v === s.status);
   // Known only when every item sold carries a cost: a part of an invoice's profit
   // beside its full total would read as the whole.
@@ -237,9 +240,9 @@ function SaleDetailBody({ s, row, payLabel }: { s: SaleDetail; row: SaleRow | nu
         {!!extras && <KV k={tx("Delivery and fees", "التوصيل والرسوم")} v={<Money decimals={3} v={extras} />} />}
         <KV k={tx("Sales tax", "ضريبة المبيعات")} v={<Money decimals={3} v={s.tax + (s.charges_tax || 0)} />} />
         <KV k={<span className="font-medium text-ink">{s.status === "returned" ? tx("Total refunded", "إجمالي المسترجع") : tx("Total paid", "إجمالي المدفوع")}</span>} v={<Money decimals={3} v={s.collected} className="font-serif text-[18px]" />} />
-        <KV k={s.status === "returned" ? tx("Profit given back with this return", "الربح يلي راح مع هالمرتجع") : tx("Gross profit on this invoice", "الربح الإجمالي بهالفاتورة")} v={profit === null
+        {can("accountant") && <KV k={s.status === "returned" ? tx("Profit given back with this return", "الربح يلي راح مع هالمرتجع") : tx("Gross profit on this invoice", "الربح الإجمالي بهالفاتورة")} v={profit === null
           ? <span className="text-[12.5px] text-ink-3">{tx("Unknown: no cost recorded", "غير معروف: ما في تكلفة مسجّلة")}</span>
-          : <Money decimals={3} v={profit} className={s.status === "returned" ? "text-ink" : profit < 0 ? "text-danger" : "text-olive"} />} />
+          : <Money decimals={3} v={profit} className={s.status === "returned" ? "text-ink" : profit < 0 ? "text-danger" : "text-olive"} />} />}
       </div>
     </div>
   );

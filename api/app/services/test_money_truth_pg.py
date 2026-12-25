@@ -11,6 +11,7 @@ import datetime as dt
 from decimal import Decimal as D
 
 from app import db
+from app.auth import Ctx
 from app.routers import workspace as W
 from app.services import insights as I
 from app.services.pos.test_woocommerce_pg import SyncCase
@@ -334,10 +335,6 @@ class APriceIsComparedWithItsCostBeforeTax(MoneyCase):
         db.cache_clear()
 
     async def test_every_page_warns_about_the_same_product(self):
-        import datetime as dt
-        from types import SimpleNamespace
-        from app.routers import workspace as W
-        from app.services.reports import queries as Q
         org = str(self.org)
         leak = next(l for l in await I.leaks(org) if l['kind'] == 'below_cost')
         self.assertEqual([i['name'] for i in leak['items']], ['Phone'])
@@ -345,15 +342,13 @@ class APriceIsComparedWithItsCostBeforeTax(MoneyCase):
         today = dt.date.today()
         rows = await Q.below_cost(org, today - dt.timedelta(days=5), today + dt.timedelta(days=1))
         self.assertEqual([(r['name'], round(float(r['avg_price']), 1)) for r in rows], [('Phone', 292.2)])
-        listed = await W.products(None, None, 'below_cost', SimpleNamespace(org_id=org))
+        listed = await W.products(None, None, 'below_cost', Ctx(None, org, 'owner'))
         self.assertEqual([r['name'] for r in listed['items']], ['Phone'])
 
     async def test_a_list_margin_leaves_the_tax_out_and_needs_a_cost(self):
-        from types import SimpleNamespace
-        from app.routers import workspace as W
         await self.pool.execute('delete from sales where org_id=$1', self.org)
         db.cache_clear()
-        got = {r['name']: r['margin'] for r in (await W.products(None, None, None, SimpleNamespace(org_id=str(self.org))))['items']}
+        got = {r['name']: r['margin'] for r in (await W.products(None, None, None, Ctx(None, str(self.org), 'owner')))['items']}
         self.assertEqual({k: None if v is None else float(v) for k, v in got.items()}, {'Phone': -7.8, 'Case': 60.0, 'Gift': None})
 
     async def test_a_till_that_keeps_tax_beside_the_price_is_not_taxed_twice(self):

@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from .. import db
 from ..auth import Ctx, require
+from ..services import cashier
 from ..services import insights as I
 from ..services import salesnet as N
 from ..services.branches import split_unassigned
@@ -58,7 +59,7 @@ async def sale(sale_id: str, ctx: Ctx = Depends(require("view_sales"))):
     # A receipt settled in two ways is one sale under "mixed"; its parts are kept apart.
     s["payments"] = await db.fetch("""select method, sum(abs(amount)) amount from pos_sale_payments
         where sale_id=$1 and org_id=$2 and method is not null group by 1 order by 2 desc""", sale_id, ctx.org_id) if s["payment_method"] == "mixed" else []
-    return s
+    return s if ctx.can("view_finance") else cashier.sale(s)
 
 
 # What each product sold in the 30 days ending at window_end, by the shared money
@@ -74,6 +75,10 @@ SOLD_30 = f"""select si.product_id, sum(si.quantity*{N.SIGN}) q30, sum({N.NET_LI
 
 @router.get("/products")
 async def products(q: str | None = None, category_id: str | None = None, filter: str | None = None, ctx: Ctx = Depends(require("view_sales"))):
+    finance = ctx.can("view_finance")
+    if filter == "below_cost" and not finance:
+        # The list alone tells which products cost more than they sell for.
+        raise HTTPException(403, f"Your role ({ctx.role}) cannot do this")
     end = await I.window_end(ctx.org_id)
     rows = await db.fetch(f"""
         with sold as ({SOLD_30} group by 1),
@@ -117,7 +122,7 @@ async def products(q: str | None = None, category_id: str | None = None, filter:
         import datetime as dt
         rows = [r for r in rows if r["next_expiry"] and dt.date.fromisoformat(r["next_expiry"]).toordinal() <= lim]
     cats = await db.fetch("select id, name, name_ar from categories where org_id=$1 order by name", ctx.org_id)
-    return {"items": rows, "categories": cats}
+    return {"items": rows if finance else cashier.pick_all(rows, cashier.PRODUCT_ROW), "categories": cats}
 
 
 @router.get("/products/{pid}")
@@ -138,6 +143,8 @@ async def product(pid: str, ctx: Ctx = Depends(require("view_sales"))):
     p["sold30"], p["revenue30"] = sold.get("q30") or 0, sold.get("rev30") or 0
     p["profit30"], p["margin30"] = sold.get("gp30") if sold else 0, sold.get("margin30")
     p["cost_known"] = bool(p["cost"])
+    if not ctx.can("view_finance"):
+        return cashier.product(p)
     p["aliases"] = await db.fetch("select alias, source from product_aliases where product_id=$1", pid)
     p["forecast"] = await I.forecast(ctx.org_id, product_id=pid, horizon=60)
     return p
@@ -188,7 +195,7 @@ async def customer(cid: str, ctx: Ctx = Depends(require("view_sales"))):
         where s.customer_id=$1 and {N.COUNTED} group by 1 order by 1""", cid)
     # first_seen is the day the customer was added here: a year of sales imported today makes everyone new.
     c["first_visit"] = await db.fetchval("select min(amman_date(sold_at)) from sales where customer_id=$1 and status='completed'", cid)
-    return c
+    return c if ctx.can("view_finance") else cashier.customer(c)
 
 
 # What the column holds when nobody gave any terms (db/migrations/001_core.sql). No file
@@ -203,7 +210,7 @@ def _given_terms(s: dict) -> dict:
 
 
 @router.get("/suppliers")
-async def suppliers(ctx: Ctx = Depends(require("view_sales"))):
+async def suppliers(ctx: Ctx = Depends(require("view_finance"))):
     rows = await db.fetch("""select su.*, (select count(*) from products p where p.supplier_id=su.id) products,
             (select coalesce(sum(total),0) from purchases pu where pu.supplier_id=su.id and pu.ordered_at > now() - interval '90 days') spend90,
             (select max(ordered_at) from purchases pu where pu.supplier_id=su.id) last_order,
@@ -213,7 +220,7 @@ async def suppliers(ctx: Ctx = Depends(require("view_sales"))):
 
 
 @router.get("/suppliers/{sid}")
-async def supplier(sid: str, ctx: Ctx = Depends(require("view_sales"))):
+async def supplier(sid: str, ctx: Ctx = Depends(require("view_finance"))):
     s = await db.fetchrow("select * from suppliers where id=$1 and org_id=$2", sid, ctx.org_id)
     if not s:
         raise HTTPException(404)
@@ -227,16 +234,12 @@ async def supplier(sid: str, ctx: Ctx = Depends(require("view_sales"))):
 
 
 @router.get("/employees")
-async def employees(days: int = 30, ctx: Ctx = Depends(require("view_sales"))):
-    rows = await I.employees_perf(ctx.org_id, max(7, min(days, 365)))
-    if ctx.can("view_finance"):
-        return rows
-    # What a colleague earns is finance. The screen left the column out; the answer must too.
-    return [{k: v for k, v in r.items() if k != "monthly_salary"} for r in rows]
+async def employees(days: int = 30, ctx: Ctx = Depends(require("view_finance"))):
+    return await I.employees_perf(ctx.org_id, max(7, min(days, 365)))
 
 
 @router.get("/branches")
-async def branches(ctx: Ctx = Depends(require("view_sales"))):
+async def branches(ctx: Ctx = Depends(require("view_finance"))):
     end = await I.window_end(ctx.org_id)
     rows = await db.fetch(f"""
         select b.id, b.name, b.name_ar, b.city, b.area, b.lat, b.lng, b.opened_at,
@@ -268,7 +271,7 @@ async def branches(ctx: Ctx = Depends(require("view_sales"))):
 
 
 @router.get("/purchases")
-async def purchases(status: str | None = None, ctx: Ctx = Depends(require("view_sales"))):
+async def purchases(status: str | None = None, ctx: Ctx = Depends(require("view_finance"))):
     args = [ctx.org_id]
     w = "pu.org_id=$1"
     if status:

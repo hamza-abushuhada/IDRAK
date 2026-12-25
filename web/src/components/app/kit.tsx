@@ -7,6 +7,7 @@ import { jd, num } from "@/lib/format";
 import { Card, Skeleton } from "@/components/ui";
 import { useAssistant } from "@/components/assistant/store";
 import { useRouter } from "@/lib/router";
+import { useSession, type Role } from "./session";
 
 export function PageHeader({ title, subtitle, actions, eyebrow }: { title: React.ReactNode; subtitle?: React.ReactNode; actions?: React.ReactNode; eyebrow?: React.ReactNode }) {
   return (
@@ -118,11 +119,14 @@ export function Chip({ active, onClick, children, id, count }: { active?: boolea
   );
 }
 
-export function AskIdrak({ q, className, label }: { q: string; className?: string; label?: string }) {
+/** `min` is for a question IDRAK AI answers only from that role up. */
+export function AskIdrak({ q, className, label, min = "cashier" }: { q: string; className?: string; label?: string; min?: Role }) {
   const tx = useTx();
   const locale = useLocale();
   const router = useRouter();
   const ask = useAssistant((s) => s.ask);
+  const { can } = useSession();
+  if (!can(min)) return null;
   return (
     <button onClick={() => { ask(q); router.push(`/${locale}/app/assistant`); }} className={clsx("inline-flex items-center gap-1.5 rounded-full border border-dashed border-terra/50 px-3 py-1 text-[12.5px] text-terra hover:bg-terra-soft/60", className)}>
       <Sparkles size={13} />{label || tx("Ask Idrak", "اسأل إدراك")}

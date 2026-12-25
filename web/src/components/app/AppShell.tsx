@@ -24,6 +24,8 @@ type Item = { href: string; en: string; ar: string; icon: React.ComponentType<{ 
 // (Products & stock, Customers, Operations, Insights) or a section of Settings.
 // `/app/*` routes that no longer have an entry redirect to their new tab, so
 // old links and bookmarks keep working — see next.config.ts.
+// A cashier has four areas and IDRAK AI. The rest opens with "accountant": each
+// closed section keeps a gate in its layout.tsx, and the server refuses it too.
 const NAV: { en: string; ar: string; items: Item[] }[] = [
   {
     en: "Overview", ar: "نظرة عامة", items: [
@@ -36,14 +38,14 @@ const NAV: { en: string; ar: string; items: Item[] }[] = [
       { href: "/app/sales", en: "Sales", ar: "المبيعات", icon: Receipt },
       { href: "/app/products", en: "Products & stock", ar: "الأصناف والمخزون", icon: PackageSearch },
       { href: "/app/customers", en: "Customers", ar: "الزبائن", icon: Users },
-      { href: "/app/suppliers", en: "Suppliers", ar: "الموردين", icon: Truck },
-      { href: "/app/operations", en: "Operations", ar: "العمليات", icon: Store },
+      { href: "/app/suppliers", en: "Suppliers", ar: "الموردين", icon: Truck, min: "accountant" },
+      { href: "/app/operations", en: "Operations", ar: "العمليات", icon: Store, min: "accountant" },
     ],
   },
   {
     en: "Intelligence", ar: "التحليلات", items: [
-      { href: "/app/insights", en: "Insights", ar: "الرؤى والتحليلات", icon: Lightbulb },
-      { href: "/app/reports", en: "Reports", ar: "التقارير", icon: FileText },
+      { href: "/app/insights", en: "Insights", ar: "الرؤى والتحليلات", icon: Lightbulb, min: "accountant" },
+      { href: "/app/reports", en: "Reports", ar: "التقارير", icon: FileText, min: "accountant" },
     ],
   },
   {
@@ -54,7 +56,7 @@ const NAV: { en: string; ar: string; items: Item[] }[] = [
   },
   {
     en: "Admin", ar: "الإدارة", items: [
-      { href: "/app/settings", en: "Settings", ar: "الإعدادات", icon: Settings },
+      { href: "/app/settings", en: "Settings", ar: "الإعدادات", icon: Settings, min: "accountant" },
     ],
   },
 ];

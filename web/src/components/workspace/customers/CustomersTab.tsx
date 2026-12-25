@@ -74,7 +74,7 @@ function Customers() {
         <p className="max-w-2xl text-[14px] text-ink-2">
           {tx("Grouped by how recently, how often and how much they buy — so you know who to thank and who to call.", "مقسّمين حسب آخر زيارة وقديش بيجوا وقديش بيصرفوا — عشان تعرف مين تشكر ومين تتصل فيه.")}
         </p>
-        <AskIdrak q={ask} />
+        <AskIdrak min="accountant" q={ask} />
       </div>
 
       <div data-basira="customer-segments" className="mb-4 flex flex-wrap gap-2">

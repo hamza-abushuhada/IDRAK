@@ -17,21 +17,27 @@ import Chart, { PALETTE, axisStyle } from "@/components/app/Chart";
 import { LogoMark } from "@/components/Logo";
 import { useAssistant, type Block, type ChartSpec, type Msg, type SessionRow, type Spot } from "./store";
 
-const COMMANDS = [
-  { cmd: "/report", en: "This week's summary", ar: "ملخص الأسبوع" },
-  { cmd: "/leaks", en: "Where am I losing money?", ar: "وين عم أخسر مصاري؟" },
-  { cmd: "/forecast ", en: "Forecast a product", ar: "توقّع طلب صنف" },
-  { cmd: "/reorder", en: "What should I order now?", ar: "شو لازم أطلب هلأ؟" },
-  { cmd: "/clean", en: "Upload & clean a file", ar: "ارفع ملف ونظّفه" },
+// `min`: the server refuses these to a cashier, so they are not offered to one.
+type Offer = { en: string; ar: string; min?: "accountant" };
+const COMMANDS: (Offer & { cmd: string })[] = [
+  { cmd: "/report", en: "This week's summary", ar: "ملخص الأسبوع", min: "accountant" },
+  { cmd: "/leaks", en: "Where am I losing money?", ar: "وين عم أخسر مصاري؟", min: "accountant" },
+  { cmd: "/forecast ", en: "Forecast a product", ar: "توقّع طلب صنف", min: "accountant" },
+  { cmd: "/reorder", en: "What should I order now?", ar: "شو لازم أطلب هلأ؟", min: "accountant" },
+  { cmd: "/clean", en: "Upload & clean a file", ar: "ارفع ملف ونظّفه", min: "accountant" },
   { cmd: "/goto ", en: "Open a screen", ar: "افتح شاشة" },
   { cmd: "/help", en: "Show commands", ar: "اعرض الأوامر" },
 ];
 
-const SUGGESTIONS = [
+const SUGGESTIONS: (Offer & { icon: typeof TrendingUp })[] = [
   { icon: TrendingUp, en: "How did my sales go this week?", ar: "كيف كانت مبيعاتي هالأسبوع؟" },
-  { icon: Siren, en: "Where am I losing money?", ar: "وين عم أخسر مصاري؟" },
+  { icon: Siren, en: "Where am I losing money?", ar: "وين عم أخسر مصاري؟", min: "accountant" },
   { icon: LineChart, en: "Compare my branches last month with a chart", ar: "قارن فروعي الشهر الماضي وارسم مخطط" },
-  { icon: ShoppingBasket, en: "What should I reorder before Ramadan?", ar: "شو لازم أطلب قبل رمضان؟" },
+  { icon: ShoppingBasket, en: "What should I reorder before Ramadan?", ar: "شو لازم أطلب قبل رمضان؟", min: "accountant" },
+];
+const CASHIER_SUGGESTIONS: typeof SUGGESTIONS = [
+  { icon: ShoppingBasket, en: "What sold the most this month?", ar: "شو أكثر إشي انباع هالشهر؟" },
+  { icon: Compass, en: "Show me the products running low", ar: "ورجيني الأصناف اللي قرّبت تخلص" },
 ];
 
 // What to call a screen on the card the user taps. Keys with a "?tab=" are the
@@ -188,6 +194,9 @@ function Orb({ size = 64, live = false }: { size?: number; live?: boolean }) {
 
 function Welcome({ name, onPick }: { name: string; onPick: (q: string) => void }) {
   const tx = useTx();
+  const { can } = useSession();
+  const finance = can("accountant");
+  const suggestions = finance ? SUGGESTIONS : [...SUGGESTIONS.filter((s) => !s.min), ...CASHIER_SUGGESTIONS];
   return (
     <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col items-center justify-center px-5 py-10 text-center">
       <div className="idrak-rise"><Orb size={68} /></div>
@@ -195,11 +204,13 @@ function Welcome({ name, onPick }: { name: string; onPick: (q: string) => void }
         {name ? tx(`Hi ${name}, what do you want to know?`, `أهلين ${name}، شو حابب تعرف؟`) : tx("What do you want to know?", "شو حابب تعرف؟")}
       </h1>
       <p className="idrak-rise mt-3 max-w-lg text-[13.5px] leading-relaxed text-ink-3 sm:text-[14.5px]" style={{ animationDelay: "140ms" }}>
-        {tx("Ask about sales, stock, customers or money leaks. I read your shop's data and can show you where things are in the app.",
+        {!finance ? tx("Ask about sales, stock or customers. I can show you where things are in the app.",
+          "اسألني عن المبيعات أو المخزون أو الزبائن، وبقدر أورجيك وين الأشياء بالتطبيق.")
+          : tx("Ask about sales, stock, customers or money leaks. I read your shop's data and can show you where things are in the app.",
           "اسألني عن المبيعات، المخزون، الزبائن أو الخسائر. بقرأ بيانات محلّك وبقدر أورجيك وين الأشياء بالتطبيق.")}
       </p>
       <div className="mt-7 grid w-full gap-2 sm:mt-9 sm:grid-cols-2 sm:gap-2.5">
-        {SUGGESTIONS.map((s, i) => (
+        {suggestions.map((s, i) => (
           <button key={s.en} onClick={() => onPick(tx(s.en, s.ar))}
             className="idrak-rise group flex items-center gap-3 rounded-2xl border border-line bg-[#FFFCF7] px-3.5 py-2.5 text-start text-[13.5px] sm:px-4 sm:py-3.5 sm:text-[14px] text-ink-2 shadow-[var(--shadow-paper)] transition duration-300 hover:-translate-y-0.5 hover:border-terra/40 hover:text-ink hover:shadow-[var(--shadow-lift)]"
             style={{ animationDelay: `${200 + i * 70}ms` }}>
@@ -403,10 +414,11 @@ function Composer({ value, onChange, onSend, inputRef }: {
   const locale = useLocale();
   const busy = useAssistant((s) => s.busy);
   const stop = useAssistant((s) => s.stop);
+  const { can } = useSession();
   const [listening, setListening] = useState(false);
   const recRef = useRef<any>(null);
   const showCmds = value.startsWith("/") && !value.includes(" ");
-  const cmds = COMMANDS.filter((c) => c.cmd.startsWith(value.trim() || "/"));
+  const cmds = COMMANDS.filter((c) => (!c.min || can(c.min)) && c.cmd.startsWith(value.trim() || "/"));
 
   function toggleVoice() {
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;

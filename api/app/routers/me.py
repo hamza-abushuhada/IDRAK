@@ -11,7 +11,7 @@ from ..cleaning.arabic import match_key, place_key
 from ..services.branches import is_real, linked_stores, move_links, move_stock
 from ..auth import Ctx, User, current_user, org_ctx, require
 from ..config import settings
-from ..services import email
+from ..services import cashier, email
 
 router = APIRouter(tags=["account"])
 
@@ -98,7 +98,7 @@ async def get_org(ctx: Ctx = Depends(org_ctx)):
         (select coalesce(sum(row_count),0) from uploads where org_id=$1 and created_at > now() - interval '30 days') rows_30d,
         (select count(*) from ai_usage where org_id=$1 and created_at > now() - interval '30 days') ai_calls_30d,
         (select count(*) from memberships where org_id=$1) members""", ctx.org_id)
-    return o
+    return o if ctx.can("view_finance") else cashier.org(o)
 
 
 class OrgPatch(BaseModel):
@@ -263,7 +263,7 @@ async def delete_branch(branch_id: str, ctx: Ctx = Depends(require("manage_org")
 
 
 @router.get("/team")
-async def team(ctx: Ctx = Depends(org_ctx)):
+async def team(ctx: Ctx = Depends(require("view_finance"))):
     members = await db.fetch("""select m.id, m.role, m.created_at, u.email, p.full_name from memberships m join auth.users u on u.id=m.user_id
                                 left join profiles p on p.id=m.user_id where m.org_id=$1 order by m.created_at""", ctx.org_id)
     invites = await db.fetch("select id,email,role,status,created_at,expires_at from invitations where org_id=$1 and status='pending' order by created_at desc", ctx.org_id)
@@ -392,13 +392,17 @@ async def revoke_invite(invite_id: str, ctx: Ctx = Depends(require("manage_team"
 
 @router.get("/notifications")
 async def notifications(ctx: Ctx = Depends(org_ctx)):
-    rows = await db.fetch("select * from notifications where org_id=$1 and (user_id is null or user_id=$2) order by created_at desc limit 30", ctx.org_id, ctx.user.id)
+    # What is told to the whole business comes from alerts and file cleaning, two
+    # areas a cashier has no part in: they get what is addressed to them.
+    rows = await db.fetch("select * from notifications where org_id=$1 and (user_id=$2 or (user_id is null and $3)) order by created_at desc limit 30",
+                          ctx.org_id, ctx.user.id, ctx.can("view_finance"))
     return {"items": rows, "unread": sum(1 for r in rows if not r["read_at"])}
 
 
 @router.post("/notifications/read")
 async def read_all(ctx: Ctx = Depends(org_ctx)):
-    await db.execute("update notifications set read_at=now() where org_id=$1 and (user_id is null or user_id=$2) and read_at is null", ctx.org_id, ctx.user.id)
+    await db.execute("update notifications set read_at=now() where org_id=$1 and (user_id=$2 or (user_id is null and $3)) and read_at is null",
+                     ctx.org_id, ctx.user.id, ctx.can("view_finance"))
     return {"ok": True}
 
 

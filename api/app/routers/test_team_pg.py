@@ -17,7 +17,9 @@ from app.routers import me
 from app.services.test_money_truth_pg import MoneyCase
 
 
-class Team(MoneyCase):
+class Members(MoneyCase):
+    """A shop with an owner, another shop beside it, and requests made as anybody."""
+
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.shop = str(self.org)
@@ -53,6 +55,11 @@ class Team(MoneyCase):
     async def role_of(self, user):
         return await self.pool.fetchval("select role from memberships where org_id=$1 and user_id=$2", self.org, uuid.UUID(user.id))
 
+    async def member(self, role):
+        return await self.person(f"{role}-{uuid.uuid4().hex[:6]}@example.org", self.shop, role)
+
+
+class Team(Members):
     async def test_an_invited_person_joins_with_the_role_they_were_given(self):
         sara = await self.person("sara@example.org")
         token = await self.invite(" Sara@Example.org ", "accountant")
@@ -107,15 +114,11 @@ class Team(MoneyCase):
             await self.ask("POST", f"/invitations/{r.json()['link'].rsplit('/', 1)[1]}/accept")
         self.assertEqual(await self.role_of(self.owner), "owner")
 
-    async def member(self, role):
-        return await self.person(f"{role}-{uuid.uuid4().hex[:6]}@example.org", self.shop, role)
-
     async def test_a_cashier_can_change_nothing_that_belongs_to_the_business(self):
         """Every route that writes, asked directly: hiding a button is not a permission."""
         # A person's own things, and work that runs by itself while an app is open.
         own = {"/me", "/me/join-demo", "/orgs", "/invitations/{token}/accept", "/notifications/read",
-               "/assistant/chat", "/assistant/sessions/{sid}", "/reports/digest", "/insights/simulate",
-               "/integrations/catch-up"}
+               "/assistant/chat", "/assistant/sessions/{sid}", "/integrations/catch-up"}
         outside = ("/public/", "/integrations/webhooks/", "/integrations/store/notify", "/integrations/loyverse/webhook",
                    "/integrations/woocommerce/", "/integrations/lab/")
         cashier, tried = await self.member("cashier"), 0
@@ -139,19 +142,18 @@ class Team(MoneyCase):
         await self.pool.execute("insert into employees(org_id,full_name,monthly_salary) values($1,'Lina',450)", self.org)
         for role, rank in ROLE_RANK.items():
             r = await self.ask("GET", "/ws/employees", await self.member(role))
-            self.assertEqual(r.status_code, 200, r.text)
             if rank >= ROLE_RANK[PERMISSIONS["view_finance"]]:
+                self.assertEqual(r.status_code, 200, r.text)
                 self.assertEqual(float(r.json()[0]["monthly_salary"]), 450, role)
             else:
-                self.assertNotIn("monthly_salary", r.json()[0], role)
-                self.assertNotIn("450", r.text, role)
+                self.assertEqual(r.status_code, 403, role)
 
     async def test_invoice_readiness_does_not_come_in_through_the_summary(self):
         for role, may in {"cashier": False, "accountant": True}.items():
             who = await self.member(role)
             self.assertEqual((await self.ask("GET", "/compliance", who)).status_code, 200 if may else 403, role)
             r = await self.ask("GET", "/reports/summary", who)
-            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.status_code, 200 if may else 403, role)
             self.assertEqual("compliance" in r.json(), may, role)
 
     async def test_an_uploaded_file_is_not_a_way_around_the_salary_rule(self):

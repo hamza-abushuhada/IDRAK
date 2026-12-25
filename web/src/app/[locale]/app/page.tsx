@@ -25,7 +25,8 @@ function DashboardScreen() {
   const tx = useTx();
   const locale = useLocale();
   const nm = useName();
-  const { org } = useSession();
+  const { org, can } = useSession();
+  const finance = can("accountant");   // a cashier is sent no cost, profit or margin
   const [daysRaw] = useParamState("days", "30");
   const days = oneOf(daysRaw, RANGES, "30");
   const [startRaw, setStart] = useParamState("start", "");
@@ -70,7 +71,8 @@ function DashboardScreen() {
         eyebrow={tx("Business report", "تقرير الشغل")}
         title={org ? tx(`How ${org.name} is doing`, `كيف ماشي الشغل في ${org.name_ar || org.name}`) : tx("How the business is doing", "كيف ماشي الشغل")}
         subtitle={<>
-          {tx("Sales, profit and where to look next — so you know what to fix this week.", "المبيعات والربح ووين لازم تركّز — عشان تعرف شو تصلّح هالأسبوع.")}
+          {finance ? tx("Sales, profit and where to look next — so you know what to fix this week.", "المبيعات والربح ووين لازم تركّز — عشان تعرف شو تصلّح هالأسبوع.")
+            : tx("Sales, best sellers and busy hours.", "المبيعات والأكثر مبيعاً وأوقات الذروة.")}
           {rangeLabel && <span className="ms-1 text-ink-3">· <span className="num">{rangeLabel}</span>{branchName && ` · ${branchName}`}</span>}
         </>}
         actions={<>
@@ -106,7 +108,7 @@ function DashboardScreen() {
             <option value="">{tx("All branches", "كل الفروع")}</option>
             {(orgQ.data?.branches || []).map((b) => <option key={b.id} value={b.id}>{nm(b.name, b.name_ar)}</option>)}
           </Select>
-          <AskIdrak q={tx(`Summarise my last ${days} days: what went well, what went badly, and the one thing I should do this week.`,
+          <AskIdrak q={!finance ? tx(`How were sales in the last ${days} days, and what sold the most?`, `كيف كانت المبيعات آخر ${days} يوم، وشو أكثر إشي انباع؟`) : tx(`Summarise my last ${days} days: what went well, what went badly, and the one thing I should do this week.`,
             `لخّصلي آخر ${days} يوم: شو ماشي منيح، شو مش ماشي، وشو أهم إشي لازم أعمله هالأسبوع؟`)} />
         </>}
       />
@@ -132,24 +134,27 @@ function DashboardScreen() {
               </span>
             </p>
           )}
-          <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3 xl:grid-cols-5">
-            {!k ? Array.from({ length: 5 }).map((_, i) => <StatSkeleton key={i} />) : (<>
+          <div className={clsx("grid grid-cols-2 gap-3 sm:gap-4", finance ? "lg:grid-cols-3 xl:grid-cols-5" : "lg:grid-cols-4")}>
+            {!k ? Array.from({ length: finance ? 5 : 4 }).map((_, i) => <StatSkeleton key={i} />) : (<>
               <Stat id="kpi-revenue" tone="terra" label={tx("Net sales", "صافي المبيعات")} value={<Money v={k.revenue} compact />} delta={d.deltas.revenue}
                 hint={k.returns_value
                   ? tx(`Gross ${jd(k.gross_sales ?? k.revenue, locale)} − returns ${jd(k.returns_value, locale)}`,
                        `الإجمالي ${jd(k.gross_sales ?? k.revenue, locale)} − مرتجعات ${jd(k.returns_value, locale)}`)
                   : vsLabel} />
-              <Stat id="kpi-profit" tone="olive" label={tx("Gross profit (net of returns)", "الربح الإجمالي (بعد المرتجعات)")} value={<Money v={k.profit} compact />} delta={d.deltas.profit}
+              {finance && <Stat id="kpi-profit" tone="olive" label={tx("Gross profit (net of returns)", "الربح الإجمالي (بعد المرتجعات)")} value={<Money v={k.profit} compact />} delta={d.deltas.profit}
                 hint={k.profit === null ? tx("Needs product costs", "بحاجة لتكلفة الأصناف") : k.returns_value
                   ? tx(`Before returns ${jd(k.gross_profit ?? k.profit, locale)}`, `قبل المرتجعات ${jd(k.gross_profit ?? k.profit, locale)}`)
-                  : vsLabel} />
+                  : vsLabel} />}
               <Stat id="kpi-basket" label={tx("Average basket", "متوسط السلة")} value={<Money v={k.basket} decimals={3} />} delta={d.deltas.basket}
                 hint={tx(`${num(k.units_per_tx, 1)} items per receipt`, `${num(k.units_per_tx, 1)} قطعة بالفاتورة`)} />
-              <Stat id="kpi-margin" label={tx("Gross margin", "هامش الربح الإجمالي")} value={<span className="num">{pct(k.margin)}</span>} delta={d.deltas.margin}
+              {!finance ? (
+                <Stat id="kpi-discounts" label={tx("Discounts", "الخصومات")} value={<Money v={k.discounts} compact />} delta={d.deltas.discounts} inverse
+                  hint={tx(`Returns ${jd(k.returns_value ?? 0, locale)}`, `مرتجعات ${jd(k.returns_value ?? 0, locale)}`)} />
+              ) : <Stat id="kpi-margin" label={tx("Gross margin", "هامش الربح الإجمالي")} value={<span className="num">{pct(k.margin)}</span>} delta={d.deltas.margin}
                 hint={k.returns
                   ? tx(`Discounts ${jd(k.discounts, locale)} · returns ${jd(k.returns_value ?? 0, locale)}`,
                        `خصومات ${jd(k.discounts, locale)} · مرتجعات ${jd(k.returns_value ?? 0, locale)}`)
-                  : tx(`Discounts ${jd(k.discounts, locale)}`, `خصومات ${jd(k.discounts, locale)}`)} />
+                  : tx(`Discounts ${jd(k.discounts, locale)}`, `خصومات ${jd(k.discounts, locale)}`)} />}
               <Stat id="kpi-transactions" label={tx("Receipts", "عدد الفواتير")} value={<N v={k.tx} />} delta={d.deltas.tx}
                 hint={tx(`${num(k.customers)} known customers · ${num(k.voids)} voids · ${num(k.returns ?? 0)} returns`,
                          `${num(k.customers)} زبون معروف · ${num(k.voids)} ملغية · ${num(k.returns ?? 0)} مرتجع`)} />
@@ -158,8 +163,8 @@ function DashboardScreen() {
 
           <div className="mt-5 grid gap-5 lg:grid-cols-3">
             <Section id="chart-sales" className="lg:col-span-2" title={tx("Sales trend", "حركة المبيعات")}
-              subtitle={tx("Daily net sales (bars) and gross profit (line)", "صافي المبيعات اليومي (أعمدة) والربح الإجمالي (خط)")}>
-              {d ? (d.series.length ? <SalesTrendChart series={d.series} /> : <Empty title={tx("No sales in this period", "ما في مبيعات بهالفترة")} />) : <ChartSkeleton height={280} />}
+              subtitle={finance ? tx("Daily net sales (bars) and gross profit (line)", "صافي المبيعات اليومي (أعمدة) والربح الإجمالي (خط)") : tx("Daily net sales", "صافي المبيعات اليومي")}>
+              {d ? (d.series.length ? <SalesTrendChart series={d.series} profit={finance} /> : <Empty title={tx("No sales in this period", "ما في مبيعات بهالفترة")} />) : <ChartSkeleton height={280} />}
             </Section>
             <Goals d={d} />
           </div>
@@ -172,8 +177,8 @@ function DashboardScreen() {
                 { key: "name", label: tx("Product", "الصنف"), render: (r) => <LinkCell href={`/${locale}/app/products/${r.id}`}>{nm(r.name, r.name_ar)}</LinkCell> },
                 { key: "qty", label: tx("Units", "الكمية"), align: "end", render: (r) => <N v={r.qty} /> },
                 { key: "revenue", label: tx("Net sales", "صافي المبيعات"), align: "end", render: (r) => <Money v={r.revenue} /> },
-                { key: "margin", label: tx("Margin", "الهامش"), align: "end", className: "hidden sm:table-cell",
-                  render: (r) => <span className="num text-ink-2" title={r.margin === null ? tx("No cost recorded for this product", "ما في تكلفة مسجّلة لهالصنف") : undefined}>{pct(r.margin)}</span> },
+                ...(!finance ? [] : [{ key: "margin", label: tx("Margin", "الهامش"), align: "end" as const, className: "hidden sm:table-cell",
+                  render: (r: Dashboard["top_products"][number]) => <span className="num text-ink-2" title={r.margin === null ? tx("No cost recorded for this product", "ما في تكلفة مسجّلة لهالصنف") : undefined}>{pct(r.margin)}</span> }]),
               ]} />
             </Section>
             <Branches d={d} />
@@ -198,7 +203,7 @@ function DashboardScreen() {
           )}
 
           <Section id="category-mix" className="mt-5" title={tx("Category mix", "توزيع الأقسام")}
-            subtitle={tx("Where revenue comes from, and how much each category keeps as profit", "من وين بتيجي المبيعات، وقدّيش كل قسم بيربّح")}>
+            subtitle={finance ? tx("Where revenue comes from, and how much each category keeps as profit", "من وين بتيجي المبيعات، وقدّيش كل قسم بيربّح") : tx("Where revenue comes from", "من وين بتيجي المبيعات")}>
             <Categories d={d} />
           </Section>
         </>
@@ -249,12 +254,13 @@ function Goals({ d }: { d?: Dashboard }) {
 
 function Branches({ d }: { d?: Dashboard }) {
   const tx = useTx();
+  const { can } = useSession();
   const locale = useLocale();
   const nm = useName();
   const max = Math.max(1, ...(d?.branches || []).map((b) => b.revenue));
   return (
     <Section id="branch-compare" className="lg:col-span-2" title={tx("Branches", "الفروع")} subtitle={tx("Revenue and growth vs the previous period", "المبيعات والنمو مقارنة بالفترة اللي قبل")}
-      action={<Link href={`/${locale}/app/operations?tab=branches`} className="text-[12.5px] text-terra hover:underline">{tx("Compare", "قارن")}</Link>}>
+      action={can("accountant") && <Link href={`/${locale}/app/operations?tab=branches`} className="text-[12.5px] text-terra hover:underline">{tx("Compare", "قارن")}</Link>}>
       {!d ? <div className="space-y-4">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-12 w-full" />)}</div> : !d.branches.length ? <Empty title={tx("No branches", "ما في فروع")} /> : (
         <ul className="space-y-4">
           {d.branches.map((b, i) => (
@@ -372,6 +378,7 @@ function Channels({ d }: { d?: Dashboard }) {
 
 function Categories({ d }: { d?: Dashboard }) {
   const tx = useTx();
+  const { can } = useSession();
   const nm = useName();
   if (!d) return <div className="grid gap-4 sm:grid-cols-2">{Array.from({ length: 8 }).map((_, i) => <Skeleton key={i} className="h-9 w-full" />)}</div>;
   if (!d.categories.length) return <Empty title={tx("No categories yet", "ما في أقسام لسّا")} />;
@@ -391,7 +398,7 @@ function Categories({ d }: { d?: Dashboard }) {
               </span>
             </div>
             <ShareBar className="mt-1.5" value={(100 * c.revenue) / max} tone="saffron" />
-            {m === null ? (
+            {!can("accountant") ? null : m === null ? (
               <p className="mt-1 text-[12px] text-ink-3">{c.revenue < 0 ? tx("money given back without naming an item", "مبالغ رجعت للزبون بلا تحديد صنف") : tx("margin unknown: no cost recorded", "الهامش غير معروف: ما في تكلفة مسجّلة")}</p>
             ) : (
               <p className={clsx("mt-1 text-[12px]", m < 15 ? "text-danger" : "text-ink-3")}>

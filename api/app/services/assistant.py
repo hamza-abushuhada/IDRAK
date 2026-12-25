@@ -12,7 +12,7 @@ from rapidfuzz import fuzz, process
 
 from .. import db
 from ..config import settings
-from . import ai
+from . import ai, cashier
 from . import insights as I
 
 log = logging.getLogger("idrak.assistant")
@@ -299,7 +299,17 @@ async def _find(org_id: str, entity: str, query: str) -> list[dict]:
     return [{**rows[i], "score": s} for _, s, i in best if s >= 55]
 
 
-async def run_tool(name: str, args: dict, org_id: str, locale: str, emit) -> dict:
+def tools_for(role: str) -> list[dict]:
+    return [t for t in TOOLS if t["name"] in cashier.AI_TOOLS] if cashier.is_limited(role) else TOOLS
+
+
+async def run_tool(name: str, args: dict, org_id: str, role: str, locale: str, emit) -> dict:
+    # Asked here and not only of the list the model is offered: a name it was
+    # never given, or one remembered from another chat, must not run either.
+    limited = cashier.is_limited(role)
+    if limited and (name not in cashier.AI_TOOLS
+                    or (name == "find_records" and args.get("entity") not in cashier.AI_RECORDS)):
+        return {"error": cashier.NOT_YOURS["ar" if locale == "ar" else "en"]}
     if name == "query_business_data":
         return await _sql(org_id, args.get("sql", ""))
     if name == "get_kpis":
@@ -309,6 +319,8 @@ async def run_tool(name: str, args: dict, org_id: str, locale: str, emit) -> dic
             f = await _find(org_id, "branch", args["branch_name"])
             bid = f[0]["id"] if f else None
         d = await I.dashboard(org_id, max(1, min(days, 365)), bid)
+        if limited:
+            d = cashier.dashboard(d)
         return {"range": d["range"], "kpis": d["kpis"], "change_vs_previous_pct": d["deltas"],
                 "top_products": [{"name": p["name"], "name_ar": p["name_ar"], "revenue": round(p["revenue"], 1), "qty": p["qty"]} for p in d["top_products"][:6]],
                 "branches": [{"name": b["name"], "revenue": round(b["revenue"], 1), "tx": b["tx"], "growth_pct": b["growth"]} for b in d["branches"]]}
@@ -346,7 +358,13 @@ async def run_tool(name: str, args: dict, org_id: str, locale: str, emit) -> dic
         p = valid_path(args.get("path", ""))
         if not p:
             return {"error": "Unknown screen. Use one of the listed paths."}
-        full = p + (("?" + args["query"].lstrip("?")) if args.get("query") else "")
+        query = (args.get("query") or "").lstrip("?")
+        if limited:
+            if not cashier.may_open(p):
+                return {"error": cashier.NOT_YOURS["ar" if locale == "ar" else "en"]}
+            if p != "/app/products" or query not in cashier.PRODUCT_FILTERS:
+                query = ""
+        full = p + (f"?{query}" if query else "")
         await emit({"type": "navigate", "path": full})
         return {"ok": True, "opened": full, "elements": elements_for(p)}
     if name == "highlight":
@@ -446,11 +464,16 @@ REFUSAL = {
 
 async def chat(org_id: str, user, role: str, message: str, session_id: str | None, locale: str, page: dict | None, emit) -> None:
     org = await db.fetchrow("select name, name_ar, industry, city from organizations where id=$1", org_id)
+    limited = cashier.is_limited(role)
+    if limited and session_id and not await db.fetchval(
+            f"select 1 from chat_sessions s where s.id=$1 and s.org_id=$2 and s.user_id=$3 and {cashier.OWN_CHATS}",
+            session_id, org_id, user.id):
+        session_id = None   # its earlier answers would be read back to the model
     if not session_id:
         session_id = str(await db.fetchval("insert into chat_sessions(org_id,user_id,title) values($1,$2,$3) returning id", org_id, user.id, message[:80]))
     await emit({"type": "session", "id": session_id})
     await db.execute("insert into chat_messages(session_id,org_id,role,content) values($1,$2,'user',$3)", session_id, org_id, message)
-    events_log: list[dict] = []
+    events_log: list[dict] = [cashier.MARK] if limited else []
 
     async def emit_log(e):
         if e["type"] in ("tool_start", "tool_end", "navigate", "highlight", "chart", "email_draft", "refused"):
@@ -466,8 +489,12 @@ async def chat(org_id: str, user, role: str, message: str, session_id: str | Non
     if m.startswith("/"):
         cmd, _, rest = m[1:].partition(" ")
         cmd = cmd.lower()
+        if limited and cmd in cashier.AI_CLOSED_COMMANDS:
+            text_out = cashier.NOT_YOURS["ar" if locale == "ar" else "en"]
+            await emit({"type": "text", "delta": text_out})
+            return await _finish(session_id, org_id, text_out, events_log, emit)
         if cmd == "help":
-            text_out = slash_help(locale)
+            text_out = cashier.HELP["ar" if locale == "ar" else "en"] if limited else slash_help(locale)
             await emit({"type": "text", "delta": text_out})
             return await _finish(session_id, org_id, text_out, events_log, emit)
         if cmd in ("goto", "go", "open", "clean"):
@@ -475,6 +502,10 @@ async def chat(org_id: str, user, role: str, message: str, session_id: str | Non
             if not target:
                 best = process.extractOne(rest.strip().lower(), list(GOTO_ALIASES), scorer=fuzz.WRatio)
                 target = GOTO_ALIASES[best[0]] if best and best[1] > 60 else None
+            if target and limited and not cashier.may_open(target):
+                text_out = cashier.NOT_YOURS["ar" if locale == "ar" else "en"]
+                await emit({"type": "text", "delta": text_out})
+                return await _finish(session_id, org_id, text_out, events_log, emit)
             if target:
                 tid = str(uuid.uuid4())
                 await emit_log({"type": "tool_start", "id": tid, "name": "navigate_to", "label": TOOL_LABELS["navigate_to"][1 if locale == "ar" else 0], "args": {"path": target}})
@@ -496,11 +527,12 @@ async def chat(org_id: str, user, role: str, message: str, session_id: str | Non
         await emit({"type": "text", "delta": text_out})
         return await _finish(session_id, org_id, text_out, events_log, emit)
 
+    refusal = cashier.OFF_TOPIC if limited else REFUSAL
     await emit({"type": "status", "text": "عم يفكّر" if lang == "ar" else "Thinking"})
     if not message.startswith("/"):
         cls = await classify(m, org_id, user.id)
         if cls.get("label") == "off_topic":
-            text_out = REFUSAL["ar" if (cls.get("lang") == "ar" or lang == "ar") else "en"]
+            text_out = refusal["ar" if (cls.get("lang") == "ar" or lang == "ar") else "en"]
             await emit_log({"type": "refused", "text": "off_topic"})
             await emit({"type": "text", "delta": text_out})
             return await _finish(session_id, org_id, text_out, events_log, emit)
@@ -521,7 +553,7 @@ async def chat(org_id: str, user, role: str, message: str, session_id: str | Non
             break
         try:
             async with ai.client().beta.messages.stream(
-                    model=model, max_tokens=16000, system=system, tools=TOOLS, messages=msgs,
+                    model=model, max_tokens=16000, system=system, tools=tools_for(role), messages=msgs,
                     output_config={"effort": "medium"}, cache_control={"type": "ephemeral"},
                     betas=[ai.FALLBACK_BETA], fallbacks="default") as stream:
                 async for ev in stream:
@@ -546,7 +578,7 @@ async def chat(org_id: str, user, role: str, message: str, session_id: str | Non
             break
         await ai.track(org_id, user.id, resp.model or model, "chat", resp.usage)
         if resp.stop_reason == "refusal":
-            msg = REFUSAL["ar" if lang == "ar" else "en"]
+            msg = refusal["ar" if lang == "ar" else "en"]
             await emit_log({"type": "refused", "text": "refusal"})
             await emit({"type": "text", "delta": ("\n\n" if text_out else "") + msg})
             text_out += ("\n\n" if text_out else "") + msg
@@ -568,7 +600,7 @@ async def chat(org_id: str, user, role: str, message: str, session_id: str | Non
                 res = {"error": "invalid tool input", "INVALID_JSON": json.dumps(tu.input, default=str, ensure_ascii=False)}
             else:
                 try:
-                    res = await run_tool(tu.name, args, org_id, lang, emit_log)
+                    res = await run_tool(tu.name, args, org_id, role, lang, emit_log)
                 except Exception as e:
                     log.exception("tool error")
                     res = {"error": str(e)[:200]}

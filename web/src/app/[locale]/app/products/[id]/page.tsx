@@ -44,6 +44,8 @@ export default function ProductDetail() {
   const { can } = useSession();
   const editable = can("manager");
   const { data: p, error, refetch } = useApiQuery<Product>(`/ws/products/${id}`);
+  // A cashier is sent this product without its cost, supplier, forecast or learned names.
+  const finance = can("accountant") && !!p?.aliases;
 
   const [price, setPrice] = useState("");
   const [cost, setCost] = useState("");
@@ -76,7 +78,7 @@ export default function ProductDetail() {
     if (!p?.weekly.length) return null;
     const x = p.weekly.map((w) => date(w.w, locale, { day: "numeric", month: "short" }));
     return {
-      legend: { top: 0, data: [tx("Net sales", "صافي المبيعات"), tx("Unit price", "سعر الوحدة"), tx("Unit cost", "كلفة الوحدة")] },
+      legend: { top: 0, data: [tx("Net sales", "صافي المبيعات"), tx("Unit price", "سعر الوحدة"), ...(finance ? [tx("Unit cost", "كلفة الوحدة")] : [])] },
       grid: { left: 8, right: 8, top: 36, bottom: 8, containLabel: true },
       xAxis: { type: "category", data: x, ...axisStyle },
       yAxis: [
@@ -86,10 +88,10 @@ export default function ProductDetail() {
       series: [
         { name: tx("Net sales", "صافي المبيعات"), type: "bar", data: p.weekly.map((w) => +(w.rev ?? 0).toFixed(2)), itemStyle: { color: "#E4D8C5", borderRadius: [3, 3, 0, 0] }, barMaxWidth: 14 },
         { name: tx("Unit price", "سعر الوحدة"), type: "line", yAxisIndex: 1, step: "end", symbol: "none", data: p.weekly.map((w) => w.price === null ? null : +w.price.toFixed(3)), lineStyle: { width: 2, color: PALETTE[1] }, itemStyle: { color: PALETTE[1] } },
-        { name: tx("Unit cost", "كلفة الوحدة"), type: "line", yAxisIndex: 1, step: "end", symbol: "none", data: p.weekly.map((w) => w.cost === null ? null : +w.cost.toFixed(3)), lineStyle: { width: 2, color: PALETTE[0] }, itemStyle: { color: PALETTE[0] } },
+        ...(!finance ? [] : [{ name: tx("Unit cost", "كلفة الوحدة"), type: "line", yAxisIndex: 1, step: "end", symbol: "none", data: p.weekly.map((w) => w.cost === null ? null : +w.cost.toFixed(3)), lineStyle: { width: 2, color: PALETTE[0] }, itemStyle: { color: PALETTE[0] } }]),
       ],
     };
-  }, [p, locale, tx]);
+  }, [p, locale, tx, finance]);
 
   const forecastOpt = useMemo<EChartsCoreOption | null>(() => {
     const f = p?.forecast;
@@ -144,16 +146,16 @@ export default function ProductDetail() {
           {p.is_perishable && <Badge tone="saffron" className="ms-2">{tx("Perishable", "بيخرب")}</Badge>}
           {!p.is_active && <Badge className="ms-2">{tx("Inactive", "موقوف")}</Badge>}
         </>}
-        actions={<AskIdrak q={tx(`Is the price of ${p.name} right? What would happen if I changed it?`, `هل سعر ${p.name_ar || p.name} مزبوط؟ شو بصير لو غيّرته؟`)} />}
+        actions={<AskIdrak min="accountant" q={tx(`Is the price of ${p.name} right? What would happen if I changed it?`, `هل سعر ${p.name_ar || p.name} مزبوط؟ شو بصير لو غيّرته؟`)} />}
       />
 
       <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Stat label={tx("In stock (all branches)", "المخزون (كل الفروع)")} value={<N v={totalStock} />} hint={daysCover !== null ? tx(`≈ ${num(daysCover)} days of sales`, `بيكفي تقريباً ${num(daysCover)} يوم`) : undefined} tone={totalStock <= p.reorder_level ? "terra" : undefined} />
         <Stat label={tx("Sold, last 30 days", "انباع آخر 30 يوم")} value={<N v={p.sold30} />} hint={<><Money v={p.revenue30} /> {tx("net sales", "صافي مبيعات")}</>} />
-        <Stat label={tx("Expected next 30 days", "المتوقّع لـ 30 يوم الجاية")} value={<N v={p.forecast?.next30_qty} />} hint={p.forecast?.sufficient ? <Money v={p.forecast.next30_revenue} /> : tx("Not enough sales history yet", "تاريخ المبيعات مش كافي لسّا")} tone="olive" />
-        <Stat label={tx("Margin", "الهامش")} value={(p.margin30 ?? oldMargin) === null ? "—" : <span className="num">{(p.margin30 ?? oldMargin)!.toFixed(1)}%</span>}
+        {finance && <Stat label={tx("Expected next 30 days", "المتوقّع لـ 30 يوم الجاية")} value={<N v={p.forecast?.next30_qty} />} hint={p.forecast?.sufficient ? <Money v={p.forecast.next30_revenue} /> : tx("Not enough sales history yet", "تاريخ المبيعات مش كافي لسّا")} tone="olive" />}
+        {finance && <Stat label={tx("Margin", "الهامش")} value={(p.margin30 ?? oldMargin) === null ? "—" : <span className="num">{(p.margin30 ?? oldMargin)!.toFixed(1)}%</span>}
           hint={p.margin30 !== null ? tx("earned in the last 30 days", "محقّق آخر 30 يوم") : oldMargin !== null ? tx("from the price list", "من قائمة الأسعار") : tx("Add the unit cost to see it", "أضف كلفة الحبة لتشوفه")}
-          tone={(p.margin30 ?? oldMargin ?? 0) < 0 ? "terra" : undefined} />
+          tone={(p.margin30 ?? oldMargin ?? 0) < 0 ? "terra" : undefined} />}
       </div>
 
       <div className="grid gap-5 lg:grid-cols-3">
@@ -163,15 +165,15 @@ export default function ProductDetail() {
               <Label>{tx("Selling price (JD, incl. tax)", "سعر البيع (د.أ، شامل الضريبة)")}</Label>
               <Input type="number" inputMode="decimal" step="0.005" min="0" value={price} onChange={(e) => setPrice(e.target.value)} disabled={!editable} className="num" />
             </div>
-            <div data-basira="cost-field">
+            {finance && <div data-basira="cost-field">
               <Label>{tx("Unit cost (JD)", "كلفة الحبة (د.أ)")}</Label>
               <Input type="number" inputMode="decimal" step="0.005" min="0" value={cost} onChange={(e) => setCost(e.target.value)} disabled={!editable} className="num" />
-            </div>
+            </div>}
             <div data-basira="reorder-level-field">
               <Label>{tx("Reorder when stock falls to", "اطلب لما ينزل المخزون لـ")}</Label>
               <Input type="number" inputMode="numeric" step="1" min="0" value={reorder} onChange={(e) => setReorder(e.target.value)} disabled={!editable} className="num" />
             </div>
-            <div className="rounded-xl bg-paper-2 px-4 py-3 text-[13px]">
+            {finance && <div className="rounded-xl bg-paper-2 px-4 py-3 text-[13px]">
               <div className="flex items-baseline justify-between">
                 <span className="text-ink-3">{tx("Margin preview, before tax", "معاينة الهامش قبل الضريبة")}</span>
                 <span className={`num font-serif text-[20px] ${newMargin !== null && newMargin < 0 ? "text-danger" : "text-ink"}`}>{newMargin === null ? "—" : `${newMargin.toFixed(1)}%`}</span>
@@ -182,7 +184,7 @@ export default function ProductDetail() {
                 </p>
               )}
               {newMargin !== null && newMargin < 0 && <p className="mt-1 text-[12px] text-danger">{tx("After sales tax this price is below cost — you'd lose money on every unit.", "بعد ضريبة المبيعات هالسعر تحت الكلفة — رح تخسر بكل حبة.")}</p>}
-            </div>
+            </div>}
             {editable ? (
               <div className="flex items-center gap-2">
                 <Button type="submit" data-basira="save-product" loading={save.isPending} disabled={!valid || !dirty}>{tx("Save changes", "احفظ التغييرات")}</Button>
@@ -197,7 +199,8 @@ export default function ProductDetail() {
           </form>
         </Section>
 
-        <Section id="sales-history" className="lg:col-span-2" title={tx("Weekly sales", "المبيعات الأسبوعية")} subtitle={tx("Net sales per week, with the unit price before tax and the unit cost you actually sold at.", "صافي المبيعات كل أسبوع، مع سعر البيع والكلفة الفعلية للحبة.")}>
+        <Section id="sales-history" className="lg:col-span-2" title={tx("Weekly sales", "المبيعات الأسبوعية")} subtitle={finance ? tx("Net sales per week, with the unit price before tax and the unit cost you actually sold at.", "صافي المبيعات كل أسبوع، مع سعر البيع والكلفة الفعلية للحبة.")
+          : tx("Net sales per week, with the unit price before tax.", "صافي المبيعات كل أسبوع، مع سعر البيع قبل الضريبة.")}>
           {weeklyOpt ? <Chart option={weeklyOpt} height={290} /> : <Empty title={tx("No sales recorded yet", "لسا ما في مبيعات مسجّلة")} />}
         </Section>
 
@@ -214,13 +217,13 @@ export default function ProductDetail() {
           ) : <Empty title={tx("No stock recorded", "ما في مخزون مسجّل")} />}
         </Section>
 
-        <Section id="product-forecast" className="lg:col-span-2" title={tx("Demand forecast — next 60 days", "توقّع الطلب — 60 يوم الجاية")}
+        {finance && <Section id="product-forecast" className="lg:col-span-2" title={tx("Demand forecast — next 60 days", "توقّع الطلب — 60 يوم الجاية")}
           subtitle={p.forecast?.ramadan_in_days !== null && p.forecast?.ramadan_in_days !== undefined && p.forecast.ramadan_in_days <= 120
             ? p.forecast.ramadan_in_days === 0 ? tx("Ramadan is on now", "إحنا برمضان هلأ") : tx(`Ramadan starts in ${p.forecast.ramadan_in_days} days${p.forecast.uplift_ramadan ? ` · usually ×${p.forecast.uplift_ramadan.toFixed(2)} demand` : ""}`,
               `رمضان بعد ${p.forecast.ramadan_in_days} يوم${p.forecast.uplift_ramadan ? ` · الطلب عادة ×${p.forecast.uplift_ramadan.toFixed(2)}` : ""}`)
             : tx("Shaded band = likely range.", "المنطقة المظلّلة = المدى المتوقّع.")}>
           {forecastOpt ? <Chart option={forecastOpt} height={270} /> : <Empty title={tx("Not enough history to forecast", "التاريخ مش كافي للتوقّع")} body={forecastGap(p.forecast?.basis, tx)} />}
-        </Section>
+        </Section>}
 
         <Section id="expiry-batches" title={tx("Expiry batches", "دفعات الصلاحية")} bodyClass="p-0">
           {p.batches.length ? (
@@ -242,16 +245,16 @@ export default function ProductDetail() {
             screen with a product picker; here the product is already chosen, so
             the question it answers ("what would changing this price do?") sits
             next to the price you would change. Same POST /insights/simulate. */}
-        <div className="min-w-0 lg:col-span-3">
+        {finance && <div className="min-w-0 lg:col-span-3">
           <h2 className="mb-1 font-serif text-[20px] text-ink">{tx("Try a price change before you make it", "جرّب تغيير السعر قبل ما تعمله")}</h2>
           <p className="mb-4 max-w-2xl text-[13.5px] text-ink-2">
             {tx("What a price rise, a change in supplier cost or a discount would do to a month of this product's sales and profit.",
               "شو بيصير بمبيعات وربح هالصنف لشهر لو رفعت السعر، أو تغيّرت تكلفة المورد، أو عملت خصم.")}
           </p>
           <Simulator fixedProduct={{ id: p.id, name: name(p.name, p.name_ar) }} />
-        </div>
+        </div>}
 
-        <Section className="lg:col-span-2" title={tx("Names Idrak has learned", "الأسماء اللي تعلّمها إدراك")} subtitle={tx("Spellings from your files that map to this product — used when cleaning new uploads.", "طرق كتابة من ملفاتك بتنربط بهالصنف — بنستعملها لما ننظّف الملفات الجديدة.")}>
+        {finance && <Section className="lg:col-span-2" title={tx("Names Idrak has learned", "الأسماء اللي تعلّمها إدراك")} subtitle={tx("Spellings from your files that map to this product — used when cleaning new uploads.", "طرق كتابة من ملفاتك بتنربط بهالصنف — بنستعملها لما ننظّف الملفات الجديدة.")}>
           {p.aliases.length ? (
             <div className="flex flex-wrap gap-2">
               {p.aliases.map((a) => (
@@ -261,7 +264,7 @@ export default function ProductDetail() {
               ))}
             </div>
           ) : <p className="text-[13px] text-ink-3">{tx("No other names yet.", "لسا ما في أسماء ثانية.")}</p>}
-        </Section>
+        </Section>}
       </div>
     </div>
   );

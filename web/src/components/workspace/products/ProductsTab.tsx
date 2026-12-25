@@ -5,6 +5,7 @@ import { useLocale, useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
 import { date, num } from "@/lib/format";
 import { AskIdrak, Chip, ErrorBox, Money, N, Section, Table, useName, type Col } from "@/components/app/kit";
+import { useSession } from "@/components/app/session";
 import { Badge, Select } from "@/components/ui";
 import { qs, SearchBox, useDebounced, useHref, useQueryParams } from "@/components/workspace/common";
 import { productFlags, type ProductRow } from "@/components/workspace/products";
@@ -25,8 +26,11 @@ export default function ProductsTab() {
   const name = useName();
   const href = useHref();
   const router = useRouter();
+  const { can } = useSession();
+  const finance = can("accountant");
+  const filters = FILTERS.filter((f) => finance || f.v !== "below_cost");
   const { get, set } = useQueryParams();
-  const filter = get("filter");
+  const filter = !finance && get("filter") === "below_cost" ? "" : get("filter");
   const category = get("category");
   const [search, setSearch] = useState("");
   const q = useDebounced(search.trim(), 300);
@@ -64,9 +68,10 @@ export default function ProductsTab() {
     },
     { key: "sold30", label: tx("Sold 30d", "مبيع 30 يوم"), align: "end", render: (p) => <N v={p.sold30} /> },
     { key: "revenue30", label: tx("Net sales 30d", "صافي مبيعات 30 يوم"), align: "end", render: (p) => <Money v={p.revenue30} /> },
-    { key: "price", label: tx("Price / cost", "السعر / الكلفة"), align: "end", render: (p) => <span className="whitespace-nowrap"><Money v={p.price} /><span className="block text-[11.5px] text-ink-3">{p.cost ? <Money v={p.cost} /> : tx("no cost", "بلا تكلفة")}</span></span> },
-    {
-      key: "margin", label: tx("Margin", "الهامش"), align: "end", render: (p) => productFlags(p).suspectCost ? (
+    !finance ? { key: "price", label: tx("Price", "السعر"), align: "end", render: (p) => <Money v={p.price} /> }
+    : { key: "price", label: tx("Price / cost", "السعر / الكلفة"), align: "end", render: (p) => <span className="whitespace-nowrap"><Money v={p.price} /><span className="block text-[11.5px] text-ink-3">{p.cost ? <Money v={p.cost} /> : tx("no cost", "بلا تكلفة")}</span></span> },
+    ...(!finance ? [] : [{
+      key: "margin", label: tx("Margin", "الهامش"), align: "end" as const, render: (p: ProductRow) => productFlags(p).suspectCost ? (
         <span className="whitespace-nowrap text-[12px] font-medium text-[#8a5d0e]"
           title={tx("The cost is far above the price: usually fils read as dinars, or a carton cost on one unit.",
                     "الكلفة أعلى بكثير من السعر: غالباً فلس انقرأ دينار، أو كلفة كرتونة على حبة وحدة.")}>
@@ -82,7 +87,7 @@ export default function ProductsTab() {
           {p.margin === null ? "—" : `${p.margin}%`}{p.margin !== null && p.margin_realised === false && <span className="ms-0.5 text-ink-3">*</span>}
         </span>
       ),
-    },
+    }]),
     { key: "next_expiry", label: tx("Next expiry", "أقرب انتهاء"), render: (p) => p.next_expiry ? <span className="num whitespace-nowrap">{date(p.next_expiry, locale)}</span> : <span className="text-ink-3">—</span> },
     {
       key: "flags", label: "", render: (p) => {
@@ -117,11 +122,11 @@ export default function ProductsTab() {
           <option value="">{tx("All categories", "كل الفئات")}</option>
           {cats.map((c) => <option key={c.id} value={c.id}>{name(c.name, c.name_ar)}</option>)}
         </Select>
-        <AskIdrak q={ask} className="ms-auto" />
+        <AskIdrak q={ask} min="accountant" className="ms-auto" />
       </div>
       <div className="mb-5 flex flex-wrap gap-2">
         <Chip active={!filter} onClick={() => set({ filter: null })}>{tx("All products", "كل الأصناف")}</Chip>
-        {FILTERS.map((f) => (
+        {filters.map((f) => (
           <Chip key={f.v} id={f.id} active={filter === f.v} onClick={() => set({ filter: filter === f.v ? null : f.v })}
             count={f.v === "expiring" ? (filter === f.v ? data?.items.length : undefined) : all.data ? counts[f.v] : undefined}>
             {tx(f.en, f.ar)}

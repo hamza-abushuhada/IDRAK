@@ -5,6 +5,7 @@ import { useLocale, useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
 import { date, num } from "@/lib/format";
 import { AskIdrak, Chip, ErrorBox, Money, N, Section, Stat, StatSkeleton, Table, useName, type Col } from "@/components/app/kit";
+import { useSession } from "@/components/app/session";
 import { Badge, Select } from "@/components/ui";
 import { qs, SearchBox, useDebounced, useHref, useQueryParams } from "@/components/workspace/common";
 import { productFlags, type ProductRow } from "@/components/workspace/products";
@@ -28,6 +29,8 @@ export default function InventoryTab() {
   const name = useName();
   const href = useHref();
   const router = useRouter();
+  const { can } = useSession();
+  const finance = can("accountant");   // what the stock is worth is a cost
   const { get, set } = useQueryParams();
   const filter = get("filter");
   const category = get("category");
@@ -86,12 +89,12 @@ export default function InventoryTab() {
       },
     },
     { key: "sold30", label: tx("Sold 30d", "مبيع 30 يوم"), align: "end", render: (p) => <N v={p.sold30} /> },
-    {
-      key: "value", label: tx("Value at cost", "القيمة بالكلفة"), align: "end",
-      render: (p) => p.stock_known === false ? <span className="text-ink-3">—</span>
+    ...(!finance ? [] : [{
+      key: "value", label: tx("Value at cost", "القيمة بالكلفة"), align: "end" as const,
+      render: (p: ProductRow) => p.stock_known === false ? <span className="text-ink-3">—</span>
         // Goods on the shelf whose cost nobody recorded are not worth nothing.
         : p.cost_known === false ? <span className="text-[12px] text-ink-3">{tx("no cost", "بلا تكلفة")}</span> : <Money v={Math.max(0, p.stock) * p.cost} />,
-    },
+    }]),
     { key: "next_expiry", label: tx("Next expiry", "أقرب انتهاء"), render: (p) => p.next_expiry ? <span className="num whitespace-nowrap">{date(p.next_expiry, locale)}</span> : <span className="text-ink-3">—</span> },
     {
       key: "flags", label: "", render: (p) => {
@@ -114,13 +117,16 @@ export default function InventoryTab() {
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {all.data ? (
           <>
-            <Stat tone="terra" label={tx("Stock value at cost", "قيمة المخزون بالكلفة")} value={<Money v={totals.value} compact />}
+            {!finance ? (
+              <Stat tone="terra" label={tx("Products with a stock count", "أصناف عليها جرد")} value={<N v={totals.tracked} />}
+                hint={totals.untracked ? tx(`${num(totals.untracked)} with no stock count`, `${num(totals.untracked)} بدون جرد`) : undefined} />
+            ) : <Stat tone="terra" label={tx("Stock value at cost", "قيمة المخزون بالكلفة")} value={<Money v={totals.value} compact />}
               hint={tx(`${num(totals.tracked)} tracked products${totals.untracked ? ` · ${num(totals.untracked)} with no stock count` : ""}${totals.uncosted ? ` · ${num(totals.uncosted)} with no cost, left out` : ""}`,
-                       `${num(totals.tracked)} صنف عليه جرد${totals.untracked ? ` · ${num(totals.untracked)} بدون جرد` : ""}${totals.uncosted ? ` · ${num(totals.uncosted)} بلا تكلفة ومش محسوبة` : ""}`)} />
+                       `${num(totals.tracked)} صنف عليه جرد${totals.untracked ? ` · ${num(totals.untracked)} بدون جرد` : ""}${totals.uncosted ? ` · ${num(totals.uncosted)} بلا تكلفة ومش محسوبة` : ""}`)} />}
             <Stat label={tx("At or below reorder level", "وصلت حد إعادة الطلب")} value={<span className={totals.low ? "text-danger" : ""}><N v={totals.low} /></span>}
               hint={tx("order these before they run out", "اطلبها قبل ما تخلص")} />
             <Stat label={tx("No sales in 30 days", "ما انباعت من 30 يوم")} value={<N v={totals.dead} />}
-              hint={<>{tx("worth ", "قيمتها ")}<Money v={totals.deadValue} compact /></>} />
+              hint={finance ? <>{tx("worth ", "قيمتها ")}<Money v={totals.deadValue} compact /></> : undefined} />
             <Stat label={tx("Expiring in 14 days", "بتنتهي خلال 14 يوم")} value={<span className={totals.expiring ? "text-[#8a5d0e]" : ""}><N v={totals.expiring} /></span>} />
           </>
         ) : Array.from({ length: 4 }).map((_, i) => <StatSkeleton key={i} />)}
@@ -133,7 +139,7 @@ export default function InventoryTab() {
           {cats.map((c) => <option key={c.id} value={c.id}>{name(c.name, c.name_ar)}</option>)}
         </Select>
         <AskIdrak q={tx("Which items am I about to run out of, and how much cash is stuck in stock that isn't moving?",
-                        "شو الأصناف اللي قرّبت تخلص، وقديش مصاري واقفة ببضاعة ما بتتحرك؟")} className="ms-auto" />
+                        "شو الأصناف اللي قرّبت تخلص، وقديش مصاري واقفة ببضاعة ما بتتحرك؟")} min="accountant" className="ms-auto" />
       </div>
       <div className="mb-5 flex flex-wrap gap-2">
         <Chip active={!filter} onClick={() => set({ filter: null })}>{tx("All stock", "كل المخزون")}</Chip>

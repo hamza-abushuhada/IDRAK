@@ -9,6 +9,7 @@ from .. import db
 from ..auth import Ctx, org_ctx
 from ..services import ai as _ai
 from ..services import assistant as A
+from ..services import cashier
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
 
@@ -75,9 +76,14 @@ async def chat(body: ChatIn, ctx: Ctx = Depends(org_ctx)):
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+def _readable(ctx: Ctx) -> str:
+    return cashier.OWN_CHATS if cashier.is_limited(ctx.role) else "true"
+
+
 @router.get("/sessions")
 async def sessions(ctx: Ctx = Depends(org_ctx)):
-    return await db.fetch("select id, title, created_at, updated_at from chat_sessions where org_id=$1 and user_id=$2 order by updated_at desc limit 30", ctx.org_id, ctx.user.id)
+    return await db.fetch(f"""select s.id, s.title, s.created_at, s.updated_at from chat_sessions s
+                              where s.org_id=$1 and s.user_id=$2 and {_readable(ctx)} order by s.updated_at desc limit 30""", ctx.org_id, ctx.user.id)
 
 
 @router.get("/sessions/{sid}")
@@ -85,8 +91,8 @@ async def session(sid: str, ctx: Ctx = Depends(org_ctx)):
     # نضيف s.org_id=$3 حتى تظلّ الجلسة متاحة فقط من المؤسسة التي أُنشئت
     # فيها. بدونه، مستخدم في عدّة مؤسسات يمكنه قراءة جلساته من مؤسسة أخرى
     # بعد إلغاء عضويته منها، لأن user_id وحده ليس كافياً للحدود.
-    return await db.fetch("""select m.role, m.content, m.events, m.created_at from chat_messages m join chat_sessions s on s.id=m.session_id
-                             where s.id=$1 and s.user_id=$2 and s.org_id=$3 and m.role in ('user','assistant') order by m.created_at""", sid, ctx.user.id, ctx.org_id)
+    return await db.fetch(f"""select m.role, m.content, m.events, m.created_at from chat_messages m join chat_sessions s on s.id=m.session_id
+                             where s.id=$1 and s.user_id=$2 and s.org_id=$3 and {_readable(ctx)} and m.role in ('user','assistant') order by m.created_at""", sid, ctx.user.id, ctx.org_id)
 
 
 @router.delete("/sessions/{sid}")

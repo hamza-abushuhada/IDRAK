@@ -31,19 +31,16 @@ async def build_summary(org_id: str, days: int, start: dt.date | None = None, en
 
 @router.get("/summary")
 async def summary(days: int = 7, start: dt.date | None = None, end: dt.date | None = None,
-                  ctx: Ctx = Depends(require("view_dashboard"))):
+                  ctx: Ctx = Depends(require("view_finance"))):
     # نطاق صريح (start/end) يغلب days — نفس منطق لوحة التحكم: صاحب العمل
     # بيسأل "شو صار بين ١ و١٥ أيلول؟" ومو لازم نجيبره على 7/30 يوم بس.
     await db.audit(ctx.org_id, ctx.user.id, "report.viewed", "report",
                    f"{start}..{end}" if start and end else f"{days}d")
-    s = await build_summary(ctx.org_id, max(7, min(days, 90)), start, end)
-    if not ctx.can("view_finance"):
-        s.pop("compliance")   # the same rule /compliance keeps
-    return s
+    return await build_summary(ctx.org_id, max(7, min(days, 90)), start, end)
 
 
 @router.post("/digest")
-async def send_digest(locale: str = "ar", ctx: Ctx = Depends(require("view_dashboard"))):
+async def send_digest(locale: str = "ar", ctx: Ctx = Depends(require("view_finance"))):
     s = await build_summary(ctx.org_id, 7)
     k, dlt = s["dashboard"]["kpis"], s["dashboard"]["deltas"]
     ar = locale == "ar"
@@ -110,7 +107,7 @@ async def _build(report_id: str, ctx: Ctx, *, period: str, start: dt.date | None
 
 
 @router.get("/catalog")
-async def catalog(ctx: Ctx = Depends(require("view_dashboard"))):
+async def catalog(ctx: Ctx = Depends(require("view_finance"))):
     """The cards shown on the centre's front page. No report is run here."""
     org = await db.fetchrow("select name, name_ar, city, currency from organizations where id=$1", ctx.org_id)
     branches = await db.fetch("select id, name, name_ar from branches where org_id=$1 order by name", ctx.org_id)
@@ -133,7 +130,7 @@ async def view(report_id: str,
                page: Annotated[int, Query(ge=1, le=500)] = 1,
                granularity: str = "day",
                stock_view: str = "all",
-               ctx: Ctx = Depends(require("view_dashboard"))):
+               ctx: Ctx = Depends(require("view_finance"))):
     _, _, doc = await _build(report_id, ctx, period=period, start=start, end=end, compare=compare,
                              branch_id=branch_id, page=page, granularity=granularity,
                              stock_view=stock_view)
@@ -150,7 +147,7 @@ async def export(report_id: str, fmt: str,
                  granularity: str = "day",
                  stock_view: str = "all",
                  locale: str = "ar",
-                 ctx: Ctx = Depends(require("view_dashboard"))):
+                 ctx: Ctx = Depends(require("view_finance"))):
     """The report as a file. Same document, same figures, three containers.
 
     An export is NOT paged: a spreadsheet of the first fifty rows would be a

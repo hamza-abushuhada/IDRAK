@@ -1,8 +1,7 @@
 """What the Reports Centre offers, and who may open each one.
 
-The permission on every entry is the one the equivalent screen already carries
-(`view_dashboard`, which is every role from cashier up): the Reports Centre
-re-presents figures the app already shows, so it widens nobody's access. The
+Every report is finance (`view_finance`, accountant and up): most of them state
+costs, profit or losses, and a cashier has no Reports Centre at all. The
 check is applied by the router on BOTH the data endpoint and the export
 endpoint — a role that cannot read a report cannot download it either.
 
@@ -23,7 +22,7 @@ class Spec:
     title: dict[str, str]
     blurb: dict[str, str]
     icon: str                       # a lucide name the web app already bundles
-    permission: str = "view_dashboard"
+    permission: str = "view_finance"
     extras: list[str] = field(default_factory=list)
     supports_compare: bool = True
     supports_branch: bool = True

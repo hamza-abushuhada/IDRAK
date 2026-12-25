@@ -61,7 +61,7 @@ export default function CustomerInsightsTab() {
           {tx("Customers grouped by how recently, how often and how much they buy (last 90 days) — so you know whom to thank and whom to win back.",
             "الزباين مقسّمين حسب آخر زيارة، وكم مرة بيجوا، وقدّيش بيصرفوا (آخر 90 يوم) — عشان تعرف مين تشكر ومين ترجّع.")}
         </p>
-        <AskIdrak q={tx("Which customers am I about to lose, and what should I offer them to come back?", "مين الزباين اللي رح أخسرهم، وشو أعرض عليهم عشان يرجعوا؟")} />
+        <AskIdrak min="accountant" q={tx("Which customers am I about to lose, and what should I offer them to come back?", "مين الزباين اللي رح أخسرهم، وشو أعرض عليهم عشان يرجعوا؟")} />
       </div>
       {q.error ? <ErrorBox error={q.error} retry={() => q.refetch()} /> : (
         <>

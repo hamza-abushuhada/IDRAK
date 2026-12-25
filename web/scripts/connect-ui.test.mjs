@@ -58,6 +58,59 @@ test('goals are changed only from a manager\'s dashboard, and uploaded files are
   assert.match(read('app/[locale]/app/data/layout.tsx'), /<RoleGate min="accountant">/);
 });
 
+test('a cashier\'s menu is the dashboard, IDRAK AI, sales, products and customers', () => {
+  const items = [...read('components/app/AppShell.tsx').matchAll(/\{ href: "([^"]+)", en: [^}]*\}/g)];
+  const open = items.filter((m) => !/min: "(accountant|manager|owner)"/.test(m[0])).map((m) => m[1]);
+  assert.deepEqual(open, ['/app', '/app/assistant', '/app/sales', '/app/products', '/app/customers']);
+  assert.equal(items.length, 12);
+});
+
+test('a closed screen stays closed when its address is typed', () => {
+  for (const area of ['suppliers', 'operations', 'insights', 'reports', 'settings', 'data', 'integrations']) {
+    assert.match(read(`app/[locale]/app/${area}/layout.tsx`), /<RoleGate min="accountant">\{children\}<\/RoleGate>/, area);
+  }
+  const products = code(read('app/[locale]/app/products/page.tsx'));
+  for (const tab of ['reorder', 'basket']) assert.match(products, new RegExp(`value: "${tab}"[^}]*min: "accountant"`));
+  assert.match(products, /TABS\.filter\(\(t\) => finance \|\| !\("min" in t\)\)/);
+  assert.match(products, /<PageTabs [^>]*tabs=\{tabs\}/);
+});
+
+test('no cost, profit or margin is drawn for a cashier', () => {
+  const dash = code(read('app/[locale]/app/page.tsx'));
+  assert.match(dash, /\{finance && <Stat id="kpi-profit"/);
+  assert.match(dash, /\{!finance \? \([\s\S]{0,400}\) : <Stat id="kpi-margin"/);
+  assert.match(dash, /<SalesTrendChart series=\{d\.series\} profit=\{finance\}/);
+  assert.match(dash, /!finance \? \[\] : \[\{ key: "margin"/);
+  assert.match(dash, /!can\("accountant"\) \? null : m === null/);
+  assert.match(dash, /can\("accountant"\) && <Link href=\{`\/\$\{locale\}\/app\/operations/);
+  const list = code(read('components/workspace/products/ProductsTab.tsx'));
+  assert.match(list, /!finance \? \{ key: "price", label: tx\("Price", "السعر"\)/);
+  assert.match(list, /!finance \? \[\] : \[\{\s*key: "margin"/);
+  assert.match(list, /finance \|\| f\.v !== "below_cost"/);
+  assert.match(code(read('components/workspace/products/InventoryTab.tsx')), /!finance \? \[\] : \[\{\s*key: "value"/);
+  const one = code(read('app/[locale]/app/products/[id]/page.tsx'));
+  for (const part of ['<div data-basira="cost-field">', '<Section id="product-forecast"', '<div className="min-w-0 lg:col-span-3">',
+    '<Stat label={tx("Margin"', '<Stat label={tx("Expected next 30 days"', '<Section className="lg:col-span-2" title={tx("Names Idrak has learned"']) {
+    assert.ok(one.includes(`{finance && ${part}`), part);
+  }
+  assert.match(one, /!finance \? \[\] : \[\{ name: tx\("Unit cost"/);
+  assert.match(code(read('app/[locale]/app/sales/page.tsx')), /can\("accountant"\) && <KV k=\{s\.status === "returned" \? tx\("Profit given back/);
+});
+
+test('IDRAK AI offers a cashier only what it will answer', () => {
+  const chat = code(read('components/assistant/ChatScreen.tsx'));
+  const commands = [...chat.matchAll(/\{ cmd: "\/(\w+) ?"[^}]*\}/g)];
+  assert.deepEqual(commands.filter((m) => !m[0].includes('min: "accountant"')).map((m) => m[1]), ['goto', 'help']);
+  assert.match(chat, /COMMANDS\.filter\(\(c\) => \(!c\.min \|\| can\(c\.min\)\)/);
+  assert.match(chat, /finance \? SUGGESTIONS : \[\.\.\.SUGGESTIONS\.filter\(\(s\) => !s\.min\)/);
+});
+
+test('the Team page names every area a cashier has, in both languages', () => {
+  const role = read('components/workspace/common.tsx').split('\n').find((l) => l.includes('v: "cashier"'));
+  for (const words of [/Dashboard, sales, products & stock, and customers/, /Read only, without costs or profit/,
+    /لوحة التحكم والمبيعات والأصناف والمخزون والزبائن/, /بلا تكاليف ولا أرباح/]) assert.match(role, words);
+});
+
 test('changing business starts every screen again, so no figure is carried across', () => {
   const mains = code(read('components/app/AppShell.tsx')).match(/<main\b[^>]*>/g);
   assert.ok(mains?.length);
