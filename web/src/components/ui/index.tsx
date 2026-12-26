@@ -4,6 +4,8 @@ import Link from "next/link";
 import { forwardRef } from "react";
 import { Loader2 } from "lucide-react";
 
+export { Select } from "./Select";
+
 type BtnProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: "primary" | "secondary" | "ghost" | "danger" | "olive";
   size?: "sm" | "md" | "lg";
@@ -35,27 +37,12 @@ export const Button = forwardRef<HTMLButtonElement, BtnProps>(function Button(
 export function Card({ className, children, ...rest }: React.HTMLAttributes<HTMLDivElement>) {
   return <div className={clsx("rounded-[var(--radius-card)] border border-line bg-[#FFFCF7] shadow-[var(--shadow-paper)]", className)} {...rest}>{children}</div>;
 }
-export function CardHeader({ title, subtitle, action, className }: { title: React.ReactNode; subtitle?: React.ReactNode; action?: React.ReactNode; className?: string }) {
-  return (
-    <div className={clsx("flex items-start justify-between gap-4 border-b border-line/70 px-5 py-4", className)}>
-      <div className="min-w-0">
-        <h3 className="font-serif text-[17px] leading-tight text-ink">{title}</h3>
-        {subtitle && <p className="mt-1 text-[13px] text-ink-3">{subtitle}</p>}
-      </div>
-      {action}
-    </div>
-  );
-}
-
 export const Input = forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(function Input({ className, ...rest }, ref) {
   return <input ref={ref} className={clsx("h-10 w-full rounded-lg border border-line bg-paper px-3 text-sm text-ink outline-none placeholder:text-ink-3 focus:border-terra/60 focus:ring-2 focus:ring-terra/15", className)} {...rest} />;
 });
 export const Textarea = forwardRef<HTMLTextAreaElement, React.TextareaHTMLAttributes<HTMLTextAreaElement>>(function Textarea({ className, ...rest }, ref) {
   return <textarea ref={ref} className={clsx("w-full rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink outline-none placeholder:text-ink-3 focus:border-terra/60 focus:ring-2 focus:ring-terra/15", className)} {...rest} />;
 });
-export function Select({ className, children, ...rest }: React.SelectHTMLAttributes<HTMLSelectElement>) {
-  return <select className={clsx("h-10 rounded-lg border border-line bg-paper px-3 text-sm text-ink outline-none focus:border-terra/60", className)} {...rest}>{children}</select>;
-}
 export function Label({ children, className }: { children: React.ReactNode; className?: string }) {
   return <label className={clsx("mb-1.5 block text-[13px] font-medium text-ink-2", className)}>{children}</label>;
 }
@@ -83,12 +70,6 @@ export function Empty({ title, body, action, icon }: { title: string; body?: str
       {action && <div className="mt-4">{action}</div>}
     </div>
   );
-}
-export function Divider({ className }: { className?: string }) {
-  return <hr className={clsx("border-0 border-t border-line", className)} />;
-}
-export function Kbd({ children }: { children: React.ReactNode }) {
-  return <kbd className="rounded border border-line bg-paper px-1.5 py-0.5 font-mono text-[11px] text-ink-3">{children}</kbd>;
 }
 export function Spinner({ size = 18 }: { size?: number }) {
   return <Loader2 size={size} className="animate-spin text-terra" />;

@@ -1,11 +1,3 @@
--- 02 — PRE-REPAIR FINANCIAL RECONCILIATION.  READ ONLY.
--- Run this BEFORE any repair and keep the output. 03-validate-after.sql
--- compares against it. Set :org to the organization being repaired.
---    psql -v org="'<uuid>'" -f 02-reconcile-before.sql
---
--- These use the A1 contract (net revenue = subtotal - discount), so they are the
--- figures the fixed code will show. Run them on a build that includes A1.
-
 \echo '=== headline, whole history ==='
 select
   count(*) filter (where s.status='completed')                               sales,

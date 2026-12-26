@@ -1,26 +1,3 @@
-"""Online store linked with an API key (IDRAK Connect Lab store first).
-
-The owner creates a read-only key in their store, then enters the store address
-and the key in IDRAK. IDRAK:
-
-- only ever contacts an allow-listed HTTPS store origin (no IPs, no private or
-  reserved names, no redirects, no proxies) -> no SSRF through the address field;
-- checks the key with the store itself (identity, scope, read access) and that
-  every event it returns belongs to that store before saving anything;
-- binds the store to ONE organization (refuses if another organization holds it,
-  by approval link or by key);
-- stores the key encrypted (Fernet, IDRAK_CONNECT_ENCRYPTION_KEY); it is never
-  returned to a browser, logged, or put in an error message;
-- reuses the Lab online-store adapter and the normal sync pipeline, so the stable
-  source identity (store + order id) prevents duplicates across reconnects,
-  including a store that was linked by approval before;
-- receives signed "store changed" notifications (per-key secret, timestamp window,
-  single-use nonce) and then pulls through the saved cursor; a missed notification
-  is caught up by the next one, by "Sync now" or by the catch-up on page visits.
-
-Adding a real third-party store later = a new adapter + an allow-listed origin;
-nothing here claims that any other store's key works.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -53,22 +30,19 @@ MAX_RESPONSE = 2_000_000
 
 
 class KeyRejected(Exception):
-    """The store refused the key (wrong, revoked, expired or not for this store)."""
+    pass
 
 
 class Rejected(Exception):
-    """Unauthenticated or malformed notification (no details are returned)."""
+    pass
 
 
 def _mode() -> str:
-    """IDRAK_STORE_API_KEYS: 'off' (default) | 'on' (only organizations listed in
-    IDRAK_STORE_API_KEYS_ORGS) | 'all' (every organization). Anything else = off."""
     value = os.getenv('IDRAK_STORE_API_KEYS', 'off').strip().lower()
     return value if value in ('on', 'all') else 'off'
 
 
 def allowed_orgs() -> frozenset:
-    """Organizations allowed in 'on' mode. Fail closed: any malformed entry -> nobody."""
     from uuid import UUID
     raw = [x.strip() for x in os.getenv('IDRAK_STORE_API_KEYS_ORGS', '').split(',') if x.strip()]
     try:
@@ -78,7 +52,6 @@ def allowed_orgs() -> frozenset:
 
 
 def available() -> bool:
-    """Enabled for at least someone here and really usable (keys, encryption, Lab origin)."""
     if _mode() == 'off' or (_mode() == 'on' and not allowed_orgs()):
         return False
     try:
@@ -90,15 +63,12 @@ def available() -> bool:
 
 
 def available_for(org_id) -> bool:
-    """Enabled for THIS organization (backend gate for every store-key path)."""
     if not available():
         return False
     return _mode() == 'all' or str(org_id) in allowed_orgs()
 
 
 def store_origin(value) -> str:
-    """The owner's store address -> the allow-listed origin, or ValueError.
-    Accepts 'https://host', with an optional trailing '/', or the store page '/shop'."""
     if not isinstance(value, str) or len(value) > 300:
         raise ValueError('Store address not allowed')
     value = value.strip()
@@ -140,8 +110,6 @@ def _json(response) -> dict:
 
 
 async def probe(origin: str, key: str, transport=None) -> dict:
-    """Verify the key with the store: identity + scope + read access + ownership of events.
-    Read-only; nothing is saved. Raises KeyRejected or HTTPException(502) with fixed text."""
     key_id = key_id_of(key)
     try:
         async with _client(origin, key, transport) as c:
@@ -161,7 +129,6 @@ async def probe(origin: str, key: str, transport=None) -> dict:
     except KeyRejected:
         raise
     except (httpx.HTTPError, ValueError, TypeError, AttributeError):
-        # Never include upstream bodies, headers, the key or exception strings.
         raise HTTPException(502, 'The store could not be reached or returned an unexpected answer') from None
     name = pairing.clean_name(info.get('name'), 60)
     return {'store_id': store, 'name': name, 'key_id': key_id, 'currency': info.get('currency'),
@@ -170,14 +137,13 @@ async def probe(origin: str, key: str, transport=None) -> dict:
 
 
 async def _subscribe(origin: str, key: str, enabled: bool, transport=None) -> str | None:
-    """Ask the store for signed change notifications; returns the per-key secret (or None)."""
     try:
         async with _client(origin, key, transport) as c:
             data = _json(await c.post('/api/v1/notifications', json={'enabled': enabled}))
         secret = data.get('signing_secret')
         if enabled and isinstance(secret, str) and re.fullmatch(r'[a-f0-9]{64}', secret):
             return secret
-    except Exception:  # noqa: BLE001 - sync still works without notifications (pull)
+    except Exception:
         pass
     return None
 
@@ -194,7 +160,6 @@ def _decrypt(value: str) -> dict:
 
 
 async def test(url, key, ctx, transport=None) -> dict:
-    """"Test connection" before linking: nothing is stored."""
     try:
         origin = store_origin(url)
         key_id_of(key)
@@ -240,7 +205,6 @@ async def connect(url, key, ctx, transport=None) -> dict:
                                   ORDER BY created_at LIMIT 1 FOR UPDATE''', ctx.org_id, PROVIDER, store)
         if row and row['status'] != 'disconnected' and (row['config'] or {}).get('paired_lab'):
             raise HTTPException(409, 'This store is already linked to this business by owner approval')
-    # Notifications are requested outside the DB transaction (network call).
     secret = await _subscribe(origin, key, True, transport)
     creds = {'store_id': store, 'org_id': str(ctx.org_id), 'key_id': key_id, 'api_key': key, 'origin': origin,
              'signing_secret': secret}
@@ -286,9 +250,6 @@ async def load_credentials(connection: dict, org_id: str) -> dict:
 
 
 class LabStoreKeyAdapter(lab.LabWebAdapter):
-    """The Lab online-store adapter, authenticated with the owner's API key.
-    Same events, same mapping, same stable identity (lab_web + store + order)."""
-
     def __init__(self, credentials: dict, branch: str, transport=None):
         super().__init__(base_url=credentials['origin'], secret=credentials.get('signing_secret') or 'unused',
                          branch=branch, account_ref=credentials['store_id'])
@@ -306,8 +267,6 @@ class LabStoreKeyAdapter(lab.LabWebAdapter):
 
 
 async def disconnect(connection: dict, org_id: str, transport=None) -> None:
-    """Stop at the source (turn notifications off, best effort) and wipe the stored key.
-    The store stays bound to this organization so it cannot be split across businesses."""
     row = await db.fetchrow('SELECT credentials_encrypted FROM pos_store_key_credentials WHERE shop_id=$1 AND org_id=$2',
                             connection['account_ref'], org_id)
     if not row:
@@ -316,13 +275,12 @@ async def disconnect(connection: dict, org_id: str, transport=None) -> None:
         try:
             data = _decrypt(row['credentials_encrypted'])
             await _subscribe(data['origin'], data['api_key'], False, transport)
-        except Exception:  # noqa: BLE001 - the key is wiped regardless
+        except Exception:
             pass
     await db.execute('UPDATE pos_store_key_credentials SET credentials_encrypted=NULL, updated_at=now() WHERE shop_id=$1 AND org_id=$2',
                      connection['account_ref'], org_id)
 
 
-# ---- signed "store changed" notifications --------------------------------------
 def signature(secret: str, raw: bytes) -> str:
     return hmac.new(secret.encode(), SIG_PREFIX + raw, hashlib.sha256).hexdigest()
 
@@ -359,7 +317,6 @@ async def handle_notify(raw: bytes, sig: str) -> dict:
     secret = creds.get('signing_secret')
     if not secret or not isinstance(sig, str) or not hmac.compare_digest(signature(secret, raw), sig):
         raise Rejected()
-    # Single use: a captured notification cannot be replayed, even inside the time window.
     fresh = await db.fetchval('INSERT INTO pos_notify_nonces(nonce) VALUES($1) ON CONFLICT DO NOTHING RETURNING 1',
                               f"{body['key_id']}:{body['nonce']}")
     if not fresh:
@@ -392,21 +349,16 @@ async def _sync(org_id: str, conn: dict, trigger: str) -> dict:
         result = await pipeline.run_sync(org_id, None, conn, trigger=trigger)
         return {'status': 'synced' if result.get('status') != 'failed' else 'error',
                 'imported': result.get('imported', 0), 'updated': result.get('updated', 0)}
-    except Exception:  # noqa: BLE001 - recorded without secrets; "Sync now" still works
+    except Exception:
         return {'status': 'error'}
 
 
 def cron_authorized(authorization: str | None) -> bool:
-    """Vercel Cron sends 'Authorization: Bearer $CRON_SECRET'. No (or a short) secret = refuse."""
     secret = os.getenv('CRON_SECRET', '')
     return len(secret) >= 32 and isinstance(authorization, str) and hmac.compare_digest(authorization, 'Bearer ' + secret)
 
 
 async def catch_up_all(limit: int = 50, budget_seconds: float = 120) -> dict:
-    """Scheduled compensation for missed notifications, without anyone visiting IDRAK:
-    pull every API-key store (any organization) whose last sync is older than
-    CATCH_UP_AFTER_SECONDS. Each sync runs with that connection's own organization,
-    the normal per-organization lock and source identity, so repeats never duplicate."""
     started = time.monotonic()
     rows = await db.fetch(
         """select id, org_id, provider_code, account_ref, display_name, status, config, cursor
@@ -414,7 +366,7 @@ async def catch_up_all(limit: int = 50, budget_seconds: float = 120) -> dict:
              and coalesce((config->>'store_api_key')::boolean, false)
              and (last_sync_at is null or last_sync_at < now() - make_interval(secs => $2))
            order by last_sync_at nulls first limit $3""", PROVIDER, CATCH_UP_AFTER_SECONDS, limit)
-    rows = [r for r in rows if available_for(r['org_id'])]   # only organizations enabled for API keys
+    rows = [r for r in rows if available_for(r['org_id'])]
     done, imported, errors = 0, 0, 0
     for r in rows:
         if time.monotonic() - started > budget_seconds:
@@ -427,8 +379,6 @@ async def catch_up_all(limit: int = 50, budget_seconds: float = 120) -> dict:
 
 
 async def catch_up(org_id: str, limit: int = 3) -> dict:
-    """Compensation for missed notifications: pull API-key stores of this organization
-    that have not synced recently. Cheap no-op when everything is fresh."""
     if not available_for(org_id):
         return {'checked': 0, 'imported': 0}
     rows = await db.fetch(

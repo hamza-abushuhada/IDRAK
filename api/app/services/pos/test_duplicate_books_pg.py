@@ -1,5 +1,3 @@
-"""The repair that removes a second copy of a store: exact, refusing, reversible."""
-
 import importlib.util
 from pathlib import Path
 
@@ -14,14 +12,11 @@ _spec.loader.exec_module(books)
 
 
 class Repairing(IdentityCase):
-    """The books as production had them: one store filed under two addresses."""
-
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.orders = [DOC_ORDER, {**DOC_ORDER, 'id': 728, 'number': '728'}]
         self.first = self.connection['connection_id']
         await self.fill(self.first)
-        # A different id keeps the two apart, as an unknown one did before the fix.
         self.sites[MOVED] = {'uid': OTHER_UID, 'home': f'https://{MOVED}'}
         self.second = (await self.link_at(MOVED))['connection_id']
         await self.fill(self.second)

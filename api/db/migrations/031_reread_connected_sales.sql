@@ -1,15 +1,3 @@
--- Read every connected store's sales again, with the tax told apart.
---
--- RUN AFTER the release that ships 030 is live. The release before it stored a
--- tax-inclusive order with the tax inside the price and a tax of zero; if it did
--- this reading it would store the same thing again and move the checkpoint past.
---
--- As in 029, no figure is corrected by hand: the checkpoint of each connection
--- goes back to the date its owner chose, the source is read again, and the
--- pipeline replaces exactly the documents that come out different. Everything
--- else is skipped by its fingerprint. The prior checkpoint and a summary of the
--- books are journaled first, so this can be put back with one UPDATE.
-
 with journalled as (
   insert into pos_repair_journal (migration, org_id, connection_id, before)
   select '031_reread_connected_sales.sql', c.org_id, c.id,

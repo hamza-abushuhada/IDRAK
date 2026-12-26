@@ -12,9 +12,6 @@ import { readReturn, setFlash, takePending, type Pending } from "@/components/ap
 type View = { kind: "working" } | { kind: "denied" } | { kind: "error"; message: string };
 type Paired = { shop_id: string; name?: string; connections: { id: string; provider_code: string }[] };
 
-// Where the POS sends the owner back after they approve (or deny) in the Lab.
-// Everything here is re-checked by the server: the code is single-use and the
-// request is bound to this user + business and to the state this tab issued.
 export default function ConnectCallbackPage() {
   const tx = useTx();
   const router = useRouter();
@@ -22,12 +19,11 @@ export default function ConnectCallbackPage() {
   const [view, setView] = useState<View>({ kind: "working" });
   const captured = useRef<{ ret: ReturnType<typeof readReturn>; pending: Pending | null } | null>(null);
   const started = useRef(false);
-  const home = `/${tx.locale}/app/integrations`;
+  const home = `/${tx.locale}/app/data?tab=connect`;
 
   useEffect(() => {
     if (captured.current) return;
     const ret = readReturn(window.location.hash);
-    // Drop the code from the address bar and history straight away.
     window.history.replaceState(null, "", window.location.pathname);
     captured.current = { ret, pending: takePending() };
   }, []);
@@ -50,7 +46,6 @@ export default function ConnectCallbackPage() {
     void (async () => {
       try {
         const result = await api<Paired>("/integrations/lab/pair", { method: "POST", json: { code: ret.code, intent: pending.intent, state: pending.state } });
-        // Confirm the link works before announcing success; a failed check still leaves it linked.
         const checks = await Promise.all(result.connections.map((c) =>
           api<{ ok: boolean }>(`/integrations/connections/${c.id}/test`, { method: "POST" }).then((r) => r.ok, () => false)));
         setFlash({ name: result.name || "", ok: checks.every(Boolean) });

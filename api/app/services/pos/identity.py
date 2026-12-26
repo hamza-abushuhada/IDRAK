@@ -1,5 +1,3 @@
-"""Connection-scoped identity resolution inside the event's transaction."""
-
 from __future__ import annotations
 
 import re
@@ -10,8 +8,6 @@ from . import model
 
 
 class Conflict(Exception):
-    """Safe reason code plus the source entity that needs review."""
-
     def __init__(self, kind: str, reason: str, reference_id: str | None = None):
         super().__init__(reason)
         self.kind = kind
@@ -28,9 +24,6 @@ def barcode(value: str | None) -> str | None:
 class Resolver:
     def __init__(self, org_id, connection: dict, *, catalogue: bool = False):
         self.org = org_id
-        # A catalogue pass reads the merchant's own item list, which is the
-        # authority on what exists; a receipt or a stock level is not, and may
-        # only link to a product that is already known (T1.3).
         self.catalogue = catalogue
         self.connection_id = connection["id"]
         self.provider = connection["provider_code"]
@@ -73,9 +66,6 @@ class Resolver:
         pid = await self._mapped(c, "product", external_id)
         if pid is None:
             pid = await self._match_product(c, code, sku, external_id)
-            # The internal fixture providers bootstrap their own catalogues, and
-            # so does an explicit catalogue pass — never a receipt line, which
-            # carries no authority to invent a product.
             may_create = (self.synthetic and (code or sku)) or (self.catalogue and external_id and ref.name)
             if pid is None and may_create:
                 pid = await c.fetchval(
@@ -89,16 +79,6 @@ class Resolver:
         return pid
 
     async def categorize(self, c, product_id, ref: model.ProductRef, *, filed_as=None) -> None:
-        """File a product this connection owns under the category its source gives it.
-
-        The source is followed for as long as the category here is the one it gave:
-        moving the item there moves it here. A category that came from anywhere else
-        stays, and a product that came from a file belongs to the file. What this
-        source gave is kept beside its other records; for a product filed before that
-        was kept, `filed_as(names)` answers from the last message received.
-        Names are compared the way a file import compares them, in either language,
-        so the same shelf reached from two sources stays one category.
-        """
         wanted = match_key(ref.category or "")
         if not wanted:
             return
@@ -121,10 +101,8 @@ class Resolver:
         if current:
             if current != row["given"] and not (row["given"] is None and filed_as and filed_as(here)):
                 return
-            # Still on this shelf in the source, which only listed another one first.
             if any(match_key(n) in keys for n in ref.also_in):
                 return
-        # Two connections of one business may meet the same new category at once.
         await c.execute("select pg_advisory_xact_lock(hashtext($1))", f"pos-category:{self.org}")
         category_id = None
         for known in await c.fetch(
@@ -178,8 +156,6 @@ class Resolver:
         mapped = await self._mapped(c, "customer", external_id)
         if mapped:
             return mapped
-        # A receipt may expose only an opaque customer id. Keep the customer
-        # optional, without inventing a profile or importing contact data.
         phone = (sale.customer_phone or "").strip() or None
         email = (sale.customer_email or "").strip() or None
         if not phone and not email:
@@ -201,8 +177,6 @@ class Resolver:
             return self.cache[key]
         if self.synthetic and not store:
             bid = await self._synthetic_branch(c, payload.branch)
-        elif self.provider == "file_export" and not store:
-            return await self._file_branch(c, payload.branch)
         else:
             try:
                 target = UUID(str(self.branch_map[store]))
@@ -215,8 +189,6 @@ class Resolver:
         return bid
 
     async def _synthetic_branch(self, c, name):
-        # Lab channels share a single shop. Its account, never its display
-        # name, identifies the branch. Include pre-mapping sales on upgrade.
         providers = ["demo"] if self.provider == "demo" else ["lab_pos", "lab_web"]
         rows = await c.fetch(
             """with sources as (
@@ -239,15 +211,3 @@ class Resolver:
             "insert into branches(org_id,name,name_ar) values($1,$2,$2) returning id", self.org, name)
         await self._bind(c, "branch", self.account, bid)
         return bid
-
-    async def _file_branch(self, c, name):
-        if not name:
-            return None
-        rows = await c.fetch(
-            "select id from branches where org_id=$1 and lower(name)=lower($2) limit 2", self.org, name)
-        if len(rows) > 1:
-            raise Conflict("branch", "ambiguous_branch")
-        if rows:
-            return rows[0]["id"]
-        return await c.fetchval(
-            "insert into branches(org_id,name,name_ar) values($1,$2,$2) returning id", self.org, name)

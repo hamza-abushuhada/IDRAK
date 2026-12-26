@@ -1,6 +1,4 @@
 'use strict';
-// The invite token travels in the URL fragment (never sent to servers or logs)
-// and is removed from the address bar immediately.
 const token = new URLSearchParams(location.hash.slice(1)).get('token') || '';
 history.replaceState(null, '', location.pathname);
 const $ = id => document.getElementById(id);

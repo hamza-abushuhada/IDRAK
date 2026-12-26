@@ -4,23 +4,21 @@ import { useParams } from "next/navigation";
 import type { EChartsCoreOption } from "echarts/core";
 import { useLocale, useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
+import { usePagedQuery } from "@/lib/usePaged";
 import { date, dateTime, num } from "@/lib/format";
 import Chart, { axisStyle, PALETTE } from "@/components/app/Chart";
-import { AskIdrak, ErrorBox, Money, N, PageHeader, Section, Stat, Table, useName, type Col } from "@/components/app/kit";
+import { ErrorBox, Money, N, PageHeader, Pager, Section, Stat, Table, useName, type Col } from "@/components/app/kit";
 import { Badge, Empty } from "@/components/ui";
 import { BackLink, DetailSkeleton, KV, SEGMENT_TONE, useHref } from "@/components/workspace/common";
 
 type Customer = {
   id: string; full_name: string; full_name_ar: string | null; phone: string | null; email: string | null; gender: string | null; city: string | null; area: string | null;
   loyalty_card: string | null; loyalty_points: number | null; first_seen: string | null; first_visit?: string | null;
-  sales: { id: string; invoice_number: string; sold_at: string; total: number; branch: string | null; branch_ar: string | null; }[];
+  standing: { segment: string; segment_en: string; segment_ar: string; recency_days: number | null; freq: number; monetary: number; lifetime: number; lifetime_tx: number; last_visit: string | null } | null;
   favorites: { name: string; name_ar: string | null; q: number; rev: number }[];
   monthly: { m: string; rev: number; n: number }[];
 };
-type RfmList = {
-  segments: { key: string; en: string; ar: string }[];
-  items: { id: string; segment: string; recency_days: number; freq: number; monetary: number; lifetime: number; lifetime_tx: number }[];
-};
+type Invoice = { id: string; invoice_number: string; sold_at: string; total: number; branch: string | null; branch_ar: string | null };
 
 export default function CustomerDetail() {
   const { id } = useParams<{ id: string }>();
@@ -29,9 +27,8 @@ export default function CustomerDetail() {
   const name = useName();
   const href = useHref();
   const { data: c, error, refetch } = useApiQuery<Customer>(`/ws/customers/${id}`);
-  const rfm = useApiQuery<RfmList>("/ws/customers");
-  const r = rfm.data?.items.find((x) => x.id === id);
-  const seg = r && rfm.data?.segments.find((s) => s.key === r.segment);
+  const invoices = usePagedQuery<{ total: number; items: Invoice[] }>("/ws/sales", { customer_id: id, status: "completed" }, { size: 10 });
+  const r = c?.standing;
 
   const monthlyOpt = useMemo<EChartsCoreOption | null>(() => {
     if (!c?.monthly.length) return null;
@@ -54,29 +51,27 @@ export default function CustomerDetail() {
   const lifetime = c.monthly.reduce((a, m) => a + m.rev, 0);
   const visits = c.monthly.reduce((a, m) => a + m.n, 0);
   const maxFav = Math.max(1, ...c.favorites.map((f) => f.q));
-  const saleCols: Col<Customer["sales"][number]>[] = [
+  const saleCols: Col<Invoice>[] = [
     { key: "invoice_number", label: tx("Invoice", "الفاتورة"), render: (s) => <span className="num font-medium">{s.invoice_number}</span> },
     { key: "sold_at", label: tx("Time", "الوقت"), render: (s) => <span className="num whitespace-nowrap text-ink-2">{dateTime(s.sold_at, locale)}</span> },
     { key: "branch", label: tx("Branch", "الفرع"), render: (s) => name(s.branch || "—", s.branch_ar) },
-    { key: "total", label: tx("Total", "المجموع"), align: "end", render: (s) => <Money v={s.total} decimals={3} /> },
+    { key: "total", label: tx("Total", "المجموع"), render: (s) => <Money v={s.total} decimals={3} /> },
   ];
 
   return (
     <div>
       <BackLink href={href("/app/customers")}>{tx("All customers", "كل الزبائن")}</BackLink>
       <PageHeader
-        eyebrow={tx("Customer", "زبون")}
-        title={<span className="inline-flex flex-wrap items-center gap-3">{name(c.full_name, c.full_name_ar)}{seg && <Badge tone={SEGMENT_TONE[seg.key] || "neutral"}>{tx(seg.en, seg.ar)}</Badge>}</span>}
-        subtitle={[c.area, c.city].filter(Boolean).join(tx(", ", "، ")) || undefined}
-        actions={<AskIdrak min="accountant" q={tx(`What does ${c.full_name} usually buy, and what could I offer them next?`, `شو عادةً بيشتري ${c.full_name_ar || c.full_name}، وشو ممكن أعرض عليه؟`)} />}
+        title={<span className="inline-flex flex-wrap items-center gap-3">{name(c.full_name, c.full_name_ar)}{r && <Badge tone={SEGMENT_TONE[r.segment] || "neutral"}>{tx(r.segment_en, r.segment_ar)}</Badge>}</span>}
+        meta={[c.area, c.city].filter(Boolean).join(tx(", ", "، ")) || undefined}
       />
 
       <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Stat label={tx("Lifetime spend", "مجموع الصرف")} value={<Money v={r?.lifetime ?? lifetime} />} tone="terra" />
         <Stat label={tx("Visits", "عدد الزيارات")} value={<N v={r?.lifetime_tx ?? visits} />} hint={r ? tx(`${num(r.freq)} in the last 90 days`, `${num(r.freq)} بآخر 90 يوم`) : undefined} />
         <Stat label={tx("Average basket", "معدّل السلة")} value={<Money v={visits ? lifetime / visits : null} />} />
-        <Stat label={tx("Last visit", "آخر زيارة")} value={r ? (r.recency_days === 0 ? tx("Today", "اليوم") : tx(`${r.recency_days} days ago`, `قبل ${r.recency_days} يوم`)) : (c.sales[0] ? date(c.sales[0].sold_at, locale) : "—")}
-          tone={r && r.recency_days > 30 ? "saffron" : "olive"} />
+        <Stat label={tx("Last visit", "آخر زيارة")} value={r?.recency_days == null ? "—" : r.recency_days === 0 ? tx("Today", "اليوم") : tx(`${r.recency_days} days ago`, `قبل ${r.recency_days} يوم`)}
+          tone={r?.recency_days != null && r.recency_days > 30 ? "saffron" : "olive"} />
       </div>
 
       <div className="grid gap-5 lg:grid-cols-3">
@@ -89,7 +84,7 @@ export default function CustomerDetail() {
           <KV k={tx("Customer since", "زبون من")} v={<span className="num">{date([c.first_visit, c.first_seen].filter(Boolean).sort()[0] ?? null, locale)}</span>} />
         </Section>
 
-        <Section className="lg:col-span-2" title={tx("Monthly spend", "الصرف الشهري")} subtitle={tx("What they spent and how often they came, month by month.", "قديش صرف وقديش إجا، شهر بشهر.")}>
+        <Section className="lg:col-span-2" title={tx("Monthly spend", "الصرف الشهري")}>
           {monthlyOpt ? <Chart option={monthlyOpt} height={260} /> : <Empty title={tx("No purchases yet", "لسا ما في مشتريات")} />}
         </Section>
 
@@ -109,8 +104,9 @@ export default function CustomerDetail() {
           ) : <p className="text-[13px] text-ink-3">{tx("Nothing yet.", "لسا ما في إشي.")}</p>}
         </Section>
 
-        <Section id="customer-history" className="lg:col-span-2" title={tx("Recent invoices", "آخر الفواتير")} subtitle={tx("Last 50 completed purchases", "آخر 50 عملية شراء")} bodyClass="p-0">
-          <Table rows={c.sales} cols={saleCols} dense empty={tx("No invoices yet", "لسا ما في فواتير")} />
+        <Section id="customer-history" className="lg:col-span-2" title={tx("Invoices", "الفواتير")} bodyClass="p-0">
+          {invoices.error ? <ErrorBox error={invoices.error} retry={invoices.refetch} /> : <Table rows={invoices.data?.items} cols={saleCols} dense empty={tx("No invoices yet", "لسا ما في فواتير")} />}
+          <Pager {...invoices.paging} />
         </Section>
       </div>
     </div>

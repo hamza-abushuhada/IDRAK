@@ -1,5 +1,3 @@
-"""Online store by API key: address allow-list (SSRF), key format, probe checks,
-error mapping, notification parsing and that the key never appears in messages."""
 import asyncio
 import json
 import os
@@ -61,7 +59,7 @@ class StoreKeyTests(unittest.TestCase):
         for bad in ("http://idrak-connect-lab-staging.vercel.app", "https://127.0.0.1", "https://localhost", "https://169.254.169.254",
                     "https://evil.example.com", "https://idrak-connect-lab-staging.vercel.app.evil.com", f"{LAB}:8443", f"{LAB}/admin",
                     f"{LAB}?x=1", f"https://user:pw@{LAB[8:]}", "https://[::1]", "https://2130706433", "file:///etc/passwd", "", None, 5,
-                    "https://idrak-connect-lab.vercel.app"):  # the published Lab is not the configured one here
+                    "https://idrak-connect-lab.vercel.app"):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 store_key.store_origin(bad)
 
@@ -106,7 +104,7 @@ class StoreKeyTests(unittest.TestCase):
         with self.assertRaises(adapter.SourceTemporaryError):
             a._pull(0)
         a = store_key.LabStoreKeyAdapter(creds, "Lab " + STORE, transport(events=[event(account="shop-other")])[0])
-        with self.assertRaises(ValueError):  # another store's event is never imported
+        with self.assertRaises(ValueError):
             a._pull(0)
         ok = store_key.LabStoreKeyAdapter(creds, "Lab " + STORE, transport()[0])
         events, cursor = ok._pull(0)
@@ -150,8 +148,6 @@ class CronAndIsolationTests(unittest.TestCase):
                 self.assertFalse(store_key.cron_authorized(bad), repr(bad))
 
     def test_flag_on_never_changes_how_loyverse_lab_or_demo_connect(self):
-        """With IDRAK_STORE_API_KEYS=on, existing connection kinds keep their own adapters and
-        never read store-key credentials; store-key routing needs config.store_api_key."""
         from app.services.pos import pipeline, demo, loyverse, lab as labmod
         org = "11111111-1111-1111-1111-111111111111"
         never = AsyncMock(side_effect=AssertionError("store-key credentials must not be read"))
@@ -172,8 +168,6 @@ class CronAndIsolationTests(unittest.TestCase):
         self.assertFalse(pipeline._lab_shop({}) or pipeline._lab_shop({"autosync": "webhook"}))
 
     def test_notification_paths_cannot_cross(self):
-        """Lab approval-link signals only select paired connections; store-key signals only
-        select store-key connections (checked in the SQL each handler uses)."""
         import inspect
         from app.services.pos import autosync
         self.assertIn("(config->>'paired_lab')::boolean", inspect.getsource(autosync.handle_lab_notify))

@@ -1,12 +1,3 @@
-"""What a merchant is told they earned, against a real PostgreSQL.
-
-Production showed a shop JD 28.250 of "net sales" that included JD 3.573 of sales
-tax, a 100% margin on goods nobody had recorded a cost for, 14 and 12 units sold
-of one product in the same 30 days, and a forecast of 360 units on the strength
-of two busy afternoons. Each of those is a sentence about somebody's money, so
-each is pinned here with sales whose answer is worked out by hand.
-"""
-
 import datetime as dt
 from decimal import Decimal as D
 
@@ -37,7 +28,6 @@ class MoneyCase(SyncCase):
 
     async def sale(self, no, lines, *, tax='0', inside=False, days_ago=0, status='completed', connected=False,
                    shipping='0', charges_tax='0', discount='0', amount=None):
-        """lines: (product, quantity, price before tax, cost or None[, line discount])."""
         goods = sum((D(l[1]) * D(l[2]) - D(l[4] if len(l) > 4 else 0) for l in lines), D(0)) if lines else D(amount)
         subtotal = goods + (D(tax) if inside else 0)
         total = subtotal - D(discount) + (0 if inside else D(tax))
@@ -69,7 +59,6 @@ class MoneyCase(SyncCase):
 
 class SalesAreStatedBeforeTax(MoneyCase):
     async def test_the_order_the_merchant_checked_by_hand(self):
-        """Order 44: 21.552 before tax, 3.448 tax, 25.000 paid."""
         p = await self.product('Arabica beans 1kg')
         sid = await self.sale('44', [(p, '2', '10.776', None)], tax='3.448', connected=True)
         h = await self.head()
@@ -105,7 +94,6 @@ class SalesAreStatedBeforeTax(MoneyCase):
         p = await self.product('Mug', cost='1')
         await self.sale('x', [(p, '2', '10', '1', '5')], connected=True)
         self.money((await self.head())['discounts'], '5.000')
-        # A file repeats the invoice's discount on its lines: it is one discount.
         await self.sale('f', [(p, '1', '10', '1')], discount='2')
         await self.pool.execute("update sale_items set discount=2 where sale_id=(select id from sales where invoice_number='f')")
         db.cache_clear()
@@ -177,9 +165,9 @@ class ProfitNeedsACost(MoneyCase):
 class EveryPageSaysTheSame(MoneyCase):
     async def stock_up(self):
         a, b = await self.product('Beans', cost='6'), await self.product('Cups')
-        await self.sale('t', [(a, '2', '10', '6')], tax='3.2')                          # today
+        await self.sale('t', [(a, '2', '10', '6')], tax='3.2')
         await self.sale('y', [(a, '12', '10', '6'), (b, '3', '4', None)], days_ago=1, tax='21.12', inside=True)
-        await self.sale('o', [(a, '5', '10', '6')], days_ago=30)                        # one day too old
+        await self.sale('o', [(a, '5', '10', '6')], days_ago=30)
         await self.sale('r', [(b, '1', '4', None)], days_ago=2, status='returned', connected=True)
         return a, b
 
@@ -195,7 +183,7 @@ class EveryPageSaysTheSame(MoneyCase):
 
     async def test_dashboard_products_branches_and_reports_add_up_to_one_figure(self):
         await self.stock_up()
-        want = D('148.000')                                 # 20 + 120 + 12 - 4
+        want = D('148.000')
         d = await I.dashboard(str(self.org), 30)
         self.money(d['kpis']['net_sales'], want)
         for part in ('series', 'top_products', 'categories', 'channels', 'branches', 'payments'):
@@ -255,8 +243,6 @@ class AForecastNeedsAHistory(MoneyCase):
 
 
 class AReorderLevelIsTheWholeShops(MoneyCase):
-    """Three branches once each ordered the full level, three times what was needed."""
-
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.item = await self.product('Phone', cost='100', price='150')
@@ -264,7 +250,6 @@ class AReorderLevelIsTheWholeShops(MoneyCase):
         self.first = self.branch
         self.second = await self.pool.fetchval(
             "insert into branches(org_id,name) values($1,'Second') returning id", self.org)
-        # 28 units each over the 28 days the plan reads: one a day per branch.
         for n, branch in enumerate((self.first, self.second)):
             self.branch = branch
             for week in range(4):
@@ -281,8 +266,6 @@ class AReorderLevelIsTheWholeShops(MoneyCase):
         await self.stock('10', '10')
         plan = await I.reorder(str(self.org))
         lines = plan['groups'][0]['lines']
-        # Up to one and a half times the level, 45 for the shop, 20 already here:
-        # 13 for each branch once rounded up, never 35 for each.
         self.assertEqual([l['suggested_qty'] for l in lines], [13, 13])
 
     async def test_low_stock_is_one_product_in_the_report_and_in_the_alert(self):
@@ -320,15 +303,12 @@ class TheDiscountAlertSeesEveryDiscount(MoneyCase):
 
 
 class APriceIsComparedWithItsCostBeforeTax(MoneyCase):
-    """A phone at 339 with tax that cost 315 lost 23 on every sale, and nothing said so."""
-
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.phone = await self.product('Phone', cost='315', price='339')
         self.case = await self.product('Case', cost='2', price='5.8')
         self.free = await self.product('Gift', cost='0', price='5')
         await self.pool.execute('update products set tax_rate=16')
-        # The tax is inside the price: 339 paid, 46.759 of it the state's.
         for n, (p, price, cost) in enumerate(((self.phone, '339', '315'), (self.case, '5.8', '2'), (self.free, '5', '0'))):
             s = await self.sale(f'T{n}', [(p, '1', price, cost)])
             await self.pool.execute('update sales set tax=round(total - total/1.16, 3), subtotal=total, discount=0 where id=$1', s)
@@ -361,8 +341,6 @@ class APriceIsComparedWithItsCostBeforeTax(MoneyCase):
 
 
 class ProductTotalsCase(MoneyCase):
-    """Best sellers and the product report add up by product before naming it."""
-
     async def test_best_sellers_and_the_report_agree_with_the_hand_count(self):
         from app.services.reports import queries as Q
         org = str(self.org)
@@ -372,11 +350,9 @@ class ProductTotalsCase(MoneyCase):
         await self.sale('P1', [(rice, '2', '10', '6'), (soap, '4', '5', None)], discount='4')
         await self.sale('P2', [(rice, '1', '10', '6')], status='returned')
         await self.sale('P3', [(rice, '3', '10', '6')], status='void')
-        # A line whose product was deleted keeps its money but has no name to list.
         gone = await self.sale('P4', [(soap, '1', '7', None)])
         await self.pool.execute('update sale_items set product_id=null where sale_id=$1', gone)
         db.cache_clear()
-        # P1: 40 of goods less 4, so each product keeps 18. One rice came back at 10.
         want = {'Rice': (1, 8, 2), 'Soap': (4, 18, None)}
         day = self.today
         top = (await I.dashboard(org, 7, None, day, day))['top_products']
@@ -407,31 +383,7 @@ class ProductTotalsCase(MoneyCase):
             self.assertLess(q.index('group by 1)'), q.index('join products'))
 
 
-class BoughtTogetherCase(MoneyCase):
-    """25 shared receipts are enough at any size of shop, which is what the page says."""
-
-    async def test_a_busy_shop_still_sees_its_pairs(self):
-        a, b, c, d = [await self.product(n) for n in ('Pasta', 'Sauce', 'Milk', 'Bread')]
-        when = dt.datetime.combine(self.today, dt.time(0, 5), dt.timezone(dt.timedelta(hours=3)))
-        baskets = [(a, b)] * 30 + [(c, d)] * 30 + [(c,)] * 1500 + [(d,)] * 1500
-        ids = [r['id'] for r in await self.pool.fetch(
-            """insert into sales(org_id,branch_id,invoice_number,sold_at,subtotal,total)
-               select $1,$2,'M'||n,$3,1,1 from generate_series(1,$4::int) n returning id""",
-            self.org, self.branch, when, len(baskets))]
-        await self.pool.executemany(
-            """insert into sale_items(org_id,sale_id,product_id,quantity,unit_price,unit_cost,line_total)
-               values($1,$2,$3,1,1,0,1)""",
-            [(self.org, sid, p) for sid, basket in zip(ids, baskets) for p in basket])
-        db.cache_clear()
-        found = await I.basket(str(self.org), 60)
-        self.assertEqual(found['coverage']['threshold'], 25)
-        # Milk and bread share as many receipts, but no more than chance would give.
-        self.assertEqual([{p['a_name'], p['b_name']} for p in found['pairs']], [{'Pasta', 'Sauce'}])
-
-
 class NewCustomersCase(MoneyCase):
-    """New means a first purchase in the last 30 days, however recently the file was imported."""
-
     async def test_an_imported_history_does_not_make_everyone_new(self):
         async def customer(name, *days_ago):
             cid = await self.pool.fetchval("insert into customers(org_id,full_name) values($1,$2) returning id", self.org, name)
@@ -447,14 +399,11 @@ class NewCustomersCase(MoneyCase):
         found = await I.rfm(str(self.org))
         self.assertEqual({c['full_name']: c['segment'] for c in found['customers']},
                          {'Old': 'regular', 'First': 'new', 'Never': 'awaiting'})
-        # The customer report counts the same way: Old bought before the last 30 days.
         month = await Q.customer_totals(str(self.org), self.today - dt.timedelta(29), self.today)
         self.assertEqual((month['known'], month['new_customers']), (2, 1))
 
 
 class StockAgeCase(MoneyCase):
-    """How long stock has sat is read from what happened to it, not from the day its file was imported."""
-
     async def found(self, kind):
         db.cache_clear()
         return [f for f in await I.leaks(str(self.org)) if f['kind'] == kind]
@@ -470,7 +419,7 @@ class StockAgeCase(MoneyCase):
         self.assertEqual(sorted(i['name'] for i in f['items']), ['Bought', 'Old'])
         self.assertEqual(f['amount_jod'], 140.0)
         rows = await Q.slow_movers(str(self.org), await I.data_end(str(self.org)))
-        self.assertEqual(sorted(r['name'] for r in rows), ['Bought', 'Old'])     # the report agrees
+        self.assertEqual(sorted(r['name'] for r in rows), ['Bought', 'Old'])
 
     async def test_slow_stock_is_found_behind_fifty_dearer_items_that_sell(self):
         slow = await self.product('Slow', cost='1')
@@ -493,14 +442,13 @@ class StockAgeCase(MoneyCase):
                                 self.org, pid, product, D(cost))
 
     async def test_a_dear_order_on_the_first_day_of_the_window_counts(self):
-        """Midnight in Amman is still yesterday in UTC, which dropped that day's orders."""
         p = await self.product('Milk', cost='1')
         await self.sale('s', [(p, '1', '2', '1')], days_ago=1)
         end = await I.data_end(str(self.org))
         await self.purchase('Dairy', p, '1.0', days_ago=100, end=end)
         await self.purchase('Dairy', p, '1.5', days_ago=45, end=end)
         f, = await self.found('supplier_price')
-        self.assertEqual(f['items'][0]['extra_45d'], 5.0)      # 10 units, half a dinar more each
+        self.assertEqual(f['items'][0]['extra_45d'], 5.0)
 
 
     async def test_expiry_is_counted_from_today_even_when_sales_have_paused(self):
@@ -554,18 +502,16 @@ class CustomerPageCase(MoneyCase):
 
 
 class AnotherServerCopySeesTheChange(MoneyCase):
-    """Production, Dec 2026: right after an import the dashboard showed the day's figures from before it."""
     async def test_a_change_made_elsewhere_ends_the_cached_figures(self):
         rice = await self.product('Rice', '5')
         await self.sale('A-1', [(rice, 1, 10, 5)])
         self.assertEqual((await I.dashboard(self.org, 30))["kpis"]["revenue"], 10)
-        # Another copy imports: this one's cache_clear() is never called (sale() calls it, so put it back).
         kept = dict(db._cache), dict(db._versions)
         await self.sale('A-2', [(rice, 2, 10, 5)])
         db._cache.update(kept[0]), db._versions.update(kept[1])
         self.assertEqual((await I.dashboard(self.org, 30))["kpis"]["revenue"], 10)
         await db.audit(self.org, None, "cleaning.applied", "upload", "x", {})
-        db._versions.clear()  # the two seconds a version is remembered for
+        db._versions.clear()
         self.assertEqual((await I.dashboard(self.org, 30))["kpis"]["revenue"], 30)
 
     async def test_another_shops_change_leaves_these_figures_cached(self):
@@ -579,8 +525,6 @@ class AnotherServerCopySeesTheChange(MoneyCase):
 
 
 class WhatIsStillOnTheShelf(MoneyCase):
-    """A connected till lowers the stock, not the delivery the expiry date came with."""
-
     async def stocked(self, name, delivered, on_shelf, days=5):
         p = await self.product(name, cost='2')
         await self.pool.execute(
@@ -642,8 +586,6 @@ class ASplitPaymentShowsItsParts(MoneyCase):
 
 
 class ABranchGrowsByTheSameAmountOnEveryPage(MoneyCase):
-    """Thirty days against the thirty before them: no day in both, none in neither."""
-
     async def grown(self, **days_ago):
         p = await self.product('Tea', cost='1')
         for no, (ago, price) in days_ago.items():

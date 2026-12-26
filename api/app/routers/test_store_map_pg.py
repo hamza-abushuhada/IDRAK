@@ -1,19 +1,3 @@
-"""The store mapping, against a real PostgreSQL server.
-
-The unit tests beside this file mocked the database and asserted the *shape* of
-the SQL, which is why the defect they were written for survived them: they
-checked that the statement said `jsonb_set`, and `jsonb_set` was the bug.
-Postgres will not create a missing intermediate object for a two-element path,
-whatever `create_missing` says, so on a connection with no `branch_map` the
-update returned the config unchanged — and the endpoint still answered ok,
-closed the open conflicts, wrote a successful audit entry and queued a sync.
-In production that happened to receipts 1-0007 and 1-0008: the owner answered
-the question three times, each time was told it worked, and each following sync
-refused the same two sales with unmapped_store.
-
-So these tests run the statement, and then read the row back.
-"""
-
 import unittest
 import uuid
 from unittest import mock
@@ -49,7 +33,6 @@ class TheMappingIsActuallyWritten(ConnectPostgresCase):
             "INSERT INTO branches(org_id, name) VALUES($1,'central') RETURNING id", self.org)
         self.other = await self.pool.fetchval(
             "INSERT INTO branches(org_id, name) VALUES($1,'jabal amman') RETURNING id", self.org)
-        # A connection exactly as Loyverse leaves one: stores known, no branch_map.
         await self.pool.execute(
             """update pos_connections set config = $2 where id=$1""",
             self.connection_id,
@@ -69,7 +52,6 @@ class TheMappingIsActuallyWritten(ConnectPostgresCase):
                                    StoreMapIn(store_id=STORE, branch_id=str(branch)), BackgroundTasks(), self.ctx)
 
     async def test_the_first_mapping_on_a_connection_persists(self):
-        """The whole defect in one assertion: read the row back, not the SQL."""
         out = await self._map(self.branch)
         self.assertTrue(out["ok"])
         config = await self._config()
@@ -77,7 +59,6 @@ class TheMappingIsActuallyWritten(ConnectPostgresCase):
                          "branch_map was not written: the owner's answer was dropped")
 
     async def test_it_keeps_every_other_key(self):
-        """A mapping must not cost the import window, the currency or the cursor."""
         await self._map(self.branch)
         config = await self._config()
         self.assertEqual(config["currency"], "JOD")
@@ -86,7 +67,6 @@ class TheMappingIsActuallyWritten(ConnectPostgresCase):
         self.assertEqual(config["allowed_store_ids"], [STORE])
 
     async def test_remapping_to_another_branch_is_refused(self):
-        """The 409 guard could never fire while the first write did nothing."""
         await self._map(self.branch)
         with self.assertRaises(Exception) as e:
             await self._map(self.other)
@@ -106,7 +86,6 @@ class TheMappingIsActuallyWritten(ConnectPostgresCase):
         self.assertEqual((await self._config())["branch_map"], {STORE: str(self.other)})
 
     async def test_a_second_store_is_added_beside_the_first(self):
-        """Two tills in one Loyverse account: mapping one must not erase the other."""
         second = "c27d49db-ed64-40b4-852b-79a35de8d224"
         await self.pool.execute(
             """update pos_connections

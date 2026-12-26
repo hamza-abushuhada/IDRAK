@@ -1,19 +1,3 @@
-"""Reconciliation and webhook health — recovery without a human.
-
-Reconciliation re-reads a trailing window on the source's own updated_at axis and
-compares **receipt identity and version**, not totals: equal counts never hide a
-missing or stale receipt. What is missing or behind is recovered through the
-ordinary pipeline (same queue, lease, rate budget, resolver and source records),
-so recovery cannot duplicate a sale or a stock movement, and the incremental
-cursor is never rewound. Receipts already awaiting merchant review are counted
-and left alone rather than re-imported on every pass.
-
-Webhook health re-asserts our own receipts.update webhook. Loyverse documents
-GET/POST /webhooks/ and GET/DELETE /webhooks/{id} and no update operation, so a
-disabled hook cannot be re-enabled: the verified IDRAK-owned hook is deleted by
-the id we stored and replaced. No other merchant webhook is ever touched.
-"""
-
 from __future__ import annotations
 
 import datetime as dt
@@ -26,13 +10,10 @@ from .adapter import AdapterContext
 
 DEFAULT_WINDOW_HOURS = 48
 MAX_WINDOW_HOURS = 24 * 14
-# A bounded pass: more than this in one window is reported and picked up by the
-# next run rather than turning maintenance into an unbounded import.
 MAX_RECOVERED = 100
 
 
 def window_for(config: dict, now: dt.datetime) -> tuple[dt.datetime, dt.datetime]:
-    """The trailing window in UTC, never reaching before the client's import floor."""
     hours = config.get("reconcile_window_hours") or DEFAULT_WINDOW_HOURS
     try:
         hours = max(1, min(MAX_WINDOW_HOURS, int(hours)))
@@ -51,37 +32,21 @@ def window_for(config: dict, now: dt.datetime) -> tuple[dt.datetime, dt.datetime
 
 
 async def _source_events(connection: dict, org_id: str, start: dt.datetime) -> list:
-    """Read the window through the normal adapter: same token, same rate budget.
-
-    fetch_changes stops at the source's current time, so the window end is now.
-    Its returned cursor is deliberately discarded — see the module docstring.
-    """
     from . import pipeline
 
     adapter = await pipeline._adapter_for(connection, org_id)
-    # A worker's lease narrows the adapter to one window per run, so the queue
-    # cannot be starved by one busy shop. Reconciliation must not inherit that:
-    # its window is two days and a source window is one, so a leased pass read
-    # the older day, found nothing, and filed the shop as healthy without having
-    # looked at the day the merchant is actually selling in. Production filed
-    # exactly that report — expected 0 for a shop with four receipts that
-    # afternoon. The pass stays bounded by its own window, by MAX_RECOVERED and
-    # by the rate budget, which the lease keeps charging either way.
     if hasattr(adapter, "single_window"):
         adapter.single_window = False
     ctx = AdapterContext(org_id=org_id, config=connection.get("config") or {},
                          cursor={"updated_at_min": start.strftime("%Y-%m-%dT%H:%M:%S.") + f"{start.microsecond // 1000:03d}Z"})
     events, _ = await anyio.to_thread.run_sync(lambda: adapter.fetch_changes(ctx))
     if connection["provider_code"] == "woocommerce":
-        # A balance is read afresh each time and has its own pass; here the
-        # question is whether every order and refund is in the books.
         events = await pipeline.known_withdrawals(org_id, connection, [
             ev for ev in events if ev.type != model.EVENT_INVENTORY])
     return list(events)
 
 
 async def _compare(c, org_id, connection, events: list) -> dict:
-    """Split the window's receipts into present, stale, missing and conflicted."""
     wanted = {}
     unimportable = 0
     for ev in events:
@@ -91,7 +56,6 @@ async def _compare(c, org_id, connection, events: list) -> dict:
         try:
             ev.validate()
         except model.InvalidEvent:
-            # Already recorded as a reviewable sync error by the import itself.
             unimportable += 1
             continue
         key = (ev.entity(), ev.external_id)
@@ -122,35 +86,12 @@ async def _compare(c, org_id, connection, events: list) -> dict:
         elif _is_stale(record, ev):
             stale.append(ev)
         else:
-            # Stored, current, and nothing awaiting a decision: whatever once
-            # went wrong with this receipt has been put right.
             settled.append(ev.external_id)
     return {"wanted": wanted, "missing": missing, "stale": stale, "settled": settled,
             "conflicted": conflicted, "present": len(stored), "unimportable": unimportable}
 
 
 async def _clear_settled(c, org_id, connection_id, settled: list) -> int:
-    """Retire errors recorded against receipts that are now correct.
-
-    An error is a thing a merchant is asked to act on. Once the receipt it was
-    raised for is stored, current, and has no question of its own awaiting an
-    answer, there is nothing left to act on — and an unactionable error is not
-    harmless: open_errors holds the whole connection at "update delayed", so the
-    screen reports a problem the shop cannot find and cannot clear.
-
-    Production had exactly that. Receipts 1-0007 and 1-0008 were imported by
-    webhook, once each, into the right branch; a later pass re-read them while
-    branch_map was missing and refused both with unmapped_store. The mapping was
-    then settled, but the two errors could not clear: the import path clears an
-    error only when the same event imports or updates, and a receipt that is
-    already correct is skipped before it gets there — and these two had fallen
-    behind the incremental cursor, so no ordinary pass would read them again.
-    Reconciliation does read them, because it re-reads a trailing window on the
-    source's own axis. So it is reconciliation that says so.
-
-    Conflicts are deliberately left alone: a conflict is a question for a person,
-    and answering it quietly would be worse than leaving it open.
-    """
     if not settled:
         return 0
     return await c.fetchval(
@@ -163,13 +104,6 @@ async def _clear_settled(c, org_id, connection_id, settled: list) -> int:
 
 
 def _is_stale(record: tuple[str, str], ev) -> bool:
-    """Stored, but behind what the source now serves.
-
-    The same decision the import would make, so reconciliation never reports a
-    receipt the import would skip: a literal redelivery is current, a receipt
-    whose stored fingerprint predates the identifiers added in T1.3 is current,
-    and an older version arriving late is not a gap.
-    """
     version, content_hash = record
     if content_hash == ev.content_hash():
         return False
@@ -180,28 +114,6 @@ def _is_stale(record: tuple[str, str], ev) -> bool:
 
 
 async def _clear_imported(c, org_id, connection) -> int:
-    """Retire every open error on this connection whose record is demonstrably
-    stored and has no question of its own awaiting an answer.
-
-    _clear_settled can only speak for the receipts this window re-read. An error
-    raised against a record that has since fallen behind the cursor is read by
-    no ordinary pass and by no window either, so it could stay open for ever
-    while the record it names sat imported and correct the whole time --
-    production held two of those, and open_errors reports the connection as
-    "update delayed" for as long as they live.
-
-    So this asks the question the other way round: not "what did the source just
-    say", but "of the errors still open, which name a record we can show is
-    already in". Membership is proven from our own tables, under the
-    key the import itself writes and the source-record table is unique on: the
-    account the connection reads, the event's type, and the source's own id.
-    Nothing is inferred from it, so a new event type needs no change here.
-
-    Two things keep a genuine error open. A record that was never stored has
-    nothing to show, so an event that has only ever failed stays failed. And an
-    open conflict is a question for a person: while one stands, the error beside
-    it stands too.
-    """
     return await c.fetchval(
         """with done as (
              update pos_sync_errors e set status='resolved', resolved_at=now()
@@ -221,7 +133,6 @@ async def _clear_imported(c, org_id, connection) -> int:
 
 
 async def run(connection: dict, *, now: dt.datetime | None = None) -> dict:
-    """One reconciliation pass for one connection."""
     from . import jobs, pipeline
 
     org_id = str(connection["org_id"])
@@ -262,7 +173,6 @@ async def run(connection: dict, *, now: dt.datetime | None = None) -> dict:
 
 
 async def check_webhook(connection: dict) -> dict:
-    """Assert that our own webhooks still exist and are enabled."""
     from . import loyverse_oauth, woocommerce_webhooks
 
     org_id = str(connection["org_id"])
@@ -280,8 +190,6 @@ async def check_webhook(connection: dict) -> dict:
                   {"recovered": 1 if status == "recovered" else 0}, detail=outcome.get("detail"))
     await db.audit(org_id, None, "pos.webhook_health", "pos_connection", str(connection["id"]),
                    {"state": outcome["state"]})
-    # A refusal is an answer: asking again in a minute will not change it, and
-    # the next scheduled check asks anyway.
     retry = status == "failed" and not outcome.get("final")
     return {"status": "failed" if retry else "success",
             "error": "temporarily_unavailable" if retry else None,

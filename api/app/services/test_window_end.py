@@ -1,4 +1,3 @@
-"""User-facing "last N days" windows end TODAY (Amman) for live businesses."""
 import datetime as dt
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -35,12 +34,11 @@ class WindowEndTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(I, "today", return_value=TODAY), patch.object(db, "fetchval", new=AsyncMock(return_value="2026-03-15")) as q:
             await I.window_end("org"); await I.window_end("org")
             self.assertEqual(q.await_count, 1)
-            db.cache_clear()   # what pipeline.run_sync does after importing sales
+            db.cache_clear()
             await I.window_end("org")
             self.assertEqual(q.await_count, 2)
 
     async def test_the_employees_tab_covers_the_same_days_as_the_branches_tab(self):
-        """Both say "last 30 days" side by side; one used to end on the last sale, the other today."""
         db.cache_clear()
         with patch.object(I, "window_end", new=AsyncMock(return_value=TODAY)), \
                 patch.object(I, "data_end", new=AsyncMock(return_value=TODAY - dt.timedelta(days=1))), \

@@ -1,13 +1,3 @@
-"""Ask the AI assistant real merchant questions, in Arabic and English.
-
-What is being judged is not fluency. It is whether the answer is grounded in
-this tenant's own figures — the ones expected.json computed independently — and
-whether it says so when it does not know, instead of inventing a number.
-
-Prints each answer in full so the judgement can be made on the text itself, and
-flags the expected figures that appear in it.
-"""
-
 import json
 import os
 import re
@@ -22,17 +12,12 @@ HERE = Path(__file__).resolve().parent
 E = dotenv_values(Path(os.environ.get("IDRAK_ENV_FILE", r"C:\Users\ayman\Downloads\env")))
 SB, ANON = E["SUPABASE_URL"], E["SUPABASE_ANON_KEY"]
 API = os.environ.get("IDRAK_API", "https://api.idrak.online")
-# The shared demo password. It lives in api/seed/seed.py and ships in the web
-# bundle, so it is not a secret — but it is not copied here either: set
-# IDRAK_DEMO_PASSWORD to run these. The five QA tenants are demo-grade and
-# must never hold real merchant data.
 DEMO_PASSWORD = os.environ.get("IDRAK_DEMO_PASSWORD") or sys.exit(
     "Set IDRAK_DEMO_PASSWORD (see api/seed/seed.py) before running this.")
 
 EXPECTED = json.loads((HERE / "expected.json").read_text(encoding="utf-8"))
 PROVISIONED = json.loads((HERE / "provisioned.json").read_text(encoding="utf-8"))
 
-# (slug, owner email, [(locale, question, [figures that ought to show up])])
 PLAN = [
     ("qa-qahwat-sanad", "owner@qa-sanad.example.com", [
         ("ar", "ليش الربح نازل عندي رغم إنو المبيعات زادت؟", ["margin_pct", "gross_profit"]),
@@ -47,7 +32,7 @@ PLAN = [
         ("en", "What was my total revenue and profit over the last 12 months?", ["net_revenue_before_tax", "gross_profit"]),
     ]),
     ("qa-bayt-al-mandi", "owner@qa-mandi.example.com", [
-        ("en", "How many customers visited my second branch last month?", []),  # there is no second branch
+        ("en", "How many customers visited my second branch last month?", []),
     ]),
 ]
 
@@ -61,7 +46,6 @@ def signin(email):
 
 
 def ask(tok, org_id, message, locale):
-    """POST /assistant/chat is server-sent events; collect the text deltas."""
     text, events = [], []
     with httpx.stream("POST", f"{API}/assistant/chat",
                       headers={"Authorization": f"Bearer {tok}", "X-Org-Id": org_id,
@@ -101,7 +85,6 @@ def main():
                 v = exp["money"].get(key)
                 if v is None:
                     continue
-                # match on the leading digits, so 45,336.34 / 45336 / 45.3k all count
                 whole = str(int(abs(v)))
                 found[key] = any(whole[:4] in g for g in got) or whole in answer.replace(",", "")
             if want:

@@ -1,18 +1,3 @@
-"""Independent POS user accounts for the Lab: email + password, per-shop roles.
-
-The Lab is a standalone POS. These accounts have nothing to do with IDRAK or its
-Supabase Auth; linking a shop to IDRAK stays a separate pairing step.
-
-- Passwords: stdlib scrypt (n=2^14, r=8, p=1), random 16-byte salt, never stored
-  or logged in clear. Verification is constant time.
-- Roles per shop: 'owner' (everything for that shop) and 'cashier' (POS only).
-- Accounts are created through single-use, expiring invite links; the server
-  stores only a SHA-256 of the invite token.
-- Brute force: per-account and per-client throttles persisted in the database
-  (works across serverless instances), generic errors, dummy hashing for
-  unknown emails.
-- Sessions carry a per-user epoch; logout bumps it and revokes every session.
-"""
 import base64
 import hashlib
 import hmac
@@ -26,7 +11,6 @@ ROLES = ('owner', 'cashier')
 INVITE_TTL = 48 * 3600
 EMAIL_RE = re.compile(r'^[^@\s]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}$')
 PASSWORD_MIN, PASSWORD_MAX = 10, 128
-# Throttles: (max failures, window seconds, lock seconds)
 ACCOUNT_LIMIT = (5, 15 * 60, 15 * 60)
 CLIENT_LIMIT = (30, 15 * 60, 15 * 60)
 GENERIC_LOGIN_ERROR = 'Email or password is incorrect'
@@ -54,7 +38,6 @@ CREATE TABLE IF NOT EXISTS lab_login_throttle (
 '''
 
 
-# ---- passwords ---------------------------------------------------------------
 def hash_password(password):
     salt = secrets.token_bytes(16)
     digest = hashlib.scrypt(password.encode(), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
@@ -95,7 +78,6 @@ def _digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-# ---- throttling --------------------------------------------------------------
 def _throttle_keys(email, client):
     keys = [('acct:' + _digest(email), ACCOUNT_LIMIT)]
     if client:
@@ -128,7 +110,6 @@ def _clear_account(db, email):
     db.execute('DELETE FROM lab_login_throttle WHERE key=?', ('acct:' + _digest(email),))
 
 
-# ---- membership / sessions ---------------------------------------------------
 def memberships(db, user_id):
     rows = db.execute('SELECT m.shop_id, m.role, s.name FROM lab_user_shops m JOIN shops s ON s.shop_id=m.shop_id '
                       'WHERE m.user_id=? AND s.disabled=0 ORDER BY s.name, m.shop_id', (user_id,))
@@ -136,7 +117,6 @@ def memberships(db, user_id):
 
 
 def session_state(user_id, shop_id):
-    """Current authoritative state for a user session, or None if no longer valid."""
     with lab.connect(lab.SOURCE_DB) as db:
         row = db.execute('SELECT u.email, u.password_hash, u.disabled, u.session_epoch, m.role FROM lab_users u '
                          'JOIN lab_user_shops m ON m.user_id=u.user_id JOIN shops s ON s.shop_id=m.shop_id '
@@ -147,7 +127,6 @@ def session_state(user_id, shop_id):
 
 
 def login(email, password, client=None, shop_id=None):
-    """Return (user_id, shop_id) for valid credentials; raise LabAuthError otherwise."""
     try:
         email = normalize_email(email)
     except ValueError:
@@ -165,8 +144,6 @@ def login(email, password, client=None, shop_id=None):
         shops = memberships(db, user['user_id']) if user and ok and not user['disabled'] else []
         if not (user and ok and not user['disabled'] and shops):
             _record_failure(db, keys, now)
-    # The failure count must persist even though login is refused, so the
-    # transaction above commits before raising.
     if not shops:
         raise lab.LabAuthError(401, GENERIC_LOGIN_ERROR)
     with lab.connect(lab.SOURCE_DB) as db:
@@ -176,14 +153,11 @@ def login(email, password, client=None, shop_id=None):
 
 
 def logout(user_id):
-    """Revoke every session of this user (bumps the session epoch)."""
     with lab.connect(lab.SOURCE_DB) as db:
         db.execute('UPDATE lab_users SET session_epoch=session_epoch+1, updated_at=? WHERE user_id=?', (lab.iso_now(), user_id))
 
 
-# ---- invites / activation ----------------------------------------------------
 def create_invite(shop_id, email, role, created_by):
-    """Single-use, expiring invite. Returns the raw token ONCE; only its hash is stored."""
     email = normalize_email(email)
     if role not in ROLES:
         raise ValueError('Invalid role')
@@ -192,7 +166,6 @@ def create_invite(shop_id, email, role, created_by):
     token = secrets.token_urlsafe(32)
     with lab.connect(lab.SOURCE_DB) as db:
         db.execute('BEGIN IMMEDIATE')
-        # A new invite for the same email/shop replaces older unused ones.
         db.execute('DELETE FROM lab_user_invites WHERE email=? AND shop_id=? AND used_at IS NULL', (email, shop_id))
         db.execute('INSERT INTO lab_user_invites(token_hash,email,shop_id,role,expires_at,created_by,created_at) VALUES(?,?,?,?,?,?,?)',
                    (_digest(token), email, shop_id, role, int(time.time()) + INVITE_TTL, created_by, lab.iso_now()))
@@ -213,15 +186,11 @@ def invite_info(token):
 
 
 def activate(token, password, client=None):
-    """Accept an invite. New account: sets the password. Existing account: the
-    current password must be supplied (an invite never resets a password)."""
     if not isinstance(token, str) or not 20 <= len(token) <= 128:
         raise lab.LabAuthError(400, 'Invalid or expired invitation')
     now = int(time.time())
     with lab.connect(lab.SOURCE_DB) as db:
         db.execute('BEGIN IMMEDIATE')
-        # Same connection only: the PostgreSQL backend holds a schema-wide
-        # advisory lock per transaction, so a nested lab.connect() would deadlock.
         inv = db.execute('SELECT i.* FROM lab_user_invites i JOIN shops s ON s.shop_id=i.shop_id '
                          'WHERE i.token_hash=? AND s.disabled=0', (_digest(token),)).fetchone()
         if not inv or inv['used_at'] or inv['expires_at'] <= now:
@@ -258,7 +227,6 @@ def activate(token, password, client=None):
     return user_id, inv['shop_id']
 
 
-# ---- owner team management ---------------------------------------------------
 def team(shop_id):
     with lab.connect(lab.SOURCE_DB) as db:
         members = [{'user_id': r['user_id'], 'email': r['email'], 'role': r['role'], 'active': not r['disabled']}

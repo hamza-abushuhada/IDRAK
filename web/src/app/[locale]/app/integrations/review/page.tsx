@@ -5,19 +5,14 @@ import { AlertTriangle, CheckCircle2, FileWarning, Link2, PackageSearch, Plus, S
 import { useLocale, useTx } from "@/i18n";
 import { api, ApiError, getOrgId } from "@/lib/api";
 import { useApiQuery } from "@/lib/useApi";
+import { usePagedRows } from "@/lib/usePaged";
 import { dateTime, jd, num, timeAgo } from "@/lib/format";
 import { toast } from "@/components/ui/toast";
-import { PageHeader, Section, ErrorBox, useName } from "@/components/app/kit";
+import { PageHeader, Pager, Section, ErrorBox, useName } from "@/components/app/kit";
 import { Badge, Button, Card, Empty, Input, Select, Skeleton } from "@/components/ui";
 import { BackLink, useDebounced, useHref } from "@/components/workspace/common";
 import { type OrgFull } from "@/components/workspace/org";
 import { useSession } from "@/components/app/session";
-
-/** What Connect could not decide for itself, asked in the shop's own terms.
- *
- * One item the source sold a hundred times is one question, not a hundred: the
- * answer is remembered for the item, and every record it held back comes in on
- * its own. Nothing here merges two sales or edits a figure. */
 
 type Suggestion = { id: string; name: string; name_ar: string | null; sku: string | null; price: number; why: "barcode" | "sku" | "name" };
 type Question = {
@@ -49,7 +44,6 @@ const KIND_UI: Record<string, { en: string; ar: string; icon: React.ComponentTyp
   record: { en: "Could not be read", ar: "ما انقرأ", icon: FileWarning },
 };
 
-/** Answers settle an item or a store, so its questions travel together. */
 function group(rows: Question[]): Group[] {
   const map = new Map<string, Group>();
   for (const q of rows) {
@@ -133,6 +127,8 @@ export default function ReviewPage() {
   const groups = useMemo(() => group(openQ.data ?? []), [openQ.data]);
   const linked = (linkedQ.data ?? []).filter((c) => c.reason === "cross_source_duplicate_linked");
   const authority = authQ.data ?? [];
+  const asked = usePagedRows(groups, { size: 10 });
+  const once = usePagedRows(linked, { size: 10 });
 
   async function act(key: string, work: () => Promise<unknown>, done: string, detail?: string) {
     setBusy(key);
@@ -162,12 +158,8 @@ export default function ReviewPage() {
   return (
     <div className="space-y-6">
       <div>
-        <BackLink href={href("/app/integrations")}>{tx("Back to Connect", "رجوع لـ Connect")}</BackLink>
-        <PageHeader
-          title={tx("Connect review", "مراجعة Connect")}
-          subtitle={tx("A few things only you can answer. Everything else from your systems is already in.",
-            "كم سؤال بس إنت بتعرف جوابهم. كل الباقي من أنظمتك وصل.")}
-        />
+        <BackLink href={href("/app/data?tab=connect")}>{tx("Back to Connect", "رجوع لـ Connect")}</BackLink>
+        <PageHeader title={tx("Questions for you", "أسئلة إلك")} />
       </div>
 
       <Section title={tx("Needs your answer", "بحاجة لجوابك")}
@@ -179,7 +171,7 @@ export default function ReviewPage() {
                 body={tx("Every sale, product and store your systems reported was matched.", "كل بيعة وصنف ومتجر من أنظمتك انطابق.")} />
             ) : (
               <ul className="space-y-3">
-                {groups.map((g) => {
+                {asked.page?.map((g) => {
                   const q = g.first;
                   const ui = KIND_UI[q.kind] ?? KIND_UI.record;
                   const Icon = ui.icon;
@@ -217,8 +209,6 @@ export default function ReviewPage() {
                                   <ProductAnswer q={q} disabled={disabled} onMatch={(id) => match(g, { product_id: id })}
                                     onCreate={() => match(g, { create: true })} onSkip={() => close(g, "dismiss")} label={(p) => name(p.name, p.name_ar)} />
                                 ) : STORE_REASONS.has(q.reason) && q.reference_id ? (
-                                  // No "leave it out" here: that would close the question
-                                  // and keep every sale of the store out for good.
                                   <Select aria-label={tx("Link this store to a branch", "اربط هذا المتجر بفرع")} className="min-w-[12rem]"
                                     disabled={disabled || !branches.length} defaultValue=""
                                     onChange={(e) => { if (e.target.value) void linkStore(g, e.target.value); }}>
@@ -248,6 +238,7 @@ export default function ReviewPage() {
                 })}
               </ul>
             )}
+        <Pager {...asked.paging} className="mt-4" />
       </Section>
 
       {linked.length > 0 && (
@@ -255,7 +246,7 @@ export default function ReviewPage() {
           subtitle={tx("Two systems reported the same sale. The first one counts; the second was linked, not added.",
             "نظامين سجّلوا نفس البيعة. الأولى بتنعدّ، والثانية انربطت وما انضافت.")}>
           <div className="space-y-2">
-            {linked.map((c) => (
+            {once.page?.map((c) => (
               <Card key={c.id} className="flex items-center justify-between gap-3 p-3 text-sm">
                 <span className="flex items-center gap-2 text-ink-2"><Link2 size={14} />
                   {c.display_name || tx("Sales system", "نظام مبيعات")}{c.source_reference && <> · <span className="num">{c.source_reference}</span></>}
@@ -264,10 +255,10 @@ export default function ReviewPage() {
               </Card>
             ))}
           </div>
+          <Pager {...once.paging} className="mt-4" />
         </Section>
       )}
 
-      {/* Only a business where two systems report one branch's stock has this to look at. */}
       {(authQ.error || authority.length > 0) && (
         <Section title={tx("Whose stock count is used", "مخزون أي نظام بنعتمد")}
           subtitle={tx("When two systems report stock for the same branch, one of them is used and the other is kept for comparison.",
@@ -291,7 +282,6 @@ export default function ReviewPage() {
   );
 }
 
-/** "It is this one", "it's a new product", or "leave it out". */
 function ProductAnswer({ q, disabled, onMatch, onCreate, onSkip, label }: {
   q: Question; disabled: boolean; onMatch: (id: string) => void; onCreate: () => void; onSkip: () => void; label: (p: { name: string; name_ar: string | null }) => string;
 }) {
@@ -300,7 +290,7 @@ function ProductAnswer({ q, disabled, onMatch, onCreate, onSkip, label }: {
   const [picking, setPicking] = useState(false);
   const [text, setText] = useState("");
   const term = useDebounced(text.trim(), 300);
-  const hits = useApiQuery<{ items: ProductHit[] }>(picking && term.length > 1 ? `/ws/products?q=${encodeURIComponent(term)}` : null);
+  const hits = useApiQuery<{ items: ProductHit[] }>(picking && term.length > 1 ? `/ws/products?q=${encodeURIComponent(term)}&limit=6` : null);
   const why = { barcode: tx("same barcode", "نفس الباركود"), sku: tx("same code", "نفس الرمز"), name: tx("similar name", "اسم مشابه") };
   if (!q.reference_id) {
     return (
@@ -328,7 +318,7 @@ function ProductAnswer({ q, disabled, onMatch, onCreate, onSkip, label }: {
             aria-label={tx("Search your products", "دوّر بأصنافك")} />
           {hits.error ? <ErrorBox error={hits.error} retry={() => hits.refetch()} />
             : hits.isFetching && !hits.data ? <Skeleton className="h-12 w-full" />
-              : hits.data && (hits.data.items.length ? <ul className="space-y-1.5">{hits.data.items.slice(0, 6).map((p) => row(p))}</ul>
+              : hits.data && (hits.data.items.length ? <ul className="space-y-1.5">{hits.data.items.map((p) => row(p))}</ul>
                 : <p className="text-[12.5px] text-ink-3">{tx("No product matches that.", "ما في صنف بهالاسم.")}</p>)}
         </div>
       )}

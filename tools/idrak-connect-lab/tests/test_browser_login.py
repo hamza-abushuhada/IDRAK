@@ -1,4 +1,3 @@
-"""Browser sessions and two-shop UI/API isolation, using temporary SQLite only."""
 import base64
 import importlib.util
 import os

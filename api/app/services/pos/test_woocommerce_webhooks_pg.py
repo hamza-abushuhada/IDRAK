@@ -1,11 +1,3 @@
-"""WooCommerce instant updates, against a store that keeps its own webhooks.
-
-The mocked store behaves as WooCommerce 11 does, read from its source: it checks
-a new address with an unsigned ping, never shows a secret back, signs the raw
-body with base64 HMAC-SHA256, refuses writes made with a read key, and stops
-delivering to a hook it has disabled. Everything on IDRAK's side is real.
-"""
-
 import base64
 import hashlib
 import hmac
@@ -63,7 +55,7 @@ class HookStoreCase(SyncCase):
             return httpx.Response(401, json={'code': 'woocommerce_rest_authentication_error'})
         hid = int(found[1]) if found[1] else None
         body = json.loads(request.content) if request.content else {}
-        shown = lambda h: {k: v for k, v in h.items() if k != '_secret'}  # noqa: E731
+        shown = lambda h: {k: v for k, v in h.items() if k != '_secret'}
         if request.method == 'GET':
             return httpx.Response(200, json=[shown(h) for h in self.hooks.values()])
         if request.method == 'POST':
@@ -104,7 +96,6 @@ class HookStoreCase(SyncCase):
             "select kind, payload from pos_jobs where connection_id=$1 and state='queued'", self.connection['connection_id'])}
 
     async def settled(self):
-        """Everything connecting queued is done."""
         await self.pool.execute('delete from pos_jobs where org_id=$1', self.org)
 
 
@@ -155,7 +146,6 @@ class Registering(HookStoreCase):
         secrets_ = {h['_secret'] for h in self.ours().values()}
         self.assertEqual(len(secrets_), 1)
         secret = secrets_.pop()
-        # WooCommerce signs with the HTML-decoded secret, so nothing it could change.
         self.assertRegex(secret, r'^[A-Za-z0-9_-]{40,}$')
         row = await self.stored()
         self.assertNotIn(secret, json.dumps({k: str(v) for k, v in row.items()}))
@@ -276,7 +266,6 @@ class Receiving(HookStoreCase):
             """insert into pos_connections(org_id,provider_code,account_ref,display_name,status,config)
                values($1,'woocommerce','other.example.com','Other','connected','{"autosync":"webhook"}') returning id""", other)
         await self.rejected(str(theirs), *self.signed('order.updated', {'id': 727}))
-        # And a connection row pointing at our store's address gains nothing by it.
         await self.pool.execute('update pos_connections set account_ref=$2 where id=$1', theirs, STORE)
         await self.rejected(str(theirs), *self.signed('order.updated', {'id': 727}))
 
@@ -302,7 +291,6 @@ class Receiving(HookStoreCase):
         self.assertEqual([sorted(r['payload']['named']) for r in rows], [['727', '728']])
 
     async def test_nothing_is_taken_from_the_body(self):
-        """A forged amount would need the secret; even then the store is what is read."""
         await self.notify('order.updated', {**DOC_ORDER, 'total': '999999.000'})
         await self.work()
         totals = [r['total'] for r in await self.pool.fetch('select total from sales where org_id=$1', self.org)]
@@ -406,7 +394,7 @@ class Disconnecting(HookStoreCase):
     async def test_reconnecting_chooses_a_new_secret_and_keeps_one_hook_each(self):
         await self.register()
         old = self.ours()['order.updated']['_secret']
-        self.refuse = 503          # the old hooks could not be removed
+        self.refuse = 503
         await auth.disconnect(await self.row(), str(self.org), transport=self.transport)
         await self.pool.execute("update pos_connections set status='disconnected' where id=$1", self.connection['connection_id'])
         self.refuse = None

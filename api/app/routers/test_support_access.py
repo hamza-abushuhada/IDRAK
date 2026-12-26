@@ -1,11 +1,3 @@
-"""Who may use IDRAK's support tools, decided by the server.
-
-The Connect page reveals them behind ?internal=1. An address anyone can type is
-not a permission, so these ask the server directly, as a merchant would who had
-read the page's source: with the parameter, without the button, and across
-businesses.
-"""
-
 import os
 import unittest
 from unittest.mock import AsyncMock, patch

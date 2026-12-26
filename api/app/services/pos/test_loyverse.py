@@ -1,7 +1,3 @@
-"""Loyverse connector: mapping/accounting, signatures, pagination, errors, OAuth requests.
-Fixtures: DOC_RECEIPT is the response sample from the official Loyverse API reference
-(GET /receipts/{receipt_number}); every other receipt is SYNTHETIC test data built
-from the documented fields. None of this proves a real Loyverse integration."""
 import copy
 import datetime as dt
 import hashlib
@@ -81,7 +77,6 @@ class MappingTests(unittest.TestCase):
         r = synthetic(total_taxes=[{"type": "INCLUDED", "money_amount": 1.5}], total_tax=1.5, total_money=16.6)
         s = loyverse.map_receipt(r, STORES).payload
         self.assertEqual(s.total(), Decimal("16.600"))
-        # It is taken out of the price and stated as tax, not left as revenue.
         self.assertEqual((s.tax, s.subtotal()), (Decimal("1.500"), Decimal("15.100")))
 
     def test_included_and_added_taxes_together_follow_the_receipt(self):
@@ -110,9 +105,6 @@ class MappingTests(unittest.TestCase):
                 loyverse.map_receipt(bad, STORES)
 
     def test_payment_method_follows_the_stated_types(self):
-        """T2.3 replaced "the largest tender decides": a receipt settled by two
-        different methods is `mixed`, and one that states no tender claims nothing.
-        The parts are kept either way (see test_payments)."""
         split = synthetic(payments=[{"type": "CASH", "money_amount": 2},
                                     {"type": "NONINTEGRATEDCARD", "money_amount": 15.52}])
         self.assertEqual(loyverse.map_receipt(split, STORES).payload.payment_method, "mixed")
@@ -188,7 +180,6 @@ class AdapterTests(unittest.TestCase):
                 self.adapter([{}], [], status=status).fetch_changes(adapter.AdapterContext(org_id="o"))
 
     def limited(self, now, keeps, calls, receipts=()):
-        """An account whose plan refuses any window holding receipts older than `keeps`."""
         def when(v):
             return dt.datetime.fromisoformat(v.replace("Z", "+00:00"))
 
@@ -234,7 +225,7 @@ class AdapterTests(unittest.TestCase):
             calls.append(request)
             mn = request.url.params["updated_at_min"]; mx = request.url.params["updated_at_max"]
             span = (dt.datetime.fromisoformat(mx.replace("Z", "+00:00")) - dt.datetime.fromisoformat(mn.replace("Z", "+00:00")))
-            if span > dt.timedelta(hours=7):   # synthetic: a busy day needs smaller windows
+            if span > dt.timedelta(hours=7):
                 cur = request.url.params.get("cursor")
                 return httpx.Response(200, json=many[int(cur) if cur else 0])
             return httpx.Response(200, json={"receipts": []})
@@ -281,7 +272,6 @@ class OAuthTests(unittest.IsolatedAsyncioTestCase):
                              "scope": "MERCHANT_READ STORES_READ RECEIPTS_READ ITEMS_READ INVENTORY_READ TAXES_READ"
                                       " PAYMENT_TYPES_READ SUPPLIERS_READ CUSTOMERS_READ EMPLOYEES_READ",
                              "redirect_uri": "https://idrak.example.com/ar/app/integrations/loyverse/callback", "state": a["state"]})
-        # Least privilege survives the widening: every scope is a documented read permission.
         self.assertTrue(all(s.endswith("_READ") for s in q["scope"].split(" ")), q["scope"])
         self.assertNotIn("_WRITE", q["scope"])
         self.assertNotIn("synthetic-client-secret", a["authorize_url"] + a["intent"])
@@ -324,14 +314,12 @@ class OAuthTests(unittest.IsolatedAsyncioTestCase):
         sig = hmac.new(b"synthetic-client-secret-xyz", raw, hashlib.sha1).hexdigest()
         with patch.object(loyverse_oauth.db, "fetchrow", new=AsyncMock(return_value=None)):
             self.assertEqual(await loyverse_oauth.handle_webhook(raw, sig), {"status": "ignored"}, "unknown/disconnected account")
-        # An event type IDRAK does not subscribe to is ignored before any lookup.
         unknown = json.dumps({"merchant_id": "m-1", "type": "shifts.create"}).encode()
         with patch.object(loyverse_oauth.db, "fetchrow", new=AsyncMock()) as fetch:
             self.assertEqual(await loyverse_oauth.handle_webhook(
                 unknown, hmac.new(b"synthetic-client-secret-xyz", unknown, hashlib.sha1).hexdigest()),
                 {"status": "ignored"})
             fetch.assert_not_awaited()
-        # items.update is a trigger now (T2.2), but still only for a bound account.
         catalog = json.dumps({"merchant_id": "m-1", "type": "items.update"}).encode()
         with patch.object(loyverse_oauth.db, "fetchrow", new=AsyncMock(return_value=None)):
             self.assertEqual(await loyverse_oauth.handle_webhook(
@@ -340,8 +328,6 @@ class OAuthTests(unittest.IsolatedAsyncioTestCase):
 
 
 class WebhookSetupTests(unittest.IsolatedAsyncioTestCase):
-    """Regression: the real GET /webhooks/ returned {"webhooks": [...]} (observed 2026-11-27),
-    not the bare array shown in the reference; setup crashed and failed the whole link."""
     CFG = {"webhook_url": "https://api.idrak.example.com/integrations/loyverse/webhook"}
 
     def test_webhook_list_shapes(self):
@@ -364,8 +350,6 @@ class WebhookSetupTests(unittest.IsolatedAsyncioTestCase):
         hook, write = await self.run_setup(handler)
         self.assertEqual(hook, "wh-9")
         self.assertEqual(posted, [{"url": self.CFG["webhook_url"], "type": "receipts.update", "status": "ENABLED"}])
-        # The ids go to the credentials and the event names to the connection, so
-        # a screen can say "webhook" without ever touching secret-bearing rows.
         statements = [c.args[0] for c in write.await_args_list]
         self.assertTrue(any("pos_oauth_credentials" in q and "webhook_ids" in q for q in statements),
                         "the hook ids are recorded against the credentials")
@@ -393,13 +377,6 @@ class WebhookSetupTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TheShopOwnsItsStock(unittest.TestCase):
-    """A real merchant showed IDRAK holding -9.000 of an item the shop does not
-    track and has never reported a level for, invented from sales alone because
-    connect() left sales_adjust_inventory unset and the pipeline defaults it true.
-    connect() needs a live token exchange, so no test could reach its config; this reads
-    the source instead, which is enough to stop the line being removed again.
-    """
-
     def test_connect_records_the_source_as_the_inventory_authority(self):
         import inspect
         from . import loyverse_oauth
@@ -408,8 +385,6 @@ class TheShopOwnsItsStock(unittest.TestCase):
                       "a Loyverse connection must not let sales move a balance the shop publishes")
 
     def test_every_source_owned_connector_agrees(self):
-        """The Lab, the store key and WooCommerce already refuse this. If one of
-        them ever stops, the merchant sees a stock figure nobody stated."""
         import inspect
         from . import pairing, store_key, woocommerce_auth
         for mod in (pairing, store_key, woocommerce_auth):

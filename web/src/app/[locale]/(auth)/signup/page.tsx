@@ -29,8 +29,6 @@ function SignupInner() {
     setLoading(true);
     const { session, error, moved } = await signInAs(form.email, (auth) => auth.signUp({
       email: form.email, password: form.password,
-      // The invitation is kept with the account as well: the email may be opened elsewhere, or
-      // its link lost, and onboarding would then offer a business of their own instead.
       options: { data: { full_name: form.name, locale, ...(invite && { invite }) }, emailRedirectTo: `${window.location.origin}${invite ? next : `/${locale}/onboarding`}` },
     }));
     if (moved) return window.location.replace(next || `/${locale}/onboarding`);

@@ -5,7 +5,7 @@ import { Check, Info } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { useApiMutation, useApiQuery } from "@/lib/useApi";
 import { jd, num } from "@/lib/format";
-import { AskIdrak, ErrorBox, PageHeader, Section } from "@/components/app/kit";
+import { ErrorBox, PageHeader, Section } from "@/components/app/kit";
 import { useSession } from "@/components/app/session";
 import { Badge, Button, Card, ProgressBar, Skeleton, Tabs } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
@@ -38,12 +38,7 @@ export default function BillingPage() {
 
   return (
     <div>
-      <PageHeader
-        eyebrow={tx("Admin · Settings", "الإدارة · الإعدادات")}
-        title={tx("Billing & plan", "الاشتراك والباقة")}
-        subtitle={tx("Your plan, what you've used this month, and options to grow.", "باقتك، شو استعملت هالشهر، وخيارات تكبر فيها.")}
-        actions={<AskIdrak q={tx("Which plan fits my business based on how I use Idrak?", "أي باقة بتناسب شغلي حسب استعمالي لإدراك؟")} />}
-      />
+      <PageHeader title={tx("Settings", "الإعدادات")} />
       <SettingsNav />
 
       {error ? <ErrorBox error={error} retry={refetch} /> : !org ? (
@@ -62,7 +57,7 @@ export default function BillingPage() {
               </ul>
             </Card>
 
-            <Section id="usage-meters" className="lg:col-span-2" title={tx("Usage", "الاستعمال")} subtitle={tx("Last 30 days, against what your plan includes.", "آخر 30 يوم، مقارنة بالمسموح بباقتك.")}>
+            <Section id="usage-meters" className="lg:col-span-2" title={tx("Usage, last 30 days", "الاستعمال آخر 30 يوم")}>
               <ul className="space-y-4">
                 {meters.map((m) => {
                   const pct = m.max ? (m.v / m.max) * 100 : 0;

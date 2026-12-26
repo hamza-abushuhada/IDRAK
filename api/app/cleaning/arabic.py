@@ -9,8 +9,6 @@ TATWEEL = "ـ"
 ARABIC_CHARS = re.compile(r"[؀-ۿ]")
 NULL_TOKENS = {"", "-", "--", "—", "n/a", "na", "null", "none", "nil", "nan", "?", "؟", "لا يوجد", "غير معروف",
                "unknown", "#n/a", "#value!", "0000-00-00", "x",
-               # "Not specified / not available": a cost written "غير محدد" was an
-               # "unreadable number" and dropped the whole invoice.
                "غير محدد", "غير محددة", "غير متوفر", "غير متوفرة", "غير متاح", "غير مسجل",
                "tbd", "n.a", "n.a.", "not available", "not set", "..."}
 
@@ -105,8 +103,6 @@ UNIT_WORDS = {"ml", "l", "g", "kg", "pcs", "pc", "x", "can", "ltr", "gm"}
 
 def smart_title(s: str) -> str:
     all_upper = s.isupper()
-    # "Petra Cola Can 330ml", "Tomatoes per kg": a name somebody already wrote in mixed
-    # case keeps its words. Only what is clearly shouted (PETRA) or a unit is tidied.
     mixed = not all_upper and not s.islower()
 
     def fix(w: str) -> str:
@@ -147,9 +143,6 @@ JORDAN_CITIES = {
 }
 CITY_LOOKUP = {match_key(v): k for k, vs in JORDAN_CITIES.items() for v in vs + [k]}
 
-# Areas and streets branches are named after, in the spellings exports use. With
-# the cities above they let "Khalda", "خلدا", "خلده" and "فرع خلدا" be one branch
-# (a restaurant account had 30 branches for about 10 real ones).
 JORDAN_AREAS = {
     "Khalda": ["khalda", "khaldah", "khalde", "خلدا", "خلده"],
     "Shmeisani": ["shmeisani", "shmaisani", "shmesani", "shmeysani", "الشميساني", "شميساني"],
@@ -172,7 +165,6 @@ JORDAN_AREAS = {
     "Tabarbour": ["tabarbour", "tabarbor", "طبربور"],
     "Weibdeh": ["weibdeh", "al weibdeh", "luweibdeh", "al luweibdeh", "اللويبدة", "اللويبده", "لويبدة"],
 }
-# Words that say "this is a branch", not which one.
 _BRANCH_WORDS = {"فرع", "branch", "br", "شارع", "street", "st", "str"}
 _PLACE_ALIASES = sorted(
     ((match_key(a), name) for name, aliases in {**JORDAN_CITIES, **JORDAN_AREAS}.items() for a in [name, *aliases]),
@@ -181,7 +173,6 @@ _PLACE_ALIASES = sorted(
 
 @lru_cache(maxsize=50_000)
 def place_key(v) -> str:
-    """One key for every spelling of a branch or place: "فرع خلدا" = "Khalda" = "خلده"."""
     s = f" {match_key(v)} "
     for alias, name in _PLACE_ALIASES:
         if alias and f" {alias} " in s:
@@ -196,8 +187,6 @@ PAYMENT_METHODS = {
              "مايسترو", "maestro", "jcb", "فيزا كارد", "بطاقة بنكية"],
     "cliq": ["cliq", "كليك", "click", "cliq transfer", "تحويل كليك"],
     "wallet": ["wallet", "محفظة", "محفظه", "zain cash", "زين كاش", "orange money", "اورانج موني", "e-wallet", "dinarak", "دينارك"],
-    # "Online" أنظمة التوصيل والتطبيقات — شائعة جداً بالمطاعم بالأردن،
-    # وما كانت معروفة فكانت الصفوف كلها تُعلَّم "طريقة دفع غير معروفة".
     "online": ["online", "online payment", "e-payment", "epayment", "internet", "app", "تطبيق", "اونلاين", "أونلاين",
                "انترنت", "إنترنت", "دفع الكتروني", "ابل باي", "آبل باي", "apple pay", "google pay", "جوجل باي",
                "تحويل بنكي", "bank transfer", "حواله", "حوالة"],

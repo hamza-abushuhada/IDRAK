@@ -10,17 +10,9 @@ export type TabDef<T extends string> = {
   en: string;
   ar: string;
   icon?: React.ComponentType<{ size?: number; className?: string }>;
-  /** Minimum role needed to see the tab. Checked by the caller via `can`. */
   min?: "cashier" | "accountant" | "manager" | "owner";
 };
 
-/**
- * Which tab a merged workspace page is showing, kept in `?tab=`.
- *
- * The tab lives in the URL so a deep link, a redirect from an old route and the
- * browser's back button all land on the same tab. An unknown or missing value
- * falls back to the first tab, so an old bookmark never shows an empty page.
- */
 export function useTabParam<T extends string>(tabs: readonly TabDef<T>[]): [T, (v: T) => void] {
   const sp = useSearchParams();
   const router = useRouter();
@@ -31,10 +23,6 @@ export function useTabParam<T extends string>(tabs: readonly TabDef<T>[]): [T, (
   const set = useCallback(
     (v: T) => {
       if (v === value) return;
-      // Only the tab is kept across a switch. A filter from the tab we are
-      // leaving (a product filter, a highlighted row) means nothing on the next
-      // one, and carrying it over would silently filter a list the user thinks
-      // is complete.
       const qs = v === tabs[0].value ? "" : `?tab=${v}`;
       router.replace(`${pathname}${qs}`, { scroll: false });
     },
@@ -44,10 +32,6 @@ export function useTabParam<T extends string>(tabs: readonly TabDef<T>[]): [T, (
   return [value, set];
 }
 
-/**
- * The tab bar for a merged workspace page. Same underline styling as the
- * settings sub-navigation, so the two read as one pattern.
- */
 export function PageTabs<T extends string>({ tabs, value, onChange, label, id }: {
   tabs: readonly TabDef<T>[];
   value: T;
@@ -59,8 +43,6 @@ export function PageTabs<T extends string>({ tabs, value, onChange, label, id }:
   const refs = useRef<Record<string, HTMLButtonElement | null>>({});
   const values = useMemo(() => tabs.map((t) => t.value), [tabs]);
 
-  // Arrow keys move between tabs the way a tablist is expected to behave; in
-  // Arabic the visual order is mirrored, so Left and Right swap with it.
   const onKeyDown = (e: React.KeyboardEvent) => {
     const flip = tx.isAr ? -1 : 1;
     const step = e.key === "ArrowRight" ? flip : e.key === "ArrowLeft" ? -flip : 0;
@@ -112,8 +94,6 @@ export function PageTabs<T extends string>({ tabs, value, onChange, label, id }:
   );
 }
 
-/** The panel the active tab renders into. Only the active tab is mounted, so a
- * tab's queries do not run until someone opens it. */
 export function TabPanel<T extends string>({ value, children }: { value: T; children: React.ReactNode }) {
   return (
     <div role="tabpanel" id={`tabpanel-${value}`} aria-labelledby={`tab-${value}`} tabIndex={-1} className="outline-none">

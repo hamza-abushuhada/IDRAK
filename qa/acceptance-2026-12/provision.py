@@ -1,27 +1,3 @@
-"""Create the five synthetic QA businesses. Additive only.
-
-This is deliberately NOT api/seed/seed.py. That script begins by deleting every
-demo organization and emptying waitlist, health_checks and contact_messages,
-which on production would destroy real prospect records. Its own guard says so.
-This script reuses only seed.seed.seed_tenant — the per-tenant builder — and
-issues no DELETE, TRUNCATE or DROP of any kind.
-
-Safety, in the order it is enforced:
-
-  1. It refuses to touch an organization it did not create: every slug must be
-     absent before it starts, and it only ever writes rows carrying the org_id
-     it just minted.
-  2. It writes inside one transaction per tenant and, unless --commit is given,
-     ROLLS BACK. The default run therefore reports exactly what would be written
-     — real row counts from a real insert — and leaves the database untouched.
-  3. It records the resulting org ids to a file, so later verification works on
-     ids rather than names.
-
-Usage:
-    python provision.py            # dry run: build, count, roll back
-    python provision.py --commit   # keep it
-"""
-
 import asyncio
 import json
 import os
@@ -32,9 +8,9 @@ HERE = Path(__file__).resolve().parent
 API = HERE.parents[1] / "api"
 sys.path.insert(0, str(API))
 
-import asyncpg  # noqa: E402
-import httpx  # noqa: E402
-from dotenv import dotenv_values  # noqa: E402
+import asyncpg
+import httpx
+from dotenv import dotenv_values
 
 ENV_FILE = Path(os.environ.get("IDRAK_ENV_FILE", r"C:\Users\ayman\Downloads\env"))
 _env = dotenv_values(ENV_FILE)
@@ -42,17 +18,14 @@ for k, v in _env.items():
     if v is not None:
         os.environ.setdefault(k, v)
 
-from app.config import settings  # noqa: E402
-from seed.seed import DEMO_PASSWORD, seed_tenant  # noqa: E402
-import seed.seed as _seed  # noqa: E402
+from app.config import settings
+from seed.seed import DEMO_PASSWORD, seed_tenant
+import seed.seed as _seed
 
-# The seeder's RNG is seeded to a fixed value, so uid() replays the very same
-# UUID stream that minted the existing demo tenants — the first insert collides
-# on organizations_pkey. Reseed it: still reproducible, but a different stream.
 _seed.RNG.seed(20261222)
 
 sys.path.insert(0, str(HERE))
-import businesses as B  # noqa: E402
+import businesses as B
 
 COMMIT = "--commit" in sys.argv
 OUT = HERE / "provisioned.json"
@@ -63,7 +36,6 @@ COUNTED = ["organizations", "branches", "employees", "customers", "suppliers", "
 
 
 async def ensure_users(cx_users) -> dict[str, str]:
-    """Create (or refresh) the eight demo logins through Supabase's admin API."""
     base = settings.supabase_url + "/auth/v1/admin/users"
     h = {"apikey": settings.supabase_service_key, "Authorization": f"Bearer {settings.supabase_service_key}"}
     out = {}
@@ -115,7 +87,6 @@ async def main():
     conn = await asyncpg.connect(settings.database_url, statement_cache_size=0, command_timeout=900)
     await conn.set_type_codec("jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
     try:
-        # ---- guard 1: none of these businesses may already exist -----------
         slugs = [c["slug"] for c in B.ALL]
         clash = await conn.fetch("select slug, name from organizations where slug = any($1::text[])", slugs)
         if clash:

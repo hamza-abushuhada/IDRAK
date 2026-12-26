@@ -1,4 +1,3 @@
-"""Multi-shop isolation, authorization and legacy-data migration (SQLite test DBs)."""
 import base64
 import json
 import sqlite3
@@ -17,7 +16,6 @@ import hosted_server as hosted
 lab = hosted.lab
 LEGACY = lab.LEGACY_SHOP
 
-# The exact pre-multi-shop layout (verbatim from the previous release).
 LEGACY_SOURCE = '''
 CREATE TABLE products (sku TEXT PRIMARY KEY, name_ar TEXT NOT NULL, name_en TEXT NOT NULL,
   emoji TEXT NOT NULL, price_mils INTEGER NOT NULL, stock INTEGER NOT NULL);
@@ -93,8 +91,7 @@ class LegacyMigrationTests(Base):
                               (3, 3, 'POS-000003', LEGACY, 'refunded')])
             self.assertEqual(db.execute('SELECT count(*) FROM order_items WHERE shop_id=?', (LEGACY,)).fetchone()[0], 3)
             self.assertEqual([r['seq'] for r in db.execute('SELECT seq FROM source_events ORDER BY seq')], [1, 2, 3])
-        self.assertEqual(self.stock(LEGACY, 'BRG-001'), 55)  # existing stock kept, not re-seeded
-        # old cursors keep working through the API, and the invoice sequence continues
+        self.assertEqual(self.stock(LEGACY, 'BRG-001'), 55)
         self.assertEqual(len(lab.source_get(LEGACY, '/api/pos/events', {'after': ['1']})['events']), 1)
         with patch.object(lab, 'flush_events', lambda *a, **k: None):
             self.assertEqual(lab.create_order(LEGACY, 'pos', {'items': [{'sku': 'DRK-001', 'quantity': 1}]})['order_id'], 'POS-000004')
@@ -124,13 +121,13 @@ class LegacyMigrationTests(Base):
     def test_failed_migration_rolls_back_completely(self):
         self.make_legacy()
         db = sqlite3.connect(lab.SOURCE_DB)
-        db.execute("INSERT INTO products VALUES('NEG','n','n','x',1,-5)")  # violates new CHECK(stock>=0)
+        db.execute("INSERT INTO products VALUES('NEG','n','n','x',1,-5)")
         db.commit(); db.close()
         with self.assertRaises(sqlite3.IntegrityError):
             lab.init_db()
         db = sqlite3.connect(lab.SOURCE_DB)
         cols = [r[1] for r in db.execute('PRAGMA table_info(products)')]
-        self.assertNotIn('shop_id', cols)  # untouched legacy layout, nothing lost
+        self.assertNotIn('shop_id', cols)
         self.assertEqual(db.execute('SELECT count(*) FROM orders').fetchone()[0], 3)
         db.close()
 
@@ -146,7 +143,7 @@ class IsolationTests(Base):
         A, B = self.a['shop_id'], self.b['shop_id']
         ra = lab.create_order(A, 'pos', {'items': [{'sku': 'BRG-001', 'quantity': 10}]})
         rb = lab.create_order(B, 'pos', {'items': [{'sku': 'BRG-001', 'quantity': 1}]})
-        self.assertEqual((ra['order_id'], rb['order_id']), ('POS-000001', 'POS-000001'))  # per-shop numbering
+        self.assertEqual((ra['order_id'], rb['order_id']), ('POS-000001', 'POS-000001'))
         self.assertEqual((self.stock(A, 'BRG-001'), self.stock(B, 'BRG-001'), self.stock(LEGACY, 'BRG-001')), (50, 59, 60))
         ea = lab.source_get(A, '/api/pos/events', {})['events']
         eb = lab.source_get(B, '/api/pos/events', {})['events']
@@ -155,7 +152,6 @@ class IsolationTests(Base):
         self.assertFalse({e['cursor'] for e in ea} & {e['cursor'] for e in eb})
         self.assertEqual(lab.source_get(LEGACY, '/api/pos/events', {})['events'], [])
         self.assertEqual(len(lab.source_get(B, '/api/orders', {})['orders']), 1)
-        # same event_id in both shops is accepted independently by the receiver
         self.assertEqual(lab.receiver_get(A, '/api/summary')['revenue'], '42.500')
         self.assertEqual(lab.receiver_get(B, '/api/summary')['revenue'], '4.250')
         self.assertEqual(lab.receiver_get(LEGACY, '/api/summary')['invoices'], 0)
@@ -164,7 +160,7 @@ class IsolationTests(Base):
         A, B = self.a['shop_id'], self.b['shop_id']
         o = lab.create_order(A, 'web', {'items': [{'sku': 'FRY-001', 'quantity': 2}], 'payment_method': 'cash_on_delivery'})
         with self.assertRaises(ValueError):
-            lab.change_order(B, o['order_id'], 'completed')  # same invoice number, other shop
+            lab.change_order(B, o['order_id'], 'completed')
         self.assertEqual(lab.source_get(A, '/api/orders', {})['orders'][0]['status'], 'pending')
         seq = lab.source_get(A, '/api/web/events', {})['events'][0]['cursor']
         with self.assertRaises(ValueError):
@@ -175,9 +171,9 @@ class IsolationTests(Base):
         lab.create_order(A, 'pos', {'items': [{'sku': 'DRK-001', 'quantity': 1}]})
         payload = lab.source_get(A, '/api/pos/events', {})['events'][0]['payload']
         raw = json.dumps(payload).encode()
-        self.assertEqual(lab.ingest_event(raw, lab.sign(raw, B))[0], 401)       # B's key on A's event
+        self.assertEqual(lab.ingest_event(raw, lab.sign(raw, B))[0], 401)
         forged = json.dumps({**payload, 'source': {**payload['source'], 'account_id': B}}).encode()
-        self.assertEqual(lab.ingest_event(forged, lab.sign(raw, A))[0], 401)     # A's key, relabelled as B
+        self.assertEqual(lab.ingest_event(forged, lab.sign(raw, A))[0], 401)
         self.assertEqual(lab.ingest_event(forged, lab.sign(forged, A))[0], 401)
         self.assertEqual(lab.receiver_get(B, '/api/summary')['events'], 0)
 
@@ -233,7 +229,7 @@ class HttpAuthTests(Base):
         self.assertEqual(code, 200)
         self.assertEqual([p for p in self.call('GET', '/api/products', None, self.ha)[1]['products'] if p['sku'] == 'BRG-001'][0]['stock'], 57)
         self.assertEqual([p for p in self.call('GET', '/api/products', None, self.hb)[1]['products'] if p['sku'] == 'BRG-001'][0]['stock'], 60)
-        self.assertEqual(len(self.call('GET', '/api/orders', None, self.hb)[1]['orders']), 0)  # body shop_id ignored
+        self.assertEqual(len(self.call('GET', '/api/orders', None, self.hb)[1]['orders']), 0)
         for path in ('/api/products', '/api/orders', '/api/pos/events', '/simulator/api/summary', '/api/events'):
             c, _ = self.call('GET', path, None, {**self.ha, 'X-Lab-Shop': self.b['shop_id']})
             self.assertEqual(c, 403, path)
@@ -249,7 +245,6 @@ class HttpAuthTests(Base):
                   {'Authorization': f'Bearer {sid}.'}, {'Authorization': 'Bearer shop-ffffffffffff.' + secret},
                   {'Authorization': 'Bearer ' + sid}, {'Authorization': f'Bearer {LEGACY}.x'}):
             self.assertEqual(self.call('GET', '/api/products', None, h)[0], 401, h)
-        # shop tokens never open pages or shop administration
         for path in ('/', '/pos', '/admin', '/api/shops'):
             self.assertEqual(self.call('GET', path, None, self.ha)[0], 401, path)
         self.assertEqual(self.call('POST', '/api/shops', {'name': 'X'}, self.ha)[0], 401)
@@ -260,7 +255,6 @@ class HttpAuthTests(Base):
         self.assertNotIn('token_hash', listing)
 
     def test_operator_default_and_selection_and_rotation(self):
-        # operator without a header = legacy shop (existing Basic-auth clients keep working)
         self.assertEqual(self.call('GET', '/api/orders', None, self.op)[0], 200)
         c, r = self.call('GET', '/api/products', None, {**self.op, 'X-Lab-Shop': self.a['shop_id']})
         self.assertEqual(c, 200)
@@ -268,7 +262,7 @@ class HttpAuthTests(Base):
         self.assertEqual(self.call('GET', '/api/products', None, {**self.op, 'X-Lab-Shop': "x' OR '1'='1"})[0], 404)
         c, new = self.call('POST', '/api/shops/rotate-token', {'shop_id': self.a['shop_id']}, self.op)
         self.assertEqual(c, 200)
-        self.assertEqual(self.call('GET', '/api/products', None, self.ha)[0], 401)  # old token revoked
+        self.assertEqual(self.call('GET', '/api/products', None, self.ha)[0], 401)
         self.assertEqual(self.call('GET', '/api/products', None, {'Authorization': 'Bearer ' + new['token']})[0], 200)
 
     def test_disabled_shop_token_rejected_and_health_public(self):

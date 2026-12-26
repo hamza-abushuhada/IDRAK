@@ -1,15 +1,3 @@
-"""The aggregates the reports share, written once over the money contract.
-
-Nothing here invents a formula. Every sum goes through `services.salesnet`:
-`SIGN` to make a return document subtract, `COUNTED` to keep voids out,
-`NET_LINE` / `LINE_PROFIT` to allocate a sale's net revenue across its lines
-exactly once whichever writer produced them, `SALE_MONEY` with `GROUP_PROFIT`
-where the query walks sales. Read services/salesnet.py before changing a line of this file.
-
-Every function takes the organisation first and splices nothing but whitelisted
-fragments into SQL; ids and dates are always bound parameters.
-"""
-
 from __future__ import annotations
 
 import datetime as dt
@@ -17,7 +5,6 @@ import datetime as dt
 from ... import db
 from .. import salesnet as N
 
-# `branch` is bound, never spliced; the fragment only names the placeholder.
 def _bf(branch_id: str | None, idx: int) -> tuple[str, list]:
     return (f" and s.branch_id = ${idx}", [branch_id]) if branch_id else ("", [])
 
@@ -37,7 +24,6 @@ async def daily_series(org_id: str, start: dt.date, end: dt.date, branch_id: str
 
 
 async def monthly_series(org_id: str, start: dt.date, end: dt.date, branch_id: str | None = None) -> list[dict]:
-    """Daily points stop being readable past a quarter; months carry a year."""
     bf, ba = _bf(branch_id, 4)
     return await db.fetch(f"""
         select to_char(date_trunc('month', amman_date(s.sold_at)), 'YYYY-MM') d,
@@ -53,7 +39,6 @@ async def monthly_series(org_id: str, start: dt.date, end: dt.date, branch_id: s
 
 async def products(org_id: str, start: dt.date, end: dt.date, branch_id: str | None = None,
                    limit: int = 100, offset: int = 0, order: str = "revenue") -> list[dict]:
-    """Per-product money for the window. `order` is whitelisted, never user text."""
     col = {"revenue": "revenue desc", "profit": "profit desc nulls last", "qty": "qty desc",
            "margin": "margin asc nulls last", "name": "name asc"}[order]
     bf, ba = _bf(branch_id, 4)
@@ -70,7 +55,7 @@ async def products(org_id: str, start: dt.date, end: dt.date, branch_id: str | N
                      count(*) filter (where {N.SOLD_BELOW_COST} and s.status='completed') below_cost_lines
               from sale_items si
               join sales s on s.id=si.sale_id
-              join {N.line_gross()} lg on lg.sale_id=si.sale_id
+              join {N.line_gross(within="amman_date(gs.sold_at) between $2 and $3")} lg on lg.sale_id=si.sale_id
               where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
               group by 1) t
         join products p on p.id=t.product_id
@@ -98,12 +83,10 @@ async def categories(org_id: str, start: dt.date, end: dt.date, branch_id: str |
                {N.LINE_MARGIN} margin
         from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id
         left join categories c on c.id=p.category_id
-        join {N.line_gross()} lg on lg.sale_id=si.sale_id
+        join {N.line_gross(within="amman_date(gs.sold_at) between $2 and $3")} lg on lg.sale_id=si.sale_id
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
         group by 1,2
         union all
-        -- a refund given as an amount names no product: its own line, so the
-        -- categories still add up to net sales
         select 'Refunds without a product', 'مرتجعات بمبلغ بلا صنف', null, sum({N.NET_SALE}*{N.SIGN}), null, null, null
         from sales s where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
           and not exists (select 1 from sale_items si where si.sale_id=s.id) having sum({N.NET_SALE}*{N.SIGN}) <> 0
@@ -111,7 +94,6 @@ async def categories(org_id: str, start: dt.date, end: dt.date, branch_id: str |
 
 
 async def branches(org_id: str, start: dt.date, end: dt.date) -> list[dict]:
-    """Every branch of the business, including one that sold nothing."""
     return await db.fetch(f"""
         select b.id, b.name, b.name_ar, b.city,
                coalesce(sum({N.NET_SALE}*{N.SIGN}),0) revenue,
@@ -130,8 +112,6 @@ async def branches(org_id: str, start: dt.date, end: dt.date) -> list[dict]:
 
 
 async def employees(org_id: str, start: dt.date, end: dt.date, branch_id: str | None = None) -> list[dict]:
-    """Sales attached to a named employee. Sales with no employee are reported
-    separately by the builder — they are not spread over the named ones."""
     bf, ba = _bf(branch_id, 4)
     return await db.fetch(f"""
         select e.id, e.full_name name, e.full_name_ar name_ar, e.job_title,
@@ -179,7 +159,6 @@ async def customers(org_id: str, start: dt.date, end: dt.date, branch_id: str | 
 
 
 async def customer_totals(org_id: str, start: dt.date, end: dt.date, branch_id: str | None = None) -> dict:
-    """Known customers against anonymous sales — never mixed into one count."""
     bf, ba = _bf(branch_id, 4)
     return await db.fetchrow(f"""
         with s as (select s.* , {N.SIGN} sg from sales s
@@ -189,8 +168,6 @@ async def customer_totals(org_id: str, start: dt.date, end: dt.date, branch_id: 
                (select coalesce(sum((total-tax)*sg),0) from s where customer_id is not null) known_revenue,
                (select count(*) from s where customer_id is null and status='completed') anon_tx,
                (select coalesce(sum((total-tax)*sg),0) from s where customer_id is null) anon_revenue,
-               -- By first purchase in any branch. An import writes its own day in
-               -- customers.first_seen, which made a whole year's customers new today.
                (select count(*) from (select distinct customer_id from s
                                        where customer_id is not null and status='completed') k
                  where not exists (select 1 from sales p where p.org_id=$1 and p.customer_id=k.customer_id
@@ -202,8 +179,6 @@ async def customer_totals(org_id: str, start: dt.date, end: dt.date, branch_id: 
 
 async def suppliers_purchases(org_id: str, start: dt.date, end: dt.date,
                               branch_id: str | None = None) -> list[dict]:
-    """Purchases by supplier, from `purchases` — the only record of what was
-    bought. Nothing here is an amount owed: the schema stores no payments."""
     bf = " and pu.branch_id = $4" if branch_id else ""
     ba = [branch_id] if branch_id else []
     return await db.fetch(f"""
@@ -234,9 +209,6 @@ async def supplier_cost_trend(org_id: str, start: dt.date, end: dt.date) -> list
 
 
 async def channels(org_id: str, start: dt.date, end: dt.date, branch_id: str | None = None) -> list[dict]:
-    """One completed sale sits in exactly one channel, so the rows add up to
-    the total with no double counting. `direct` means the sale arrived without
-    a channel recorded — it is NOT a sales channel of its own."""
     bf, ba = _bf(branch_id, 4)
     return await db.fetch(f"""
         select coalesce(s.channel,'unknown') channel,
@@ -251,8 +223,6 @@ async def channels(org_id: str, start: dt.date, end: dt.date, branch_id: str | N
 
 
 async def sources(org_id: str, start: dt.date, end: dt.date, branch_id: str | None = None) -> list[dict]:
-    """How the sale REACHED IDRAK — a file import, a POS connection, or neither.
-    This is provenance, not a sales channel, and the report says so."""
     bf, ba = _bf(branch_id, 4)
     return await db.fetch(f"""
         select case when s.pos_connection_id is not null then 'pos'
@@ -281,24 +251,8 @@ async def payment_methods(org_id: str, start: dt.date, end: dt.date, branch_id: 
         group by 1 order by revenue desc""", org_id, start, end, *ba)
 
 
-async def returns_by_product(org_id: str, start: dt.date, end: dt.date,
-                             branch_id: str | None = None, limit: int = 25) -> list[dict]:
-    bf, ba = _bf(branch_id, 4)
-    n = 4 + len(ba)
-    return await db.fetch(f"""
-        select p.id, p.name, p.name_ar,
-               sum(si.quantity) qty,
-               sum({N.NET_LINE}) value
-        from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id
-        join {N.line_gross()} lg on lg.sale_id=si.sale_id
-        where s.org_id=$1 and s.status='returned' and amman_date(s.sold_at) between $2 and $3 {bf}
-        group by 1,2,3 order by value desc limit ${n}""", org_id, start, end, *ba, limit)
-
-
 async def below_cost(org_id: str, start: dt.date, end: dt.date, branch_id: str | None = None,
                      limit: int = 50) -> list[dict]:
-    """Lines sold under the cost recorded ON THAT LINE — the historical cost,
-    never today's catalogue cost."""
     bf, ba = _bf(branch_id, 4)
     n = 4 + len(ba)
     return await db.fetch(f"""
@@ -312,29 +266,6 @@ async def below_cost(org_id: str, start: dt.date, end: dt.date, branch_id: str |
           and amman_date(s.sold_at) between $2 and $3 {bf}
         group by 1,2,3 order by loss desc limit ${n}""", org_id, start, end, *ba, limit)
 
-
-async def missing_cost(org_id: str, start: dt.date, end: dt.date, branch_id: str | None = None) -> dict:
-    """Lines carrying no cost at all. Their profit is overstated by exactly the
-    cost nobody recorded, and the report has to say so rather than imply zero.
-
-    Two ways a line has no cost: it carries none (`unit_cost = 0`, how a file
-    import with no cost column has always looked), or its source states that it
-    keeps no cost at all (`cost_known = false`, which is what a WooCommerce sale
-    says about itself). Both belong in the same count, because to the owner they
-    are the same fact. This is a coverage statistic, not a total: no money
-    anywhere is computed from it."""
-    bf, ba = _bf(branch_id, 4)
-    return await db.fetchrow(f"""
-        select count(*) filter (where not {N.KNOWN_COST}) lines_without_cost,
-               count(*) total_lines,
-               coalesce(sum({N.NET_LINE}) filter (where not {N.KNOWN_COST}),0) revenue_without_cost
-        from sale_items si join sales s on s.id=si.sale_id
-        join {N.line_gross()} lg on lg.sale_id=si.sale_id
-        where s.org_id=$1 and s.status='completed'
-          and amman_date(s.sold_at) between $2 and $3 {bf}""", org_id, start, end, *ba)
-
-
-# ── inventory: a single undated balance, so it is "now", never "then" ────────
 
 async def inventory_summary(org_id: str, branch_id: str | None = None) -> dict:
     bf = " and il.branch_id = $2" if branch_id else ""
@@ -408,11 +339,6 @@ async def has_expiry_data(org_id: str) -> bool:
 
 async def slow_movers(org_id: str, anchor: dt.date, branch_id: str | None = None,
                       days: int = 60) -> list[dict]:
-    """Stock that barely moved — the same three conditions the leak detector
-    uses, so the two screens cannot disagree about what "dead" means.
-
-    Every slow item, dearest first. Taking the 50 dearest items and then looking for
-    slow ones among them left the cheaper slow stock out of the total."""
     bf = " and il.branch_id = $4" if branch_id else ""
     ba = [branch_id] if branch_id else []
     rows = await db.fetch(f"""

@@ -1,26 +1,3 @@
-"""Redirect authorization for linking a Lab shop to IDRAK (no copy/paste).
-
-Flow: IDRAK sends the browser to /connect#request=<signed intent>&state=<random>.
-The shop owner signs in with their own Lab account (never an IDRAK account),
-picks one of the shops they own, and explicitly approves. The Lab then issues
-the same single-use pairing code as the manual flow and sends the browser back
-to a FIXED IDRAK callback (configured here, never taken from the request):
-
-    <IDRAK_CONNECT_RETURN_ORIGIN>/<ar|en>/app/integrations/callback#code=..&state=..
-
-IDRAK's server then redeems the code server-to-server (pairing.exchange).
-
-Built on the pairing-code protections, plus:
-- the intent is HMAC-signed by IDRAK and bound to its org + user, carries
-  sha256(state), and is single-use: one approval per request, ever;
-- the state must hash to the value signed into the intent, so neither the
-  state nor the return target can be swapped;
-- approval needs an email/password Lab user who is an OWNER of the chosen
-  shop at that moment (membership re-checked in the same transaction), so
-  cashiers, removed users and other shops' owners cannot approve;
-- a shop bound to another IDRAK organization is refused;
-- parameters travel only in URL fragments (never sent to servers or logs).
-"""
 import hashlib
 import hmac
 import os
@@ -39,7 +16,6 @@ CALLBACK_PATH = '/app/integrations/callback'
 
 
 def return_origin():
-    """The only IDRAK origin the browser may be sent back to. Unset/invalid → disabled."""
     value = os.environ.get(RETURN_ENV, '')
     try:
         from urllib.parse import urlsplit
@@ -70,7 +46,6 @@ def callback_url(data, params):
 
 
 def require_user(principal):
-    """Only email/password Lab accounts can authorize (not tokens or operators)."""
     if principal is None or principal.kind != 'shop' or not principal.user_id:
         raise lab.LabAuthError(401, 'Sign in to your POS account first')
     return principal.user_id
@@ -86,7 +61,6 @@ def _business_name(data):
 
 
 def context(principal, body):
-    """What the consent screen shows. Never reveals another user's shops."""
     if set(body) != {'intent', 'state'}:
         raise lab.LabAuthError(400, 'Invalid request')
     origin = return_origin()
@@ -107,12 +81,10 @@ def context(principal, body):
     return {'business': _business_name(data), 'lang': data['lang'], 'email': email, 'expires_at': data['exp'],
             'shops': shops, 'idrak_origin': origin,
             'cancel_url': callback_url(data, {'error': 'access_denied', 'state': body['state']}),
-            # Start over from IDRAK (e.g. the request expired while on this page). No parameters.
             'retry_url': f"{origin}/{data['lang']}/app/integrations?connect=lab"}
 
 
 def approve(principal, body):
-    """Explicit owner approval → single-use code, returned only inside the fixed callback URL."""
     if set(body) != {'intent', 'state', 'shop_id'}:
         raise lab.LabAuthError(400, 'Invalid request')
     return_origin()
@@ -139,7 +111,6 @@ def approve(principal, body):
         if binding and binding['org_id'] != data['org']:
             raise lab.LabAuthError(409, 'Shop is already linked to another organization')
         db.execute('DELETE FROM lab_pairing_codes WHERE expires_at<?', (now,))
-        # Supersede (but keep, so they can never be approved again) other pending codes for this shop.
         db.execute('UPDATE lab_pairing_codes SET used=1 WHERE shop_id=? AND used=0', (shop,))
         db.execute('INSERT INTO lab_pairing_codes(code_hash,shop_id,org_id,user_id,intent_hash,expires_at) VALUES(?,?,?,?,?,?)',
                    (pairing.digest(code), shop, data['org'], data['user'], pairing.digest(intent), expires))

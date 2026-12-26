@@ -1,11 +1,12 @@
 "use client";
 import { create } from "zustand";
 import { streamApi, api, ApiError } from "@/lib/api";
+import { stillWith, type Attached, type FileKind } from "@/components/attachments/attach";
 
-export type ToolLine = { id: string; name: string; label: string; args?: Record<string, unknown>; sql?: string | null; summary?: string; ok?: boolean; done?: boolean };
+type ToolLine = { id: string; name: string; label: string; args?: Record<string, unknown>; sql?: string | null; summary?: string; ok?: boolean; done?: boolean };
 export type ChartSpec = { type: "bar" | "line" | "pie"; title: string; labels: string[]; series: { name: string; values: number[] }[] };
 export type Spot = { target: string; message: string };
-export type Draft = { supplier_id: string | null; supplier: string; items: { product_id: string; product: string; product_ar?: string; quantity: number }[]; note?: string };
+type Draft = { supplier_id: string | null; supplier: string; items: { product_id: string; product: string; product_ar?: string; quantity: number }[]; note?: string };
 export type Block =
   | { kind: "text"; text: string }
   | { kind: "tool"; tool: ToolLine }
@@ -15,22 +16,21 @@ export type Block =
   | { kind: "draft"; draft: Draft }
   | { kind: "refused" }
   | { kind: "error"; text: string };
-export type Msg = { id: string; role: "user" | "assistant"; text?: string; blocks: Block[]; streaming?: boolean };
+export type SentFile = { name: string; kind: FileKind; preview?: string };
+export type Msg = { id: string; role: "user" | "assistant"; text?: string; files?: SentFile[]; blocks: Block[]; streaming?: boolean };
 export type SessionRow = { id: string; title: string; created_at: string; updated_at: string };
 
 type Ev = Record<string, any>;
-type SendOpts = { locale: string; thinking: string; network: string };
+type SendOpts = { locale: string; thinking: string; network: string; files?: Attached[] };
 
 type S = {
   msgs: Msg[];
   sessionId: string | null;
-  pending: string | null;
+  shared: Attached[];
   busy: boolean;
   status: string | null;
   startedAt: number | null;
   historyVersion: number;
-  ask: (q: string) => void;
-  takePending: () => string | null;
   reset: () => void;
   forget: () => void;
   send: (q: string, opts: SendOpts) => Promise<void>;
@@ -86,27 +86,26 @@ export const useAssistant = create<S>((set, get) => {
   return {
     msgs: [],
     sessionId: null,
-    pending: null,
+    shared: [],
     busy: false,
     status: null,
     startedAt: null,
     historyVersion: 0,
-    ask: (q) => set({ pending: q }),
-    takePending: () => { const p = get().pending; set({ pending: null }); return p; },
-    reset: () => { if (!get().busy) set({ msgs: [], sessionId: null }); },
-    // Another account, business or role: what was said belongs to the one before.
-    forget: () => { abort?.abort(); set({ msgs: [], sessionId: null, pending: null }); },
-    async send(text, { locale, thinking, network }) {
+    reset: () => { if (!get().busy) set({ msgs: [], sessionId: null, shared: [] }); },
+    forget: () => { abort?.abort(); set({ msgs: [], sessionId: null, shared: [] }); },
+    async send(text, { locale, thinking, network, files = [] }) {
       const q = text.trim();
       if (!q || get().busy) return;
+      const earlier = stillWith(get().shared, files);
       set((s) => ({
-        busy: true, status: thinking, startedAt: Date.now(),
-        msgs: [...s.msgs, { id: uid(), role: "user", text: q, blocks: [] }, { id: uid(), role: "assistant", blocks: [], streaming: true }],
+        busy: true, status: thinking, startedAt: Date.now(), shared: [...earlier, ...files],
+        msgs: [...s.msgs, { id: uid(), role: "user", text: q, blocks: [], files: files.map(({ name, kind, preview }) => ({ name, kind, preview })) }, { id: uid(), role: "assistant", blocks: [], streaming: true }],
       }));
       const ctrl = new AbortController();
       abort = ctrl;
       try {
-        await streamApi("/assistant/chat", { message: q, session_id: get().sessionId, locale, page: { path: "/app/assistant", elements: [] } }, (e: Ev) => {
+        await streamApi("/assistant/chat", { message: q, session_id: get().sessionId, locale, page: { path: "/app/assistant", elements: [] },
+          files: [...earlier.map((f) => ({ name: f.name, data: f.data, earlier: true })), ...files.map((f) => ({ name: f.name, data: f.data }))] }, (e: Ev) => {
           if (e.type === "session") { set((s) => ({ sessionId: e.id, historyVersion: s.historyVersion + 1 })); return; }
           if (e.type === "status") { set({ status: e.text }); return; }
           if (e.type === "done") return;
@@ -135,13 +134,13 @@ export const useAssistant = create<S>((set, get) => {
       if (get().busy) return;
       const rows = await api<{ role: "user" | "assistant"; content: string; events: Ev[] | null }[]>(`/assistant/sessions/${id}`);
       const msgs: Msg[] = rows.map((r) => {
-        if (r.role === "user") return { id: uid(), role: "user", text: r.content, blocks: [] };
+        if (r.role === "user") return { id: uid(), role: "user", text: r.content, blocks: [], files: (r.events || []).flatMap((e) => (e.type === "files" ? (e.files as SentFile[]) : [])) };
         let blocks: Block[] = [];
         for (const e of r.events || []) if (e.type !== "text") blocks = addEvent(blocks, e);
         if (r.content) blocks.push({ kind: "text", text: r.content });
         return { id: uid(), role: "assistant", blocks };
       });
-      set({ msgs, sessionId: id });
+      set({ msgs, sessionId: id, shared: [] });
     },
   };
 });

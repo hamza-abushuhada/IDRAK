@@ -1,4 +1,3 @@
-"""Automatic sync via signed Lab notifications: authenticity, opt-in flags, isolation, failure handling."""
 import json
 import os
 import time
@@ -50,10 +49,10 @@ class AutoSyncTests(unittest.IsolatedAsyncioTestCase):
             for sig in ('', 'x' * 64, autosync.signature('c' * 64, raw), good[:-1] + ('0' if good[-1] != '0' else '1')):
                 with self.assertRaises(autosync.Rejected):
                     await autosync.verify(raw, sig)
-            other = self.body(org_id=str(uuid4()))  # a valid shop claiming another organization
+            other = self.body(org_id=str(uuid4()))
             with self.assertRaises(autosync.Rejected):
                 await autosync.verify(other, autosync.signature(SECRET, other))
-        with patch.object(db, 'fetchrow', new=AsyncMock(return_value=None)):  # unpaired shop
+        with patch.object(db, 'fetchrow', new=AsyncMock(return_value=None)):
             with self.assertRaises(autosync.Rejected):
                 await autosync.verify(raw, good)
         with patch.object(db, 'fetchrow', new=AsyncMock(return_value={**self.binding, 'credentials_encrypted': 'corrupt'})):

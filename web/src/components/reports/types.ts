@@ -1,12 +1,8 @@
-// The shape the API hands back for every report. It mirrors
-// api/app/services/reports/document.py — one document, rendered here and
-// written into the PDF, the workbook and the CSV by the same figures.
-
 export type Txt = { en: string; ar: string };
 
 export type Fmt = "money" | "money0" | "money3" | "int" | "num" | "pct" | "date" | "text" | "qty";
 
-export type ReportId =
+type ReportId =
   | "business_overview" | "sales_performance" | "profitability" | "inventory"
   | "customers" | "branch_performance" | "employee_performance" | "suppliers"
   | "money_leaks" | "sales_channels";
@@ -31,7 +27,7 @@ export type Catalog = {
   reports: ReportCard[];
 };
 
-export type Kpi = {
+type Kpi = {
   key: string;
   label: Txt;
   value: number | null;
@@ -39,7 +35,6 @@ export type Kpi = {
   delta: number | null;
   inverse: boolean;
   note: Txt | null;
-  /** Why there is no number. When set, no value is shown — ever a zero. */
   unavailable: Txt | null;
 };
 
@@ -48,7 +43,6 @@ export type Col = {
   label: Txt;
   format: Fmt;
   align: "start" | "end";
-  /** Decimals for this whole money column, decided by the API from its rows. */
   decimals?: number | null;
 };
 
@@ -71,7 +65,7 @@ export type Chart = {
   x_format: Fmt;
 };
 
-export type Finding = {
+type Finding = {
   title_i18n: Txt;
   body: Txt;
   amount: number | null;

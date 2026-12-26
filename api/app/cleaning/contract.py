@@ -1,16 +1,3 @@
-"""The contract a cleaned file must meet before it may be imported.
-
-A wrong column mapping rarely fails loudly: a "date" column that is really the
-branch name, a price column read as text. Every cell turns into nothing, the
-import "succeeds" and the dashboard fills with zeros. This checks, per money or
-date column, how many of the values the file really had could not be read after
-cleaning. Over MAX_BAD_SHARE, the file is stopped and the user is sent back to the
-column mapping instead of importing the damage.
-
-Empty cells and placeholders (N/A, -) are not counted: a column that is mostly
-blank is the file's choice, a column that is mostly unreadable is a mapping error.
-Percent columns (discount, tax) are left out: "15%" is a valid discount, not a number.
-"""
 from __future__ import annotations
 
 from pydantic import BaseModel

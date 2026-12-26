@@ -1,7 +1,3 @@
-"""Large files sent in parts (data.upload_part / finish_transfer) on a fake table.
-
-Run from api/:  python -m unittest app.routers.test_transfers
-"""
 import gzip
 import types
 import unittest
@@ -19,8 +15,6 @@ def ctx(org):
 
 
 class Parts:
-    """upload_parts as a dict: (transfer_id, seq) -> (org_id, data)."""
-
     def __init__(self):
         self.rows: dict[tuple, tuple] = {}
 
@@ -56,7 +50,7 @@ class Transfers(unittest.IsolatedAsyncioTestCase):
 
         self.patches = [mock.patch.object(data.db, "execute", self.parts.execute),
                         mock.patch.object(data.db, "fetch", self.parts.fetch),
-                        mock.patch.object(data, "_create_upload", create)]
+                        mock.patch.object(data.uploads, "create_upload", create)]
         for p in self.patches:
             p.start()
 
@@ -78,7 +72,7 @@ class Transfers(unittest.IsolatedAsyncioTestCase):
         res = await data.finish_transfer(tid, data.FinishIn(file_name="sales.csv", parts=n), c)
         self.assertEqual(res, {"id": "u1"})
         self.assertEqual(self.created[0][:2], ("sales.csv", original))
-        self.assertEqual(self.parts.rows, {})  # parts are gone once joined
+        self.assertEqual(self.parts.rows, {})
 
     async def test_a_missing_part_is_reported_not_guessed(self):
         c, tid = ctx("org-a"), uuid.uuid4()
@@ -113,7 +107,7 @@ class Transfers(unittest.IsolatedAsyncioTestCase):
             seen.append((batch_id, name, blob))
             return {"id": "u2"}
 
-        with mock.patch.object(data, "_add_batch_file", add):
+        with mock.patch.object(data.batches, "add_file", add):
             await data.upload_part(tid, 0, Request(b"A,B\n1,2\n"), c)
             await data.finish_transfer(tid, data.FinishIn(file_name="menu.xlsx", parts=1, batch_id="b1"), c)
         self.assertEqual(seen, [("b1", "menu.xlsx", b"A,B\n1,2\n")])

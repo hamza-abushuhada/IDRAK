@@ -1,19 +1,3 @@
-"""A synthetic business, for rendering reports without a database.
-
-Nothing here touches a real organisation. It stands in for the query layer with
-invented rows, so the REAL builders and the REAL renderers run end to end — the
-code under test is the shipped code, and only the figures are made up.
-
-Two jobs:
-  * the renderer tests (`test_render.py`) check that a PDF, a workbook and a
-    CSV come out of each of the ten reports, in both languages;
-  * `tools/report_preview.py` uses it to produce the sample files and to feed a
-    local preview of the web app.
-
-Accuracy of the FIGURES is not proved here and this module never claims to —
-that is what the real-PostgreSQL suite in `test_reports_integration.py` is for.
-"""
-
 from __future__ import annotations
 
 import datetime as dt
@@ -98,7 +82,6 @@ def _branch_rows(scale: float = 1.0) -> list[dict]:
                     "costed": round(gross - returns, 3),
                     "returns_value": returns, "returns": int(tx * 0.01),
                     "discounts": round(gross * 0.02, 3), "gross_sales": gross})
-    # One branch opened this period and has sold nothing yet: a real zero.
     out.append({"id": "b9", "name": "Zarqa (new)", "name_ar": "الزرقاء (جديد)", "city": "Zarqa",
                 "revenue": 0, "profit": 0, "costed": 0, "tx": 0, "returns_value": 0, "returns": 0,
                 "discounts": 0, "gross_sales": 0})
@@ -244,12 +227,6 @@ def _leaks() -> list[dict]:
 
 def _split(head: dict, key: str, shares: list[tuple[str, float]],
            providers: dict[str, str] | None = None) -> list[dict]:
-    """Divide one headline between channels or sources, losing nothing.
-
-    The last slice takes the remainder, so the rows always add back up to the
-    headline exactly — the property the real queries have and the reports rely
-    on when they call a row's share a share of net sales.
-    """
     rev, tx = head["revenue"] or 0, head["tx"] or 0
     profit, rets = head["profit"] or 0, head["returns"] or 0
     out, used_rev, used_tx, used_profit, used_rets = [], 0.0, 0, 0.0, 0
@@ -270,15 +247,8 @@ def _split(head: dict, key: str, shares: list[tuple[str, float]],
     return out
 
 
-# ── the stand-in itself ──────────────────────────────────────────────────────
-
 @contextmanager
 def synthetic_business():
-    """Replace the reports' data sources with the invented business above.
-
-    Everything else — the filter resolution, the ten builders, the document
-    shape and all three renderers — is the shipped code, unmodified.
-    """
     from .. import insights as I
     from . import builders as B
     from . import queries as Q
@@ -290,8 +260,6 @@ def synthetic_business():
 
     async def headline(org_id, start, end, branch_id=None):
         span = (end - start).days + 1
-        # The comparison window has to differ from the current one, or every
-        # change reads 0.0% and the samples prove nothing about deltas.
         drift = 1.0 + ((start.toordinal() % 17) - 8) / 100.0
         scale = max(0.15, span / 30.0) * (0.42 if branch_id else 1.0) * drift
         return _headline(scale)
@@ -315,7 +283,7 @@ def synthetic_business():
                          {"key": "loyal", "en": "Loyal", "ar": "الأوفياء", "count": 58, "revenue": 6310.0},
                          {"key": "at_risk", "en": "At risk", "ar": "معرّضين للخسارة", "count": 31, "revenue": 1890.0},
                          {"key": "new", "en": "New", "ar": "جداد", "count": 44, "revenue": 1210.0}],
-            "customers": [], "at_risk": [],
+            "customers": [],
             "coverage": {"total": 203, "active": 157, "qualifies_for_segments": True,
                          "min_customers_for_segments": 20}})),
         mock.patch.object(I, "reorder", lambda org_id, cover=14, branch_id=None: a({
@@ -346,9 +314,6 @@ def synthetic_business():
             [{"d": m, "spend": v, "orders": n} for m, v, n in
              [("2026-08", 8200.0, 7), ("2026-09", 9100.0, 8), ("2026-10", 8750.0, 7),
               ("2026-11", 10400.0, 9), ("2026-12", 6300.0, 5)]])),
-        # Split from the same headline the rest of the reports read, because in
-        # the real query every counted sale lands in exactly one channel and in
-        # exactly one source — so these rows have to add back up to net sales.
         mock.patch.object(Q, "channels", channels),
         mock.patch.object(Q, "sources", sources),
         mock.patch.object(Q, "payment_methods", lambda o, s, e, b=None: a([
@@ -392,16 +357,7 @@ def synthetic_business():
             p.stop()
 
 
-# ── the same business, with nothing in it ────────────────────────────────────
-
 def _hollow(v):
-    """What a query returns for a business with no data.
-
-    PostgreSQL does not drop the columns of an aggregate when no rows match: it
-    returns one row with every key present and NULL in it. A report has to read
-    that and print "no data", not crash and not print a confident zero — so the
-    hollow shape keeps the keys and empties the values.
-    """
     if isinstance(v, list):
         return []
     if isinstance(v, dict):
@@ -415,11 +371,6 @@ def _hollow(v):
 
 @contextmanager
 def empty_business():
-    """A brand-new shop: a name, a currency, and not one sale.
-
-    Built by hollowing out the synthetic business, so it stays in step with it
-    automatically — a source added to one is a source emptied in the other.
-    """
     from .. import insights as I
     from . import builders as B
     from . import queries as Q

@@ -1,13 +1,3 @@
-"""Catalogue, inventory and permission decisions without a database or network.
-
-Fixtures follow the official Loyverse reference response shapes (read 2026-12-21):
-`GET /items` returns `{items: [{..., variants: [...]}], cursor}`, a variant carries
-`variant_id`, `sku`, `barcode`, `cost`, `purchase_cost`, `default_pricing_type`,
-`default_price`, `option1..3_value` and a per-store `stores[]`; `GET /inventory`
-returns `{inventory_levels: [{variant_id, store_id, in_stock, updated_at}], cursor}`.
-Nothing here proves a real Loyverse integration.
-"""
-
 import unittest
 from decimal import Decimal
 
@@ -64,7 +54,6 @@ class CatalogueMappingTests(unittest.TestCase):
 
     def test_the_price_follows_the_authorized_store_then_the_default(self):
         self.assertEqual(loyverse.variant_price(DOC_ITEM["variants"][0], {STORE}), Decimal("22"))
-        # A store IDRAK does not import from cannot set the price.
         other = variant(stores=[{"store_id": OTHER_STORE, "pricing_type": "FIXED", "price": 99}])
         self.assertEqual(loyverse.variant_price(other, {STORE}), Decimal("20"), "the variant default")
         self.assertEqual(loyverse.variant_price(variant(stores=[], default_price=None), {STORE}), None)
@@ -86,7 +75,6 @@ class CatalogueMappingTests(unittest.TestCase):
             loyverse.map_variant("not an item", {}, None, None)
 
     def test_cost_comes_from_cost_not_purchase_cost(self):
-        """`cost` is the item cost Loyverse reports; purchase_cost is a buying price."""
         ev = loyverse.map_variant(DOC_ITEM, variant(cost=7, purchase_cost=99), None, None)
         self.assertEqual(ev.payload.cost, Decimal("7"))
 
@@ -109,8 +97,6 @@ class InventoryMappingTests(unittest.TestCase):
         ev.validate()
 
     def test_the_identity_is_the_variant_and_store_pair(self):
-        """So a replayed balance is a duplicate and a changed one an update —
-        never a second adjustment."""
         ev = loyverse.map_inventory_level(self.LEVEL, {}, None)
         self.assertEqual(ev.external_id, f"8a2d415d-59aa-4132-bef3-011f97c4a0f6:{STORE}")
         same = loyverse.map_inventory_level(dict(self.LEVEL), {}, None)
@@ -133,8 +119,6 @@ class InventoryMappingTests(unittest.TestCase):
 
 
 class AttributionTests(unittest.TestCase):
-    """Loyverse receipts carry `employee_id`; the name comes from /employees only."""
-
     def test_a_known_employee_id_attributes_the_sale(self):
         from .test_loyverse import DOC_RECEIPT, STORES
         ev = loyverse.map_receipt(dict(DOC_RECEIPT), STORES, None,

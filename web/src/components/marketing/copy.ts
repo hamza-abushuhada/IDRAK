@@ -13,7 +13,7 @@ export async function resolveLocale(params: Promise<{ locale: string }>): Promis
 export const lh = (locale: Locale, path = "") => `/${locale}${path === "/" ? "" : path}`;
 
 export const SOLUTION_SLUGS = ["minimarkets", "pharmacies", "restaurants", "fashion"] as const;
-export type SolutionSlug = (typeof SOLUTION_SLUGS)[number];
+type SolutionSlug = (typeof SOLUTION_SLUGS)[number];
 export const isSolutionSlug = (s: string): s is SolutionSlug => (SOLUTION_SLUGS as readonly string[]).includes(s);
 
 export const CONTACT = {

@@ -1,21 +1,14 @@
-"""Payments, branch mapping and the snapshot/receipt interaction on real PostgreSQL.
-
-Built on the Batch 3 harness: the real LoyverseAdapter over a mocked transport,
-through the ordinary queue and pipeline, so every assertion here is about what
-actually lands in the database. Fixtures follow the documented response shapes.
-Nothing here proves real Loyverse behaviour.
-"""
-
 import datetime as dt
+import unittest
 import unittest.mock as mock
 import uuid
 from decimal import Decimal
 
 import httpx
 
-from app.services.pos import identity, jobs, loyverse, loyverse_oauth, model, pipeline
+from app.services.pos import jobs, loyverse, loyverse_oauth, model, pipeline
 from app.services.pos.test_catalog import STORE, OTHER_STORE
-from app.services.pos.test_catalog_pg import CatalogCase, VARIANT, item
+from app.services.pos.test_catalog_pg import CatalogCase, VARIANT
 from app.services.pos.test_loyverse import DOC_RECEIPT
 from app.services.pos.test_payments import pay
 
@@ -23,8 +16,6 @@ SECOND_STORE = "7c0a81ea-6f40-11ea-bde9-1269e7c5a22d"
 
 
 class ReceiptCase(CatalogCase):
-    """A connection with its catalogue already imported, ready to take receipts."""
-
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.receipts = []
@@ -155,7 +146,6 @@ class PaymentFidelityTests(ReceiptCase):
         self.assertEqual(len(await self.payments_of("2-1008")), 1, "the sale's own tender is untouched")
 
     async def test_rounding_keeps_the_sale_total_consistent_with_the_source(self):
-        """The rounding line is part of what was tendered, never of the sale total."""
         await self.apply(self.receipt(payments=[pay("CASH", 17.5), pay("CASHROUNDING", 0.02)]))
         self.assertEqual((await self.sale())["total"], Decimal("17.520"))
         self.assertEqual((await self.sale())["payment_method"], "cash")
@@ -218,7 +208,6 @@ class BranchMappingTests(ReceiptCase):
         self.assertIn(SECOND_STORE, cfg["allowed_store_ids"])
         self.assertEqual(await self.branches(), ["Airport kiosk", "Main store"])
 
-        # And its receipts now resolve instead of piling up as conflicts.
         cfg = (await self.connection())["config"]
         adp = loyverse.LoyverseAdapter("synthetic-access-token", cfg)
         ev = loyverse.map_receipt(self.receipt(receipt_number="3-1", store_id=SECOND_STORE),
@@ -239,8 +228,6 @@ class BranchMappingTests(ReceiptCase):
         self.assertEqual(await self.branches(), ["Main store"])
 
     async def test_a_legacy_store_with_history_is_left_for_review(self):
-        """A store whose sales were filed under a branch chosen before mapping
-        existed is not silently re-pointed at a new branch."""
         await self.pool.execute(
             """update pos_connections set config = config || jsonb_build_object(
                    'branch_map', '{}'::jsonb,
@@ -313,8 +300,6 @@ class BranchMappingTests(ReceiptCase):
 
 
 class SnapshotAndReceiptTests(ReceiptCase):
-    """Batch 3 regression: an absolute balance and a receipt must not both move stock."""
-
     def level(self, stock, when) -> dict:
         return {"variant_id": VARIANT, "store_id": STORE, "in_stock": stock, "updated_at": when}
 
@@ -327,8 +312,6 @@ class SnapshotAndReceiptTests(ReceiptCase):
     async def test_a_delayed_receipt_already_inside_the_snapshot_does_not_reduce_stock_again(self):
         await self.snapshot(10, "2020-12-01T09:00:00.000Z")
 
-        # The sale happened an hour before the balance was stated: those two units
-        # are already out of the 10.
         result = await self.apply(self.receipt(receipt_date="2020-12-01T08:00:00.000Z",
                                                created_at="2020-12-01T08:00:00.000Z",
                                                updated_at="2020-12-01T08:00:00.000Z"))
@@ -374,7 +357,7 @@ class SnapshotAndReceiptTests(ReceiptCase):
 
     async def test_an_older_snapshot_cannot_make_the_level_look_fresher(self):
         await self.snapshot(10, "2020-12-01T09:00:00.000Z")
-        await self.snapshot(99, "2020-12-01T07:00:00.000Z")  # stale: skipped by version
+        await self.snapshot(99, "2020-12-01T07:00:00.000Z")
 
         snapshot_at = await self.pool.fetchval(
             "select snapshot_at from inventory_levels where org_id=$1", self.org)
@@ -387,14 +370,12 @@ class SnapshotAndReceiptTests(ReceiptCase):
         await self.apply(self.receipt(updated_at="2020-12-01T10:00:00.000Z", **sold))
         await self.snapshot(5, "2020-12-01T12:00:00.000Z")
 
-        # The receipt is corrected after the newer balance arrived.
         await self.apply(self.receipt(updated_at="2020-12-01T13:00:00.000Z", **sold))
 
         self.assertEqual(await self.stock(), [{"sku": "10010", "quantity": Decimal("5.000")}],
                          "the reversal does not undo a movement the balance already replaced")
 
     async def test_a_connection_without_inventory_permission_keeps_deducting(self):
-        """No balance is ever stated for it, so nothing supersedes its sales."""
         await self.grant(" ".join(loyverse_oauth.CORE_SCOPES))
         await self.pool.execute(
             """insert into inventory_levels(org_id,branch_id,product_id,quantity)
@@ -409,7 +390,6 @@ class SnapshotAndReceiptTests(ReceiptCase):
             "select snapshot_at from inventory_levels where org_id=$1", self.org))
 
     async def test_an_excel_owned_level_is_never_superseded(self):
-        """A level no source has ever stated a balance for keeps the sale's effect."""
         product = await self.pool.fetchval("select id from products where org_id=$1", self.org)
         await self.pool.execute(
             """insert into inventory_levels(org_id,branch_id,product_id,quantity,snapshot_at)
@@ -454,7 +434,6 @@ class StreamFailureTests(ReceiptCase):
             await pipeline.run_stream(str(self.org), job["connection"], "catalog")
 
     async def test_a_sale_cannot_write_payments_for_an_excel_owned_sale(self):
-        """The replacement is refused, so no tender is attached to Excel history."""
         await self.apply(self.receipt(payments=[pay("CASH", 17.52)]))
         await self.pool.execute("update sales set pos_connection_id=null where org_id=$1", self.org)
         await self.pool.execute("delete from pos_sale_payments where org_id=$1", self.org)
@@ -482,7 +461,6 @@ class BackwardCompatibilityTests(ReceiptCase):
     async def test_a_receipt_imported_before_this_change_is_not_re_imported_twice(self):
         await self.apply(self.receipt(payments=[pay("CASH", 17.52)]))
         sale_id = (await self.sale())["id"]
-        # Rewrite the stored fingerprint to what it was before payments were hashed.
         cfg = (await self.connection())["config"]
         adp = loyverse.LoyverseAdapter("synthetic-access-token", cfg)
         ev = loyverse.map_receipt(self.receipt(payments=[pay("CASH", 17.52)]), adp.stores, adp.allowed)

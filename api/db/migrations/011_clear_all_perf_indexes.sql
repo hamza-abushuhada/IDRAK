@@ -1,15 +1,3 @@
--- أداء "امسح كل الداتا" (/data/clear-all) + حذف الفروع.
---
--- المشكلة: product_aliases.product_id و inventory_levels.product_id و
--- inventory_batches.product_id/branch_id و cleaning_runs.upload_id كلها
--- أعمدة FK بـ on delete cascade لكن بلا فهرس رائد عليها (inventory_levels
--- عندها فهرس composite لكن branch_id هو الرائد، فـ product_id لوحده بلا
--- فائدة). عند حذف كل منتجات/فروع مؤسسة، بوستغرس بيفحص هالجداول بمسح
--- كامل لكل صف محذوف (sequential scan × عدد المنتجات) بدل فهرس — وهو
--- أبطأ شي بزر "ابدأ من جديد" بعد تجربة ملفات كبيرة.
---
--- idempotent (if not exists)، نفس أعراف 001-010.
-
 create index if not exists product_aliases_product_idx on product_aliases(product_id);
 create index if not exists inventory_levels_product_idx on inventory_levels(product_id);
 create index if not exists inventory_batches_product_idx on inventory_batches(product_id);

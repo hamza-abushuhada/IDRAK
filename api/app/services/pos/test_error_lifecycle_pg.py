@@ -1,15 +1,3 @@
-"""When a sync error stops being something a merchant can act on.
-
-An open error is a request for attention: open_errors holds the whole
-connection at "update delayed", so one that nobody can clear reports a fault
-the shop cannot find. These tests fix when an error retires -- only once the
-record it names is demonstrably stored and nothing is awaiting a person -- and,
-just as much, when it must not: an event that has only ever failed, and one
-whose question is still open, both stay open.
-
-Real PostgreSQL, real migrations, real rows.
-"""
-
 import uuid
 
 from app.services.pos import reconcile
@@ -61,8 +49,6 @@ class LifecycleCase(ConnectPostgresCase):
 
 class WhatRetires(LifecycleCase):
     async def test_an_error_whose_record_is_stored_and_unquestioned(self):
-        """Production's exact shape: imported once, into the right branch, and
-        still reading as a failure a day later."""
         conn = await self.a_connection()
         await self.an_error(conn, external_id='1-0007')
         await self.a_stored_record(conn, external_id='1-0007')
@@ -82,7 +68,6 @@ class WhatRetires(LifecycleCase):
 
 class WhatStaysOpen(LifecycleCase):
     async def test_an_event_that_has_only_ever_failed(self):
-        """Nothing was stored, so there is nothing to show and nothing to retire."""
         conn = await self.a_connection()
         await self.an_error(conn, external_id='demo-bad-0001',
                             error="unknown payment method: 'giftcard'")
@@ -90,7 +75,6 @@ class WhatStaysOpen(LifecycleCase):
         self.assertEqual('open', (await self.state_of(conn, 'demo-bad-0001'))[0])
 
     async def test_a_record_stored_but_still_awaiting_a_person(self):
-        """A conflict is a question. While it stands, the error beside it stands."""
         conn = await self.a_connection()
         await self.an_error(conn, external_id='stock-7', event_type='inventory',
                             error='unmatched_product')
@@ -101,7 +85,6 @@ class WhatStaysOpen(LifecycleCase):
         self.assertEqual('open', (await self.state_of(conn, 'stock-7'))[0])
 
     async def test_the_same_id_stored_under_a_different_event_type(self):
-        """A stock balance for id 9 does not vouch for a sale called 9."""
         conn = await self.a_connection()
         await self.an_error(conn, external_id='9', event_type='sale')
         await self.a_stored_record(conn, external_id='9', event_type='inventory',
@@ -125,7 +108,6 @@ class WhatStaysOpen(LifecycleCase):
 
 class WhoItTouches(LifecycleCase):
     async def test_never_another_connection(self):
-        """Two shops, the same source id. One is settled; the other is not."""
         mine = await self.a_connection(ref='acct-mine')
         theirs = await self.a_connection(ref='acct-theirs')
         await self.an_error(mine, external_id='1-0007')

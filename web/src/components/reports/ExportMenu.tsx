@@ -7,15 +7,10 @@ import { downloadFile } from "@/lib/api";
 import { toast } from "@/components/ui/toast";
 import { Button } from "@/components/ui";
 
-// Every item here downloads a file the API actually produced. Nothing is
-// offered before it works — a button that opens "coming soon" is worse than no
-// button, and a report is judged by whether the file it promises arrives.
-
 type Fmt = "pdf" | "xlsx" | "csv";
 
 export default function ExportMenu({ reportId, query, disabled }: {
   reportId: string;
-  /** The same query string the view was loaded with, so the file matches the screen. */
   query: string;
   disabled?: boolean;
 }) {
@@ -48,7 +43,7 @@ export default function ExportMenu({ reportId, query, disabled }: {
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>
           <DropdownMenu.Content align="end" sideOffset={6}
-            className="z-50 w-[260px] rounded-xl border border-line bg-paper p-1.5 shadow-[var(--shadow-lift)]">
+            className="idrak-menu z-50 w-[260px] rounded-2xl border border-line bg-[#FFFCF7] p-1.5 shadow-[var(--shadow-lift)]">
             <Item icon={<FileText size={15} />} onSelect={() => go("pdf")}
               title={tx("PDF", "PDF")}
               hint={tx("Printable, with the period and filters on it", "جاهز للطباعة، مع الفترة والفلاتر")} />
@@ -72,7 +67,7 @@ export default function ExportMenu({ reportId, query, disabled }: {
 function Item({ icon, title, hint, onSelect }: { icon: React.ReactNode; title: string; hint: string; onSelect: () => void }) {
   return (
     <DropdownMenu.Item onSelect={onSelect}
-      className="flex cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 outline-none hover:bg-sand">
+      className="flex cursor-pointer items-start gap-2.5 rounded-xl px-2.5 py-2 outline-none data-[highlighted]:bg-sand">
       <span className="mt-0.5 text-ink-3">{icon}</span>
       <span className="min-w-0">
         <span className="block text-[13.5px] text-ink">{title}</span>

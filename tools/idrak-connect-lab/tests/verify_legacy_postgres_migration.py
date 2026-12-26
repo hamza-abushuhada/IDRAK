@@ -1,9 +1,3 @@
-"""Applies the multi-shop migration to a Lab DB that holds PRE-multi-shop data.
-
-Requires IDRAK_LAB_TEST_DATABASE_URL (localhost idrak_lab_test_* only) and
-IDRAK_LAB_LEGACY_SCHEMA_SQL (path to the previous serverless_schema.sql). The
-database must be new/empty. Verifies data preserved, idempotence and isolation.
-"""
 import os
 import secrets
 import sys
@@ -26,7 +20,7 @@ def main():
     lab = pg.lab
     with psycopg.connect(url) as c:
         assert c.execute("SELECT count(*) FROM information_schema.tables WHERE table_schema='idrak_lab_source'").fetchone()[0] == 0, 'use an empty DB'
-        c.execute(old)  # previous release layout
+        c.execute(old)
         for r in lab.SEED_PRODUCTS:
             c.execute('INSERT INTO idrak_lab_source.products VALUES(%s,%s,%s,%s,%s,%s)', r)
         c.execute("UPDATE idrak_lab_source.products SET stock=44 WHERE sku='BRG-001'")
@@ -40,7 +34,7 @@ def main():
         c.execute("INSERT INTO idrak_lab_receiver.synced_orders VALUES('idrak-lab-pos','POS-000001','pos','completed',4250,1,'t')")
         c.execute("INSERT INTO idrak_lab_receiver.synced_inventory VALUES('idrak-lab-pos','BRG-001',44,2,'t')")
     pg.initialize()
-    pg.initialize()  # idempotent
+    pg.initialize()
     legacy = lab.LEGACY_SHOP
     with psycopg.connect(url) as c:
         q = lambda sql: c.execute(sql).fetchall()
@@ -50,13 +44,13 @@ def main():
         assert q("SELECT count(*) FROM idrak_lab_source.order_items WHERE shop_id='%s'" % legacy) == [(2,)]
         assert q("SELECT shop_id,count(*) FROM idrak_lab_receiver.synced_orders GROUP BY 1") == [(legacy, 1)]
         assert q("SELECT count(*) FROM idrak_lab_receiver.received_events WHERE shop_id='%s'" % legacy) == [(1,)]
-        assert q("SELECT count(*) FROM idrak_lab_source.products") == [(len(lab.SEED_PRODUCTS),)]  # no duplicate seeding
+        assert q("SELECT count(*) FROM idrak_lab_source.products") == [(len(lab.SEED_PRODUCTS),)]
     lab.connect = pg.connect
     shop = lab.create_shop('B')['shop_id']
     from unittest.mock import patch
     with patch.object(lab, 'flush_events', lambda *a, **k: None):
         assert lab.create_order(shop, 'pos', {'items': [{'sku': 'BRG-001', 'quantity': 1}]})['order_id'] == 'POS-000001'
-        assert lab.create_order(legacy, 'pos', {'items': [{'sku': 'BRG-001', 'quantity': 1}]})['order_id'] == 'POS-000003'  # sequence continues
+        assert lab.create_order(legacy, 'pos', {'items': [{'sku': 'BRG-001', 'quantity': 1}]})['order_id'] == 'POS-000003'
     assert {p['sku']: p['stock'] for p in lab.source_get(legacy, '/api/products', {})['products']}['BRG-001'] == 43
     assert {p['sku']: p['stock'] for p in lab.source_get(shop, '/api/products', {})['products']}['BRG-001'] == 59
     assert len(lab.source_get(shop, '/api/orders', {})['orders']) == 1

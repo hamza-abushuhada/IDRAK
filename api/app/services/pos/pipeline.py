@@ -1,22 +1,3 @@
-"""خطّ مزامنة POS — الطبقة التي تلمس قاعدة البيانات.
-
-يأخذ أحداث الموصّل (model.Event)، يطبّعها إلى جداول الأعمال القانونية
-(sales / sale_items / products / inventory_levels) بشكل idempotent، ضمن
-معاملة واحدة لكل مهمّة، مع تسجيل كامل في pos_sync_jobs / pos_source_records /
-pos_sync_errors.
-
-مبادئ لا تُخرَق:
-- عزل المستأجر: كل استعلام مقيّد بـ org_id المأخوذ من الاتصال فقط.
-- idempotency: الحدث نفسه (بصمة متطابقة) لا يُنتج بيعاً/حركة مكرّرة.
-- سلامة المعاملة: ترويسة الفاتورة وبنودها تُكتب معاً أو لا تُكتب.
-- خارج الترتيب: الحدث الأقدم من المخزَّن يُتجاهَل (آخر إصدار يفوز).
-- فشل آمن: الحدث الفاسد يُسجَّل في pos_sync_errors ويُعاد، والباقي يكمل.
-
-ملاحظة المخزون: حركات المخزون تُطبَّق مرّة واحدة لكل external_id (idempotent)؛
-تحديث حركة مخزون سابقة يُسجَّل كـ skipped بدل إعادة تطبيق الفرق — اختيار
-محافظ يتفادى أي ازدواج في حسابات المخزون القائمة (موثَّق في docs).
-"""
-
 from __future__ import annotations
 
 import datetime as dt
@@ -34,11 +15,8 @@ from .. import branches
 from . import adapter, dedup, identity, model, sync_logic, registry
 
 AMMAN = model.AMMAN
-# Seconds a queued pass may spend reading before it hands back a checkpoint. Well
-# inside the worker's lease, with the rest left for writing what was read.
 READ_BUDGET = 45
 
-# قناة البيع الافتراضية لكل مزوّد (تُكتب في sales.channel للتحليلات الموحّدة).
 _DEFAULT_CHANNEL = {"demo": "in_store", "lab_pos": "in_store", "lab_web": "online"}
 
 
@@ -47,16 +25,11 @@ def _default_channel(provider_code: str) -> str:
 
 
 def _seed_for(identity: str) -> int:
-    """بذرة حتميّة لهوية المصدر (مؤسسة+حساب) — لا للـ connection_id — حتى تبقى
-    بيانات الموصّل التجريبي ثابتة تماماً عبر قطع الاتصال وإعادته."""
     digest = hashlib.sha256((identity or "0").encode("utf-8")).hexdigest()
     return int(digest[:12], 16)
 
 
 def build_adapter(connection: dict, org_id: str, now: dt.datetime | None = None):
-    """يُنشئ موصّلاً منفَّذاً للاتصال، أو يرفع ValueError إن كان المزوّد غير منفَّذ.
-    البذرة التجريبية مشتقّة من (org_id + account_ref) لا من connection_id، فتبقى
-    البيانات ثابتة عند إعادة الربط."""
     code = connection["provider_code"]
     cls = registry.get_adapter_class(code)
     if cls is None:
@@ -76,14 +49,11 @@ def build_adapter(connection: dict, org_id: str, now: dt.datetime | None = None)
                 origin = lab_origin()
             except ValueError:
                 raise ValueError('Lab origin is not configured') from None
-            # Credentials are only ever sent to the Lab that issued them. If the
-            # configured origin changed since pairing, stop and require re-pairing.
             if cfg.get('base_url') != origin:
                 raise ValueError('Paired Lab origin changed; pair the shop again')
             return cls(base_url=origin, secret=credentials['webhook_secret'],
                        account_ref=connection['account_ref'], authorization='Bearer ' + credentials['token'],
                        branch=cfg.get('branch_name') or ('Lab ' + connection['account_ref']))
-        # السرّ يُقرأ من البيئة (لا يُخزَّن في config/قاعدة): نفس سرّ المختبر المحلّي.
         secret = os.environ.get("IDRAK_LAB_WEBHOOK_SECRET") or lab.DEFAULT_SECRET
         authorization = None
         if os.environ.get("IDRAK_ENVIRONMENT") == "staging":
@@ -92,8 +62,6 @@ def build_adapter(connection: dict, org_id: str, now: dt.datetime | None = None)
             if password:
                 import base64
                 authorization = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
-        # Server-side allowlist for unpaired Lab connections: never trust the
-        # stored URL (SSRF). Only loopback (local dev) or the active Lab origin.
         from .pairing import legacy_lab_base_url
         base_url = legacy_lab_base_url(cfg.get("base_url"))
         return cls(base_url=base_url,
@@ -123,7 +91,6 @@ async def _adapter_for(connection, org_id):
         from . import woocommerce, woocommerce_auth
         creds = await woocommerce_auth.credentials(connection, org_id)
         cfg = connection.get('config') or {}
-        # The address is where the store is today; account_ref is who it is.
         return woocommerce.WooCommerceAdapter(cfg.get('origin') or creds['origin'],
                                              creds['consumer_key'], creds['consumer_secret'], cfg,
                                              store_id=connection['account_ref'],
@@ -132,7 +99,6 @@ async def _adapter_for(connection, org_id):
         from . import store_key
         from .adapter import SourceTemporaryError
         if not store_key.available_for(org_id):
-            # Kill switch: nothing is fetched or changed; the cursor stays where it is.
             raise SourceTemporaryError('Online store syncing is paused for this business')
         creds = await store_key.load_credentials(connection, org_id)
         return store_key.LabStoreKeyAdapter(creds, branch=(connection.get('config') or {}).get('branch_name') or ('Lab ' + connection['account_ref']))
@@ -143,19 +109,10 @@ async def _adapter_for(connection, org_id):
 
 
 def _lab_shop(cfg) -> bool:
-    """A Lab shop linked with its owner's consent: by approval (paired) or by store API key."""
     return bool(cfg.get('paired_lab') or cfg.get('store_api_key'))
 
 
 async def _lock_paired_source(c, connection, org_id):
-    # A worker, a webhook and a manual pull can overlap. Serialize the
-    # read/decide/write sequence even when a source record does not exist yet.
-    #
-    # The business first, then the source. Two systems of one business write the
-    # same products and the same shelves, each in the order its own source lists
-    # them, and two passes locking the same rows in opposite orders is a deadlock:
-    # PostgreSQL cancels one of them. Reading from the source happens before this
-    # and stays parallel; only the short write takes turns.
     await c.execute('SELECT pg_advisory_xact_lock(hashtext($1))', f"pos-books:{org_id}")
     if _lab_shop(connection.get('config') or {}):
         lock_key = f"lab-events:{org_id}"
@@ -181,23 +138,15 @@ async def _resolve_employee(c, org_id: str, branch_id, name: str | None, cache: 
     return eid
 
 
-# --------------------------------------------------------------------------
-# حركة المخزون: مصدر واحد للتحريك (upsert آمن على inventory_levels).
-# البيع المكتمل يُنقِص المخزون، المرتجع يزيده. عند تحديث فاتورة سابقة يُعكَس
-# أثرها القديم أولاً ثم يُطبَّق الجديد — فلا ازدواج. التكرار الحرفيّ لا يصل هنا
-# (يُتخطّى كـ idempotent قبلها)، فيبقى الحساب صحيحاً عبر إعادة المزامنة.
-# --------------------------------------------------------------------------
 def _sale_sign(status: str) -> Decimal:
     if status == "completed":
-        return Decimal("-1")   # بيع: يخرج من المخزون
+        return Decimal("-1")
     if status == "returned":
-        return Decimal("1")    # مرتجع: يعود للمخزون
-    return Decimal("0")        # void: لا أثر مباشر (يُعالَج بالعكس عند الإلغاء)
+        return Decimal("1")
+    return Decimal("0")
 
 
 async def _move_inventory(c, org_id: str, branch_id, product_id, delta: Decimal):
-    """يحرّك رصيد صنف في فرع بالدلتا (upsert آمن) ويُعيد معرّف صفّ
-    inventory_levels — معرّف داخليّ صالح لخريطة المصدر."""
     if not branch_id or not product_id or delta == 0:
         return None
     return await c.fetchval(
@@ -210,12 +159,6 @@ async def _move_inventory(c, org_id: str, branch_id, product_id, delta: Decimal)
 
 
 async def inventory_authority(c, org_id: str, branch_id) -> str | None:
-    """Which connection, if any, owns this branch's stock (T4.2).
-
-    None means no owner has been declared, which is how every connection has
-    always behaved and keeps behaving: it writes. Once an owner names an
-    authority, every other source becomes an observer for that branch.
-    """
     if not branch_id:
         return None
     row = await c.fetchval(
@@ -226,11 +169,6 @@ async def inventory_authority(c, org_id: str, branch_id) -> str | None:
 
 async def _observe_inventory(c, org_id: str, connection_id: str, branch_id, product_id,
                              quantity: Decimal, snapshot_at=None) -> None:
-    """Keep a non-authoritative balance for comparison, out of the stock of record.
-
-    The owner can see what the other system thinks without it moving a number any
-    report reads: nothing joins this table to money, and it holds a quantity only.
-    """
     await c.execute(
         """insert into pos_inventory_observed(org_id,branch_id,product_id,connection_id,
                                               quantity,snapshot_at,updated_at)
@@ -243,13 +181,6 @@ async def _observe_inventory(c, org_id: str, connection_id: str, branch_id, prod
 
 async def _set_inventory(c, org_id: str, branch_id, product_id, quantity: Decimal,
                         snapshot_at=None):
-    """يضبط رصيد صنف إلى قيمة مطلقة (للمصادر التي ترسل on_hand مطلقاً، كالمختبر).
-    يُعيد معرّف صفّ inventory_levels.
-
-    snapshot_at is the moment the source states the balance was true, on its own
-    clock. It only moves forward, so a late-arriving older balance cannot make the
-    level look fresher than it is.
-    """
     if not branch_id or not product_id:
         return None
     return await c.fetchval(
@@ -263,15 +194,6 @@ async def _set_inventory(c, org_id: str, branch_id, product_id, quantity: Decima
 
 
 async def _superseded_by_snapshot(c, org_id: str, branch_id, product_id, sold_at) -> bool:
-    """Is this sale already inside the balance the source last stated?
-
-    A source that reports balances (Loyverse `in_stock`) states the stock as it
-    stood at a given moment. A receipt that happened at or before that moment is
-    already counted in it, so moving the level again would reduce stock twice. Both
-    timestamps are the source's own and documented as UTC, so the comparison is a
-    real ordering, not an assumption — but it is only as good as the source's
-    clock, and it says nothing about a sale that happened after the balance.
-    """
     if not branch_id or not product_id or sold_at is None:
         return False
     return bool(await c.fetchval(
@@ -293,7 +215,6 @@ async def _apply_sale_inventory(c, org_id: str, branch_id, status: str,
 
 
 async def _reverse_prior_sale_inventory(c, org_id: str, sale_id: str) -> None:
-    """يعكس أثر فاتورة سابقة على المخزون قبل حذفها/تحديثها/إلغائها."""
     prior = await c.fetchrow(
         "select branch_id, status, sold_at, pos_connection_id from sales where id=$1 and org_id=$2",
         sale_id, org_id)
@@ -301,33 +222,20 @@ async def _reverse_prior_sale_inventory(c, org_id: str, sale_id: str) -> None:
         return
     owner = await inventory_authority(c, org_id, prior["branch_id"])
     if owner and str(prior["pos_connection_id"] or "") != owner:
-        # This sale never moved the stock, so there is nothing to give back.
         return
     sign = _sale_sign(prior["status"])
     if sign == 0:
         return
     items = await c.fetch("select product_id, quantity from sale_items where sale_id=$1 and org_id=$2", sale_id, org_id)
     for it in items:
-        # The same rule in reverse: a balance stated after this sale replaced the
-        # level outright, so there is nothing of this sale's left to give back.
         if await _superseded_by_snapshot(c, org_id, prior["branch_id"], it["product_id"], prior["sold_at"]):
             continue
         await _move_inventory(c, org_id, prior["branch_id"], it["product_id"], -sign * Decimal(it["quantity"]))
 
 
-# --------------------------------------------------------------------------
-# apply: كتابة السجلّ القانوني لحدث واحد (داخل المعاملة).
-# --------------------------------------------------------------------------
 async def _apply_sale(c, org_id: str, connection_id: str, ev: "model.Event",
                       prev_internal_id: str | None, resolver: identity.Resolver,
                       channel: str | None = None, adjust_inventory: bool = True) -> str:
-    """يُدرج/يعيد إدراج فاتورة وبنودها ذرّيّاً. عند التحديث يعكس أثر المخزون
-    القديم ويحذف النسخة السابقة (cascade على البنود) ثم يعيد البناء ويطبّق أثر
-    المخزون الجديد — فلا بنود قديمة ولا ازدواج في المخزون.
-
-    channel: قناة البيع (in_store/online/other) تُكتب في sales.channel للتحليلات.
-    adjust_inventory: إذا كان المصدر يرسل أرصدة مخزون صريحة (كالمختبر) نضبطه False
-    فلا يُحتسب نقص المخزون مرّتين."""
     sale: model.Sale = ev.payload
     if prev_internal_id:
         if adjust_inventory:
@@ -336,13 +244,8 @@ async def _apply_sale(c, org_id: str, connection_id: str, ev: "model.Event",
             "delete from sales where id=$1 and org_id=$2 and pos_connection_id is not null",
             prev_internal_id, org_id)
         if removed == "DELETE 0":
-            # The row is Excel-owned or already gone. Replacing it is refused
-            # rather than inserting a second sale beside it (rules 8 and 15).
             raise identity.Conflict("sale", "excel_owned_sale", ev.external_id)
     branch_id = await resolver.branch(c, sale)
-    # Attribution follows the cashier name the source gives, scoped to this
-    # organization and the resolved branch. A source that names nobody leaves
-    # the sale unattributed rather than guessing.
     emp_id = await _resolve_employee(c, org_id, branch_id, sale.cashier, resolver.cache)
     cust_id = await resolver.customer(c, sale)
     sold_at = model._to_utc(sale.occurred_at)
@@ -358,16 +261,10 @@ async def _apply_sale(c, org_id: str, connection_id: str, ev: "model.Event",
         model.q3(sale.shipping), model.q3(sale.fees), model.q3(sale.charges_tax))
     item_recs, inv_lines = [], []
     for line in sale.lines:
-        # A source that states no cost states none for the catalogue either: passing
-        # this line's placeholder zero as the product's cost would write a cost the
-        # merchant never gave, which is the one thing the policy forbids outright.
         line_cost = line.unit_cost if getattr(line, "cost_known", True) else None
         pid = await resolver.product(c, line.product, price=line.unit_price, cost=line_cost)
         item_recs.append((uuid.uuid4(), org_id, sid, pid, line.quantity, line.unit_price,
                           line.unit_cost, line.discount, line.line_total(),
-                          # What the source actually told us. A cost of zero beside
-                          # cost_known=false is a placeholder for a column that
-                          # cannot be null — never a claim that the goods were free.
                           bool(getattr(line, "cost_known", True))))
         inv_lines.append((pid, line.quantity))
     if item_recs:
@@ -380,21 +277,10 @@ async def _apply_sale(c, org_id: str, connection_id: str, ev: "model.Event",
         owner = await inventory_authority(c, org_id, branch_id)
         if not owner or owner == str(connection_id):
             await _apply_sale_inventory(c, org_id, branch_id, status, inv_lines, sold_at)
-        # Otherwise the sale is recorded in full and the stock is left to the
-        # branch's authority: its next balance states the truth, and a delta from
-        # here would fight it. Revenue, taxes and quantities are unaffected.
     return str(sid)
 
 
 async def _record_payments(c, org_id: str, connection_id: str, sale_id, sale: "model.Sale") -> None:
-    """Keep every tender the source reported for this sale (T2.3).
-
-    The sale row keeps one payment_method, as the financial model always has; this
-    is the record of the parts, so a split payment is not reduced to its largest
-    half. Rows belong to the sale and go with it, so a replacement cannot leave a
-    second set behind and no amount is ever counted twice. Reference only: no
-    total, report or formula reads this table.
-    """
     if not sale.payments:
         return
     await c.executemany(
@@ -412,19 +298,15 @@ async def _apply_product(c, org_id: str, connection_id: str, ev: "model.Event", 
     pu: model.ProductUpdate = ev.payload
     pid = await resolver.product(c, pu.product, product_id=pu.external_id, price=pu.price, cost=pu.cost)
     if pu.cost is not None or pu.price is not None:
-        # A match may link to an Excel product or another source's catalogue.
-        # Only the owning connection may edit price or cost.
         await c.execute(
             """update products set cost=coalesce($4,cost), price=coalesce($5,price)
                where id=$1 and org_id=$2 and pos_connection_id=$3""",
             pid, org_id, connection_id, pu.cost, pu.price)
 
     def filed_as(names) -> bool:
-        """Was the last message this one, but for the category being one of these?"""
         return any(replace(ev, payload=replace(pu, product=replace(pu.product, category=n, also_in=()))).content_hash()
                    == prior_hash for n in names)
 
-    # The message names the product even where the reference does not.
     ref = pu.product if pu.product.external_id else replace(pu.product, external_id=pu.external_id)
     await resolver.categorize(c, pid, ref, filed_as=filed_as if prior_hash else None)
     return pid
@@ -432,17 +314,12 @@ async def _apply_product(c, org_id: str, connection_id: str, ev: "model.Event", 
 
 async def _apply_inventory(c, org_id: str, ev: "model.Event", resolver: identity.Resolver,
                            connection_id: str | None = None) -> str:
-    """حركة مخزون صريحة (رصيد افتتاحي أو تسوية). تحرّك الكمية بالدلتا على
-    inventory_levels الموجود؛ كل حركة لها external_id فريد فتُطبَّق مرّة واحدة
-    (idempotent عبر خريطة المصدر)."""
     mv: model.InventoryMovement = ev.payload
     branch_id = await resolver.branch(c, mv)
     pid = await resolver.product(c, mv.product)
     if connection_id:
         owner = await inventory_authority(c, org_id, branch_id)
         if owner and owner != str(connection_id):
-            # Not this branch's stock of record: kept for comparison, and the
-            # authoritative balance is left exactly as it stands (rules 5 and 6).
             await _observe_inventory(c, org_id, connection_id, branch_id, pid,
                                      Decimal(mv.delta), model._to_utc(mv.occurred_at))
             return ""
@@ -454,38 +331,24 @@ async def _apply_inventory(c, org_id: str, ev: "model.Event", resolver: identity
     return str(inv_id) if inv_id else ""
 
 
-# What the database says when it could not do the work now, whatever the work was.
 TRANSIENT = (asyncpg.DeadlockDetectedError, asyncpg.SerializationError, asyncpg.LockNotAvailableError,
              asyncpg.QueryCanceledError, asyncpg.PostgresConnectionError,
              asyncpg.InsufficientResourcesError, asyncpg.OperatorInterventionError, TimeoutError, OSError)
 
 
-# --------------------------------------------------------------------------
-# معالجة حدث واحد (داخل المعاملة) — مشتركة بين المزامنة بالسحب والـ webhook.
-# --------------------------------------------------------------------------
 async def _process_event(c, p: dict, ev: "model.Event", counts, job_id) -> None:
     org_id, connection_id = p["org_id"], p["connection_id"]
     if ev.type == model.EVENT_SALE and sales_blocked(p["provider_code"]):
-        # Counted as skipped and left in no table: nothing financial is written,
-        # and no source record is kept either, so once the policy is settled the
-        # same order imports as new rather than as an unexplained duplicate.
         counts.record(sync_logic.SKIP_DUPLICATE)
         return
     if p.get('paired_lab') and ev.type == model.EVENT_INVENTORY:
-        # POS/web inventory share the Lab's global source_sequence. One identity
-        # per shop/SKU prevents an older channel from overwriting newer stock.
         p = {**p, 'provider_code': 'lab_inventory'}
     try:
         ev.validate()
-        # A failed line must roll back the whole receipt, including any
-        # earlier links, sale replacement and associated inventory reversal.
         async with c.transaction():
             action = await _persist_event(c, p, ev)
         counts.record(action)
     except TRANSIENT:
-        # The database was busy; the record is fine. Filing this as the record's
-        # own failure moved the checkpoint past stock and sales that were never
-        # written. The whole window rolls back instead, and the queue retries it.
         raise
     except Exception as exc:
         p["resolver"].cache.clear()
@@ -494,8 +357,6 @@ async def _process_event(c, p: dict, ev: "model.Event", counts, job_id) -> None:
             counts.record(sync_logic.SKIP_DUPLICATE)
             return
         if await _already_reported(c, p, ev, message):
-            # Tried again and still waiting for the same answer. The shop has been
-            # told once; the pass that asked again did not fail because of it.
             counts.record(sync_logic.SKIP_DUPLICATE)
         else:
             counts.failed += 1
@@ -518,32 +379,12 @@ async def _already_reported(c, p: dict, ev: "model.Event", message: str) -> bool
 
 
 async def _already_answered(c, p: dict, ev: "model.Event", reason: str) -> bool:
-    """Did the owner already look at this very question and set it aside?
-
-    The last few minutes are re-read on every pass, so without this a record the
-    owner chose to leave out came back as a fresh question minutes later.
-    """
     return bool(await c.fetchval(
         """select 1 from pos_conflicts where org_id=$1 and connection_id=$2 and event_type=$3
              and external_id=$4 and reason=$5 and status='dismissed' limit 1""",
         p["org_id"], p["connection_id"], ev.type, ev.external_id, reason))
 
 
-# --------------------------------------------------------------------------
-# Sources whose sales may not be written.
-# --------------------------------------------------------------------------
-# A WooCommerce shop may state no cost of goods. Between Batch 6 and Batch 7 that held
-# its sales back entirely, because `sale_items.unit_cost` is not null and gross
-# profit is computed from it, so there was nowhere to say "we were not told".
-# There is now: `sale_items.cost_known` (migration 024), written from the line
-# itself. An online sale therefore imports with its revenue, quantities and taxes
-# intact and its cost marked unknown, and every report that shows profit says how
-# much of it is uncovered — rather than a sale being withheld from the owner
-# altogether, which served nobody.
-#
-# The list stays, empty, because it is the chokepoint: it sits where pull, webhook
-# and reconciliation recovery all meet, so holding a future source back is one
-# line here rather than a guard at every caller.
 SALES_BLOCKED: tuple[str, ...] = ()
 SALES_BLOCKED_REASON = "cost_policy_pending"
 
@@ -553,21 +394,6 @@ def sales_blocked(provider_code: str) -> bool:
 
 
 async def _retire_settled_error(c, org_id, connection_id, event_type, external_id) -> None:
-    """Retire an error for a record this pass just found already correct.
-
-    An error asks a merchant to act. Once the record it was raised against is
-    stored and byte-for-byte current, there is nothing left to act on, and an
-    error nobody can clear is not harmless: open_errors holds the whole
-    connection at "update delayed", so the screen reports a fault the shop
-    cannot find. The apply path clears the error it wrote, but a record that is
-    already correct is skipped before it ever reaches that line -- which is how
-    two Loyverse receipts sat in error for a day after being imported correctly,
-    once each, into the right branch.
-
-    A conflict is deliberately not cleared, and its presence stops the error
-    clearing too: a conflict is a question for a person, and answering it
-    quietly would be worse than leaving it open.
-    """
     await c.execute(
         """update pos_sync_errors e set status='resolved', resolved_at=now()
             where e.org_id=$1 and e.connection_id=$2 and e.event_type=$3
@@ -581,7 +407,6 @@ async def _retire_settled_error(c, org_id, connection_id, event_type, external_i
 async def _persist_event(c, p: dict, ev: model.Event) -> str:
     org_id, connection_id = p["org_id"], p["connection_id"]
     chash = ev.content_hash()
-    # The source account and entity are stable across reconnects and voids.
     ent = ev.entity()
     existing = await c.fetchrow(
         "select id, connection_id, entity, internal_id, content_hash, source_version"
@@ -592,8 +417,6 @@ async def _persist_event(c, p: dict, ev: model.Event) -> str:
     action = sync_logic.decide(prior, chash, ev.version_key())
     if (action == sync_logic.UPDATE and p["provider_code"] == "loyverse"
             and prior.content_hash == ev.content_hash(legacy_receipt=True)):
-        # Do not rewrite previously imported sales just because the adapter
-        # now carries identifiers that the original receipt hash omitted.
         action = sync_logic.SKIP_DUPLICATE
     if action in (sync_logic.SKIP_DUPLICATE, sync_logic.SKIP_STALE):
         if existing and str(existing["connection_id"]) != connection_id:
@@ -605,19 +428,12 @@ async def _persist_event(c, p: dict, ev: model.Event) -> str:
     if prev_internal and ent == "sales":
         owner = await c.fetchval(
             "select pos_connection_id from sales where id=$1 and org_id=$2 for update", prev_internal, org_id)
-        # Data-safety rules 8 and 15: an Excel-imported sale has no owning
-        # connection, and a sale owned by another connection is not ours to
-        # rewrite. Either way the event is reviewed, never applied.
         if owner is None:
             raise identity.Conflict("sale", "excel_owned_sale", ev.external_id)
         if owner != existing["connection_id"]:
             raise identity.Conflict("sale", "invalid_sale_owner", ev.external_id)
     near_match = ""
     if ev.type in (model.EVENT_SALE, model.EVENT_REFUND):
-        # Cross-source identity (T4.1), and only where the owner has declared that
-        # these systems share orders. Asked BEFORE the sale is written, so a proven
-        # duplicate links to the sale that already exists rather than creating a
-        # second one and taking it back.
         if ev.type == model.EVENT_SALE and not prev_internal and dedup.enabled(p.get("config")):
             linked = await _linked_duplicate(c, p, ev)
             if linked:
@@ -633,7 +449,6 @@ async def _persist_event(c, p: dict, ev: model.Event) -> str:
         if prev_internal:
             if p["adjust_inv"]:
                 await _reverse_prior_sale_inventory(c, org_id, prev_internal)
-            # Voiding is a write to sales too: only a connection-owned sale.
             await c.execute(
                 """update sales set status='void', pos_connection_id=$3
                    where id=$1 and org_id=$2 and pos_connection_id is not null""",
@@ -651,32 +466,16 @@ async def _persist_event(c, p: dict, ev: model.Event) -> str:
         """update pos_conflicts set status='resolved', resolved_at=now()
            where org_id=$1 and connection_id=$2 and event_type=$3 and external_id=$4 and status='open'""",
         org_id, connection_id, ev.type, ev.external_id)
-    # And the error it was recorded under. The two are written together when an
-    # event fails, so they have to clear together when it stops failing: a stock
-    # balance that arrived before its product left an unmatched-product error
-    # behind, and an error nobody can act on any more held the whole shop at
-    # "update delayed" for good, long after the next pass had put it right.
     await c.execute(
         """update pos_sync_errors set status='resolved', resolved_at=now()
            where org_id=$1 and connection_id=$2 and event_type=$3 and external_id=$4 and status='open'""",
         org_id, connection_id, ev.type, ev.external_id)
-    # After the clearing above, not before it: this event imported cleanly, so the
-    # question it raises is not "did this fail" but "are these two the same sale",
-    # and that one stays open until a human answers it.
     if near_match:
         await _flag_near_match(c, p, ev, near_match)
     return action
 
 
 async def _linked_duplicate(c, p: dict, ev: "model.Event") -> str | None:
-    """Has another source already claimed this sale? Then it is theirs.
-
-    The first source to claim a fingerprint owns the sale. This one is recorded as
-    a linked duplicate — its source record points at the existing sale, so the
-    event is accounted for, is idempotent on replay, and adds no revenue. The link
-    is written to the conflict log as already resolved, so the owner can see what
-    was joined and to what rather than having to trust that nothing was lost.
-    """
     sale: model.Sale = ev.payload
     org_id, connection_id = p["org_id"], p["connection_id"]
     for fingerprint, strength, evidence in dedup.fingerprints(sale, p.get("config")):
@@ -689,7 +488,7 @@ async def _linked_duplicate(c, p: dict, ev: "model.Event") -> str | None:
         still_there = await c.fetchval(
             "select invoice_number from sales where id=$1 and org_id=$2", sale_id, org_id)
         if still_there is None:
-            continue        # the sale it pointed at is gone; this one is not a duplicate
+            continue
         await c.execute(
             """insert into pos_conflicts(org_id, connection_id, event_type, external_id, kind,
                                          reference_id, reason, details, status, resolved_at)
@@ -702,13 +501,6 @@ async def _linked_duplicate(c, p: dict, ev: "model.Event") -> str | None:
 
 
 async def _claim_identity(c, p: dict, ev: "model.Event", sale_id: str) -> None:
-    """Record this sale's cross-source identity, or refuse the sale as a duplicate.
-
-    Called only once the owner has declared that these systems share orders. The
-    first source to claim a fingerprint owns the sale; a second claim is a linked
-    duplicate and is not a sale at all. A near match is never merged — it is put
-    in front of a human and both sales stand.
-    """
     sale: model.Sale = ev.payload
     org_id, connection_id = p["org_id"], p["connection_id"]
     cfg = p.get("config") or {}
@@ -717,9 +509,6 @@ async def _claim_identity(c, p: dict, ev: "model.Event", sale_id: str) -> None:
             """select sale_id, source_connection_id from pos_sale_identity
                where org_id=$1 and fingerprint=$2 for update""", org_id, fingerprint)
         if existing:
-            # Either our own earlier claim re-read in a later window, or another
-            # source's — and another source's was already linked above, before any
-            # sale was written, so there is nothing to take back here.
             continue
         await c.execute(
             """insert into pos_sale_identity(org_id,fingerprint,sale_id,source_connection_id,evidence)
@@ -728,13 +517,6 @@ async def _claim_identity(c, p: dict, ev: "model.Event", sale_id: str) -> None:
 
 
 async def _flag_near_match(c, p: dict, ev: "model.Event", sale_id: str) -> None:
-    """Bring a pair that looks related but is not provably one sale to review.
-
-    Same money, same moment, another source — and anything but the same items or
-    the same customer. That is not evidence enough to merge, so both sales are
-    kept and the owner is asked. Written after the sale, so the conflict points at
-    something they can open.
-    """
     sale: model.Sale = ev.payload
     org_id, connection_id = p["org_id"], p["connection_id"]
     rows = await c.fetch(
@@ -775,15 +557,7 @@ def _proc_ctx(connection: dict, org_id: str, *, catalogue: bool = False) -> dict
             "resolver": identity.Resolver(org_id, connection, catalogue=catalogue)}
 
 
-# --------------------------------------------------------------------------
-# المنسّق: تشغيل مزامنة كاملة لاتصال واحد.
-# --------------------------------------------------------------------------
 async def _retryable(org_id: str, connection: dict) -> list[str]:
-    """The sales of this connection that failed and that nobody has set aside.
-
-    A record that fails is reported and the checkpoint moves on, so a sale naming
-    a product IDRAK had not read yet stayed out for good once the product arrived.
-    """
     if connection["provider_code"] not in ("woocommerce", "loyverse"):
         return []
     rows = await db.fetch(
@@ -801,8 +575,6 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
                    trigger: str = "manual", initial: bool = False) -> dict:
     connection_id = str(connection["id"])
     if sales_blocked(connection["provider_code"]):
-        # Refused before a single request is made, so a blocked source spends
-        # neither the merchant's bandwidth nor a worker's lease.
         return {"job_id": None, "status": "skipped", "imported": 0, "updated": 0,
                 "skipped": 0, "failed": 0, "error": SALES_BLOCKED_REASON}
     pctx = _proc_ctx(connection, org_id)
@@ -822,16 +594,8 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
                                 retry=[*(connection.get("_named") or []), *await _retryable(org_id, connection)])
             events, next_cursor = await anyio.to_thread.run_sync(lambda: adp.fetch_changes(ac))
     except (SourceAuthError, SourceTemporaryError) as exc:
-        # Source refused or was unavailable: nothing imported, cursor NOT advanced.
-        # Revoked/expired access needs the owner to reconnect; temporary errors retry next run.
         revoked = isinstance(exc, SourceAuthError)
         error = "reconnect_required" if revoked else "temporarily_unavailable"
-        # The job row keeps the source's own words, which is what support needs to
-        # read. The connection keeps the canonical code, because that is what the
-        # client-facing state is derived from: a revoked key has to reach
-        # coverage.RECONNECT_ERRORS and offer the owner a way back in, whether the
-        # pass came off the durable queue or ran in process. Writing the sentence
-        # there instead left a dead connection reading merely "update delayed".
         message = error if queued else str(exc)[:200]
         async with db.transaction() as c:
             await jobs.check_lease(c, connection)
@@ -839,7 +603,6 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
                 """insert into pos_sync_jobs(org_id,connection_id,trigger,status,cursor_before,error,finished_at)
                    values($1,$2,$3,'failed',$4,$5,now()) returning id""",
                 org_id, connection_id, "initial" if initial else trigger, ctx_cursor, message)
-            # The worker marks a revoked account and terminates its lease atomically.
             if not (queued and revoked):
                 await c.execute(
                     """update pos_connections set
@@ -849,7 +612,6 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
         return {"job_id": str(job_id), "status": "failed", "imported": 0, "updated": 0, "skipped": 0, "failed": 0,
                 "error": error}
 
-    # استطلاع تلقائي بلا جديد: نلمس آخر مزامنة ونخرج بلا مهمّة فارغة في السجلّ.
     if not events and trigger in ("scheduled", "webhook") and not initial and not queued:
         await db.execute(
             "update pos_connections set last_sync_at=now(), last_success_at=now(), last_error=null, "
@@ -861,7 +623,6 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
     if connection["provider_code"] == "woocommerce":
         events = await _changed_balances(org_id, connection, await known_withdrawals(org_id, connection, events))
     counts = sync_logic.SyncCounts()
-    # A window, its attempt history and its checkpoint commit or roll back together.
     async with db.transaction() as c:
         await jobs.check_lease(c, connection)
         await _lock_paired_source(c, connection, org_id)
@@ -889,7 +650,7 @@ async def run_sync(org_id: str, user_id: str | None, connection: dict,
             (f"{counts.failed} record(s) failed" if counts.failed else None), org_id, queued)
     await db.audit(org_id, user_id, "pos.sync", "pos_connection", connection_id,
                    {"job": str(job_id), "trigger": trigger, "initial": initial, **counts.as_dict()})
-    db.cache_clear()  # اللوحة/التقارير مخبّأة؛ البيع الجديد يجب أن يظهر فوراً
+    db.cache_clear()
     result = {"job_id": str(job_id), "status": status, **counts.as_dict()}
     if queued:
         result["has_more"] = getattr(adp, "has_more", False)
@@ -900,22 +661,12 @@ async def apply_events(org_id: str, connection: dict, events: list, *,
                        cursor_patch: dict | None = None, catalogue: bool = False,
                        audit: str = "pos.reconcile_recovery",
                        trigger: str = "scheduled") -> dict:
-    """Re-apply already-fetched events without moving the incremental cursor.
-
-    Reconciliation recovers a gap through exactly the sync path — the same lock,
-    the same identity resolver, the same source records — so a receipt that is
-    already stored and current is skipped rather than imported twice, and a stale
-    one is replaced rather than duplicated. The cursor belongs to the incremental
-    window alone and is never rewound here.
-    """
     connection_id = connection["id"]
     counts = sync_logic.SyncCounts()
     if not events and not cursor_patch:
         return {"job_id": None, "status": "success", **counts.as_dict()}
     from . import jobs
     if not events and trigger == "scheduled":
-        # Looked, and nothing had changed. Note when, without filling the shop's
-        # history with a line that says so every few minutes.
         async with db.transaction() as c:
             await jobs.check_lease(c, connection)
             await c.execute(
@@ -936,7 +687,6 @@ async def apply_events(org_id: str, connection: dict, events: list, *,
             await _process_event(c, pctx, ev, counts, job_id)
         status = counts.status()
         if cursor_patch:
-            # Only this stream's keys move; the receipt checkpoint is untouched.
             await c.execute(
                 """update pos_connections set cursor = coalesce(cursor,'{}'::jsonb) || $2::jsonb,
                           updated_at=now()
@@ -952,12 +702,8 @@ async def apply_events(org_id: str, connection: dict, events: list, *,
     return {"job_id": str(job_id), "status": status, **counts.as_dict()}
 
 
-# --------------------------------------------------------------------------
-# استقبال webhook موقّع: تحقّق التوقيع + حماية إعادة التشغيل (replay) +
-# idempotency ثم تطبيق الحدث الواحد عبر نفس المنطق المعزول بالمؤسسة.
-# --------------------------------------------------------------------------
 class WebhookRejected(Exception):
-    """توقيع webhook غير صالح — يُترجَم إلى 401 في الراوتر."""
+    pass
 
 
 async def run_webhook(org_id: str, user_id: str | None, connection: dict,
@@ -968,7 +714,6 @@ async def run_webhook(org_id: str, user_id: str | None, connection: dict,
         raise WebhookRejected("invalid webhook signature")
     connection_id = str(connection["id"])
     event_id = getattr(adp, "event_id_of", lambda b: "")(body)
-    # حماية إعادة التشغيل/التكرار على مستوى النقل: نفس event_id لا يُعالَج مرّتين.
     if event_id:
         seen = await db.fetchval(
             "select 1 from pos_webhook_deliveries where connection_id=$1 and event_id=$2", connection_id, event_id)
@@ -1008,13 +753,9 @@ async def run_webhook(org_id: str, user_id: str | None, connection: dict,
     return {"status": "accepted" if status != "failed" else "error", "event_id": event_id, **counts.as_dict()}
 
 
-# --------------------------------------------------------------------------
-# فحص اتصال حقيقي (قراءة فقط): الوصول، جلب عيّنة، صحّة التحويل، دعم webhook.
-# --------------------------------------------------------------------------
 async def test_connection(connection: dict, org_id: str) -> dict:
     checks: list[dict] = []
     if connection.get("status") == "disconnected":
-        # Never contact a source for a connection the owner disconnected.
         return {"ok": False, "checks": [{"name": "connection", "ok": False, "detail": "Connection is disconnected"}]}
     from .adapter import SourceAuthError, SourceTemporaryError
     try:
@@ -1027,14 +768,13 @@ async def test_connection(connection: dict, org_id: str) -> dict:
         from .adapter import AdapterContext
         import anyio
         ctx = AdapterContext(org_id=org_id, config=connection.get("config") or {}, cursor={})
-        # الجلب متزامن (urllib) — ننفّذه في خيط حتى لا نحجب حلقة الأحداث.
         if hasattr(adp, "probe"):
             sample = await anyio.to_thread.run_sync(adp.probe)
         else:
             sample, _ = await anyio.to_thread.run_sync(lambda: adp.fetch_changes(ctx))
         checks.append({"name": "reachable", "ok": True,
                        "detail": f"fetched {len(sample)} event(s) from source"})
-    except Exception as exc:  # شبكة/مصادقة/شكل بيانات
+    except Exception as exc:
         checks.append({"name": "reachable", "ok": False, "detail": str(exc)[:200]})
     if any(ch["name"] == "reachable" and ch["ok"] for ch in checks):
         bad = 0
@@ -1057,8 +797,6 @@ async def _record_error(c, org_id, connection_id, job_id, ev: "model.Event", mes
                    "payload": ev.payload.canonical() if hasattr(ev.payload, "canonical") else None}
     except Exception:
         payload = {"type": getattr(ev, "type", None), "external_id": getattr(ev, "external_id", None)}
-    # One record, one open error: a retry that fails again is the same problem
-    # seen again, and counting it twice told the shop it had more than it does.
     again = await c.fetchval(
         """update pos_sync_errors set payload=$5, error=$6, job_id=$7
            where id = (select id from pos_sync_errors
@@ -1076,9 +814,6 @@ async def _record_error(c, org_id, connection_id, job_id, ev: "model.Event", mes
 
 
 async def _adopt(c, org_id: str, connection_id: str, existing) -> None:
-    """تبنّي سجلّ مصدر قائم للاتصال الحالي: يعيد توجيه السجلّ والسطر الداخلي
-    إلى connection_id الجديد دون أي استيراد مكرّر (يُستخدم عند إعادة الربط أو
-    عند وجود اتصال ثانٍ لنفس الحساب)."""
     await c.execute("update pos_source_records set connection_id=$1 where id=$2 and org_id=$3",
                     connection_id, existing["id"], org_id)
     iid, ent = existing["internal_id"], existing["entity"]
@@ -1110,24 +845,12 @@ async def _upsert_source_record(c, org_id, connection_id, provider_code, account
 
 async def run_stream(org_id: str, connection: dict, stream: str,
                      trigger: str = "scheduled") -> dict:
-    """One catalogue or inventory pass (T2.2).
-
-    Permissions are read from the consent that was actually granted: a connection
-    authorized before the scopes widened is reported as needing re-consent and is
-    **not** called, so it keeps importing sales and spends none of the merchant's
-    request budget earning a 403. Events go through the ordinary event path, so a
-    replayed balance is a duplicate and a changed one an update — never a second
-    stock adjustment — and a catalogue change can only touch a product this
-    connection owns.
-    """
     import anyio
 
-    from . import jobs, loyverse_oauth  # noqa: F401 - jobs is imported by apply_events
+    from . import jobs, loyverse_oauth
     if stream not in ("catalog", "inventory"):
         raise ValueError("Unsupported stream")
     if connection["provider_code"] == "woocommerce":
-        # A product event carries a cost only when the shop keeps one, and only the
-        # connection that created the product may write it; a balance is a quantity.
         adp = await _adapter_for(connection, org_id)
         ctx = adapter.AdapterContext(org_id=org_id, config=connection.get("config") or {},
                                      cursor=connection.get("cursor") or {}, retry=connection.get("_named") or [])
@@ -1151,14 +874,11 @@ async def run_stream(org_id: str, connection: dict, stream: str,
     adp = await _adapter_for(connection, org_id)
     cursor = dict(connection.get("cursor") or {})
     if stream == "inventory" and await _balances_now_known(org_id, connection):
-        # Loyverse serves only balances that changed since the checkpoint, so one
-        # that failed is never offered again. Read them all once.
         cursor.pop("inventory_updated_at_min", None)
     ctx = adapter.AdapterContext(org_id=org_id, config=connection.get("config") or {}, cursor=cursor)
     fetch = adp.fetch_catalog if stream == "catalog" else adp.fetch_inventory
     events, cursor_patch = await anyio.to_thread.run_sync(lambda: fetch(ctx))
     if stream == "catalog":
-        # STORES_READ is a core scope, so the store list is always readable.
         await refresh_stores(org_id, connection, adp)
         if loyverse_oauth.capability_available(granted, "employees"):
             await _refresh_employees(org_id, connection, adp)
@@ -1169,7 +889,6 @@ async def run_stream(org_id: str, connection: dict, stream: str,
 
 
 async def _balances_now_known(org_id: str, connection: dict) -> bool:
-    """Is there a balance that failed for want of a product IDRAK now has?"""
     return bool(await db.fetchval(
         """select 1 from pos_sync_errors e
            join pos_entity_map m on m.org_id=e.org_id and m.connection_id=e.connection_id
@@ -1179,11 +898,6 @@ async def _balances_now_known(org_id: str, connection: dict) -> bool:
 
 
 async def known_withdrawals(org_id: str, connection: dict, events: list) -> list:
-    """Leave out orders that stopped being a sale before IDRAK ever held one.
-
-    A store lists every unpaid basket the same way it lists a sale put back on
-    hold. Only the second takes something out of the books.
-    """
     from . import woocommerce
     gone = [ev.external_id for ev in events if isinstance(ev, woocommerce.Withdrawn)]
     if not gone:
@@ -1196,13 +910,6 @@ async def known_withdrawals(org_id: str, connection: dict, events: list) -> list
 
 
 async def _changed_balances(org_id: str, connection: dict, events: list) -> list:
-    """Only the balances that differ from what IDRAK shows for that product.
-
-    A store states every balance on every pass, stamped with the moment it was
-    read, so each one looked new and was written again. Comparing with the level
-    itself costs one query, writes nothing when nothing moved, and puts right a
-    level that drifted, which comparing with the last message would not.
-    """
     if not events:
         return []
     rows = await db.fetch(
@@ -1219,7 +926,6 @@ async def _changed_balances(org_id: str, connection: dict, events: list) -> list
 
 
 async def _remember_store(org_id: str, connection: dict, adp) -> None:
-    """Note who the store is, for connections made before IDRAK asked."""
     if (connection.get("config") or {}).get("store_uuid"):
         return
     import anyio
@@ -1236,15 +942,6 @@ async def _remember_store(org_id: str, connection: dict, adp) -> None:
 
 
 async def refresh_stores(org_id: str, connection: dict, adp) -> dict:
-    """Keep the store list and the branch map current (T2.3).
-
-    A store the merchant adds later gets a branch of its own, so its receipts stop
-    raising unmapped-store conflicts. A store that is merely renamed keeps the
-    branch and the mapping it already has: the mapping is by store id, never by
-    name, and IDRAK's own branch name is the owner's to choose. An existing
-    mapping is never reassigned, and a store with sales already imported under a
-    branch chosen before mapping existed is left for review rather than split.
-    """
     import anyio
 
     names = await anyio.to_thread.run_sync(adp.fetch_stores)
@@ -1266,9 +963,6 @@ async def refresh_stores(org_id: str, connection: dict, adp) -> dict:
             if store_id not in known:
                 added += 1
             elif known[store_id] != name:
-                # Recorded, so the connection shows what the merchant calls it now.
-                # The branch it maps to does not move, and IDRAK's own branch name
-                # is left exactly as the owner set it.
                 renamed += 1
         fresh = await branches.map_stores(c, org_id, {s: n for s, n in names.items() if s not in legacy}, branch_map)
         branch_map |= fresh
@@ -1291,8 +985,6 @@ async def refresh_stores(org_id: str, connection: dict, adp) -> dict:
 
 
 async def _refresh_employees(org_id: str, connection: dict, adp) -> int:
-    """Store employee_id -> name for attribution. Names come from /employees only;
-    a receipt naming an id we have never seen stays unattributed."""
     import anyio
 
     names = await anyio.to_thread.run_sync(adp.fetch_employees)

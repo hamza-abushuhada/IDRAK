@@ -1,5 +1,3 @@
-"""Identity and event atomicity checks against real PostgreSQL."""
-
 import datetime as dt
 from decimal import Decimal
 
@@ -63,7 +61,6 @@ class IdentityTests(ConnectPostgresCase):
         ]):
             number = f"{reason}-{i}"
             event = receipt(model.ProductRef("Same name", **fields), number=number)
-            # Seen twice, asked once: the second reading is the same question.
             self.assertEqual((await self.process(event, event)).failed, 1)
             conflicts = await self.pool.fetch(
                 "select reason from pos_conflicts where org_id=$1 and external_id=$2 and status='open'",

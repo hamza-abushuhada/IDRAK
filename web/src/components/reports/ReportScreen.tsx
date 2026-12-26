@@ -6,13 +6,9 @@ import { ErrorBox } from "@/components/app/kit";
 import { useSetParams, useParamState } from "@/components/insights/common";
 import ExportMenu from "./ExportMenu";
 import ReportFilters, { type FilterPatch } from "./Filters";
+import SendReport from "./SendReport";
 import ReportView, { ReportSkeleton } from "./ReportView";
 import type { Catalog, ReportCard, ReportDoc, ReportQuery } from "./types";
-
-// One report, open. The filter state lives in the URL, so a report a merchant
-// sends to their accountant as a link opens on exactly the same figures, and
-// the export menu hands the API that same query string — which is why the file
-// and the screen cannot disagree about what period they cover.
 
 function useQueryState(spec: ReportCard): [ReportQuery, (p: FilterPatch) => void] {
   const setParams = useSetParams();
@@ -45,7 +41,6 @@ function useQueryState(spec: ReportCard): [ReportQuery, (p: FilterPatch) => void
   return [value, set];
 }
 
-/** The query string the API gets — and the exact one the export menu reuses. */
 function toSearch(q: ReportQuery, spec: ReportCard, forExport: boolean): string {
   const p = new URLSearchParams();
   p.set("period", q.period);
@@ -57,7 +52,6 @@ function toSearch(q: ReportQuery, spec: ReportCard, forExport: boolean): string 
   if (spec.supports_branch && q.branch_id) p.set("branch_id", q.branch_id);
   if (spec.extras.includes("granularity")) p.set("granularity", q.granularity);
   if (spec.extras.includes("stock_view")) p.set("stock_view", q.stock_view);
-  // A file is never one page of a table, so the page number is left off it.
   if (!forExport && q.page > 1) p.set("page", String(q.page));
   return p.toString();
 }
@@ -77,18 +71,16 @@ export default function ReportScreen({ spec, catalog }: { spec: ReportCard; cata
     <div>
       <div className="no-print mb-4 flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
-          <p className="mb-1 text-[11.5px] font-medium uppercase tracking-[.14em] text-terra">
-            {tx("Report", "تقرير")}
-          </p>
           <h1 className="font-serif text-[26px] leading-tight text-ink sm:text-[30px]">
             {tx(spec.title.en, spec.title.ar)}
           </h1>
         </div>
-        <ExportMenu reportId={spec.id} query={exportSearch} disabled={!q.data} />
+        <div className="flex flex-wrap items-center gap-2">
+          <ReportFilters spec={spec} value={query} onChange={setQuery} branches={catalog.branches} dataRange={catalog.data_range} disabled={q.isFetching && !q.data} />
+          <SendReport spec={spec} query={query} disabled={!q.data} />
+          <ExportMenu reportId={spec.id} query={exportSearch} disabled={!q.data} />
+        </div>
       </div>
-
-      <ReportFilters spec={spec} value={query} onChange={setQuery}
-        branches={catalog.branches} dataRange={catalog.data_range} disabled={q.isFetching && !q.data} />
 
       {incomplete ? (
         <p className="py-10 text-center text-[13.5px] text-ink-3">

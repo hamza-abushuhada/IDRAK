@@ -1,6 +1,6 @@
 import type { Role } from "@/components/app/session";
 
-export type OrgBranch = { id: string; name: string; name_ar: string | null; city: string | null; area: string | null; opened_at: string | null };
+type OrgBranch = { id: string; name: string; name_ar: string | null; city: string | null; area: string | null; opened_at: string | null };
 export type OrgFull = {
   id: string; name: string; name_ar: string | null; slug: string; industry: string; city: string | null; country: string; currency: string; locale: string;
   plan: string; tax_number: string | null; 

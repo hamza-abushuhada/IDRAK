@@ -1,4 +1,3 @@
-"""Store API keys: hash-only storage, one shop, read-only routes, expiry, revoke, rotate, notifications."""
 import hashlib
 import hmac
 import json
@@ -52,9 +51,8 @@ class ApiKeyTests(Base):
         events = lab.handle_source_get(p, None, '/api/web/events', {})['events']
         self.assertTrue(events)
         self.assertTrue(all(e['payload']['source']['account_id'] == self.a['shop_id'] and e['payload']['source']['channel'] == 'web' for e in events))
-        with self.assertRaises(lab.LabAuthError):  # cannot pick another shop
+        with self.assertRaises(lab.LabAuthError):
             lab.handle_source_get(p, self.b['shop_id'], '/api/web/events', {})
-        # POS events, products, orders, keys, pages, writes: all refused before routing.
         for method, path in (('GET', '/api/pos/events'), ('GET', '/api/orders'), ('GET', '/api/keys'), ('GET', '/api/products'),
                              ('POST', '/api/web/orders'), ('POST', '/api/keys'), ('GET', '/admin'), ('POST', '/api/orders/WEB-000001/status')):
             self.assertIsNone(self.auth(key, path, method), (method, path))
@@ -95,9 +93,9 @@ class ApiKeyTests(Base):
         with self.assertRaises(lab.LabAuthError):
             lab.handle_source_get(cashier, None, '/api/keys', {})
         b_key = self.key(owner=self.owner_b)
-        with self.assertRaises(lab.LabAuthError):  # owner A cannot revoke B's key
+        with self.assertRaises(lab.LabAuthError):
             lab.handle_source_post(self.owner_a, None, '/api/keys/revoke', {'key_id': b_key['key_id']})
-        with self.assertRaises(lab.LabAuthError):  # owner A cannot target shop B
+        with self.assertRaises(lab.LabAuthError):
             lab.handle_source_post(self.owner_a, self.b['shop_id'], '/api/keys', {'name': 'x'})
         p = self.auth(self.key()['key'], '/api/v1/notifications', 'POST')
         with self.assertRaises(lab.LabAuthError):

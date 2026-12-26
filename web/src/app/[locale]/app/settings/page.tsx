@@ -7,9 +7,9 @@ import { useLocale, useTx } from "@/i18n";
 import { api } from "@/lib/api";
 import { useApiMutation, useApiQuery } from "@/lib/useApi";
 import { date } from "@/lib/format";
-import { AskIdrak, ErrorBox, PageHeader, Section, useName } from "@/components/app/kit";
+import { ErrorBox, PageHeader, Section, useName } from "@/components/app/kit";
 import { useSession } from "@/components/app/session";
-import { Badge, Button, Field, Input, Label, Select, Skeleton, Tabs } from "@/components/ui";
+import { Button, Field, Input, Select, Skeleton, Tabs } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import SettingsNav from "@/components/workspace/SettingsNav";
 import { RoleNote } from "@/components/workspace/common";
@@ -23,27 +23,34 @@ const toForm = (o: OrgFull): Form => ({
 
 export default function SettingsPage() {
   const tx = useTx();
+  const { can } = useSession();
+  if (can("accountant")) return <BusinessSettings />;
+  return (
+    <div>
+      <PageHeader title={tx("Settings", "الإعدادات")} />
+      <div className="max-w-md"><LanguageCard /></div>
+    </div>
+  );
+}
+
+function BusinessSettings() {
+  const tx = useTx();
   const { data: org, error, refetch } = useApiQuery<OrgFull>("/org");
   const { can } = useSession();
   const owner = can("owner");
 
   return (
     <div>
-      <PageHeader
-        eyebrow={tx("Admin · Settings", "الإدارة · الإعدادات")}
-        title={tx("Settings", "الإعدادات")}
-        subtitle={tx("Your business details, branches and language.", "معلومات مشروعك، الفروع، واللغة.")}
-        actions={<AskIdrak q={tx("What do I need for JoFotara e-invoicing?", "شو بلزمني للفوترة الإلكترونية (جوفوترة)؟")} />}
-      />
+      <PageHeader title={tx("Settings", "الإعدادات")} />
       <SettingsNav />
       {error ? <ErrorBox error={error} retry={refetch} /> : !org ? (
-        <div className="grid gap-5 lg:grid-cols-3"><Skeleton className="h-[460px] lg:col-span-2" /><Skeleton className="h-[300px]" /></div>
+        <div className="grid gap-5 lg:grid-cols-5 xl:grid-cols-3"><Skeleton className="h-[460px] lg:col-span-3 xl:col-span-2" /><Skeleton className="h-[300px] lg:col-span-2 xl:col-span-1" /></div>
       ) : (
-        <div className="grid gap-5 lg:grid-cols-3">
-          <div className="min-w-0 space-y-5 lg:col-span-2">
+        <div className="grid gap-5 lg:grid-cols-5 xl:grid-cols-3">
+          <div className="min-w-0 space-y-5 lg:col-span-3 xl:col-span-2">
             <BusinessForm org={org} owner={owner} />
           </div>
-          <div className="space-y-5">
+          <div className="min-w-0 space-y-5 lg:col-span-2 xl:col-span-1">
             <LanguageCard />
             <BranchesCard org={org} owner={owner} />
             <DangerCard owner={owner} />
@@ -78,7 +85,7 @@ function BusinessForm({ org, owner }: { org: OrgFull; owner: boolean }) {
   };
 
   return (
-    <Section title={tx("Business details", "معلومات المشروع")} subtitle={tx("Used on reports and invoice readiness.", "بتظهر بالتقارير وفحص الفوترة.")}>
+    <Section title={tx("Business details", "معلومات المشروع")}>
       <form onSubmit={submit} className="space-y-5">
         {!owner && <RoleNote>{tx("Only the owner can change business settings. You can see them here.", "بس المالك بيقدر يغيّر إعدادات المشروع. بتقدر تشوفها هون.")}</RoleNote>}
         <div data-basira="org-name" className="grid gap-4 sm:grid-cols-2">
@@ -100,7 +107,7 @@ function BusinessForm({ org, owner }: { org: OrgFull; owner: boolean }) {
           </Field>
         </div>
         <div data-basira="tax-number-field">
-          <Field label={tx("Tax number", "الرقم الضريبي")} hint={tx("Needed for JoFotara e-invoicing.", "مطلوب للفوترة الإلكترونية (جوفوترة).")}>
+          <Field label={tx("Tax number", "الرقم الضريبي")}>
             <Input value={f.tax_number} onChange={up("tax_number")} disabled={!owner} inputMode="numeric" className="num" dir="ltr" />
           </Field>
         </div>
@@ -135,8 +142,7 @@ function LanguageCard() {
     router.push(pathname.replace(/^\/(ar|en)/, `/${l}`));
   };
   return (
-    <Section title={tx("Your language", "لغتك")} subtitle={tx("Just for you — teammates choose their own.", "إلك إنت بس — كل واحد بالفريق بيختار لغته.")}>
-      <Label>{tx("Interface language", "لغة الواجهة")}</Label>
+    <Section id="language-switch" title={tx("Language", "اللغة")}>
       <Tabs value={locale} onChange={(v) => !busy && change(v)} items={[{ value: "ar", label: "العربية" }, { value: "en", label: "English" }]} />
     </Section>
   );
@@ -178,8 +184,6 @@ function BranchesCard({ org, owner }: { org: OrgFull; owner: boolean }) {
     errorTitle: tx("Couldn't add the branch", "ما قدرنا نضيف الفرع"),
     onSuccess: () => { toast(tx("Branch added", "انضاف الفرع")); setAdding(false); setB({ name: "", name_ar: "", city: org.city || "Amman", area: "" }); refresh(); },
   });
-  // دمج فرع مكرّر: الفروع المكرّرة تنشأ لما يجي نفس المكان بأسماء
-  // مختلفة بالملفات ("الصويفية" و"Sweifieh")، فتنقسم مبيعاته على صفّين.
   const [merging, setMerging] = useState<string | null>(null);
   const [mergeInto, setMergeInto] = useState("");
   const [asking, setAsking] = useState<string | null>(null);
@@ -189,14 +193,13 @@ function BranchesCard({ org, owner }: { org: OrgFull; owner: boolean }) {
     errorTitle: tx("Couldn't save the branch", "ما قدرنا نحفظ الفرع"),
     onSuccess: () => { toast(tx("Branch saved", "انحفظ الفرع"), tx("The old name is remembered for your next files.", "الاسم القديم انحفظ لملفاتك الجاية.")); setEditing(null); refresh(); },
   });
-  // حذف فرع فاضي فقط. لو عليه مبيعات بيرفض السيرفر ويطلب الدمج بدلاً منه.
   const removeBranch = useApiMutation<{ id: string }>("DELETE", (b) => `/org/branches/${b.id}`, {
     invalidate: ["/org", "/ws/branches", "/insights/dashboard"],
     errorTitle: tx("Couldn't delete the branch", "ما قدرنا نحذف الفرع"),
     onSuccess: () => { toast(tx("Branch deleted", "انحذف الفرع")); setAsking(null); refresh(); },
   });
   const merge = useApiMutation<{ into: string }, { moved: { sales: number; employees: number; goals: number } }>(
-    "POST", (body) => `/org/branches/${merging}/merge`, {
+    "POST", () => `/org/branches/${merging}/merge`, {
       invalidate: ["/org", "/ws/branches", "/insights/dashboard", "/ws/sales"],
       errorTitle: tx("Couldn't merge", "ما قدرنا ندمج"),
       onSuccess: (res) => {
@@ -208,7 +211,7 @@ function BranchesCard({ org, owner }: { org: OrgFull; owner: boolean }) {
     });
 
   return (
-    <Section id="branches-list" title={tx("Branches", "الفروع")} subtitle={tx(`${org.branches.length} ${org.branches.length === 1 ? "branch" : "branches"}`, `${org.branches.length} فروع`)}
+    <Section id="branches-list" title={tx("Branches", "الفروع")}
       action={owner && !adding ? <Button size="sm" variant="secondary" onClick={() => setAdding(true)}><Plus size={14} />{tx("Add", "أضف")}</Button> : undefined}
       bodyClass="p-0">
       <ul className="divide-y divide-line/60">
@@ -218,9 +221,9 @@ function BranchesCard({ org, owner }: { org: OrgFull; owner: boolean }) {
               <div className="min-w-0">
                 <p className="text-[14px] text-ink">{name(br.name, br.name_ar)}</p>
                 <p className="mt-0.5 flex items-center gap-1 text-[12px] text-ink-3"><MapPin size={11} />{[br.area, br.city].filter(Boolean).join(tx(", ", "، ")) || "—"}</p>
+                {br.opened_at && <p className="mt-0.5 text-[12px] text-ink-3">{tx("Since", "من")} {date(br.opened_at, locale, { month: "short", year: "numeric" })}</p>}
               </div>
-              <div className="flex shrink-0 items-center gap-2">
-                {br.opened_at && <Badge>{tx("since", "من")} <span className="num">{date(br.opened_at, locale, { month: "short", year: "numeric" })}</span></Badge>}
+              <div className="flex shrink-0 items-center">
                 {owner && !merging && !asking && !editing && (
                   <button onClick={() => setEditing({ id: br.id, name: br.name, name_ar: br.name_ar || "", city: br.city, area: br.area || "" })}
                     className="rounded p-1.5 text-ink-3 transition hover:bg-sand hover:text-ink"

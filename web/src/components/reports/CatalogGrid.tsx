@@ -7,10 +7,6 @@ import { useLocale, useTx } from "@/i18n";
 import { Button, Card, Skeleton } from "@/components/ui";
 import type { ReportCard } from "./types";
 
-// The centre's front page. It carries no figures at all — a card is a name, a
-// sentence and a way in — so arriving at the centre runs no analytics, and the
-// only report anyone waits for is the one they chose to open.
-
 const ICONS: Record<string, LucideIcon> = {
   LayoutDashboard, TrendingUp, PiggyBank, PackageSearch, Users, Store, UserCheck, Truck, Siren, Share2,
 };

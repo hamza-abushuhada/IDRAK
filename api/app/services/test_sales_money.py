@@ -1,34 +1,15 @@
-"""The money contract: a discount comes off revenue exactly once, in every source.
-
-Run from api/:  python -m unittest app.services.test_sales_money
-
-Sales reach sale_items through two writers that store line money in opposite
-conventions (see the contract in app/services/salesnet.py):
-
-    file import  line_total is GROSS, the discount sits beside it
-    POS sync     line_total is already NET of the line discount
-
-so no analytics query may subtract sale_items.discount: on a file import with
-amount discounts that column holds the invoice discount repeated on every line,
-and on a POS sale the discount is already gone from line_total.
-
-These tests drive the real writers — app.routers.data.apply_run for files and
-app.services.pos.model for POS — then apply the contract and check the net
-revenue to the fils. They also guard the queries themselves, so a new profit
-sum written the old way fails here instead of in production.
-"""
-
 import io
 import pathlib
 import re
 import types
 import unittest
 import uuid
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from unittest import mock
 
 from app.cleaning.fields import ENTITY_KEY, field_signature
 from app.routers import data
+from app.services.imports import uploads
 from app.services import salesnet as N
 from app.services.pos import model
 
@@ -38,9 +19,6 @@ CTX = types.SimpleNamespace(org_id=str(uuid.uuid4()), role="owner",
 D = Decimal
 
 
-# --------------------------------------------------------------------------
-# harness: run the real file import against a fake connection
-# --------------------------------------------------------------------------
 class FakeConn:
     def __init__(self):
         self.copies: dict[str, list[dict]] = {}
@@ -82,14 +60,13 @@ class _Tx:
 
 
 async def import_sales(headers, rows, fields):
-    """Run the real importer over `rows` and return its sales and sale_items."""
     conn = FakeConn()
     mapping = {h: {"field": f, "confidence": 1.0, "source": "user"} for h, f in fields.items()}
     mapping[ENTITY_KEY] = {"entity": "sales", "fields": field_signature(mapping)}
     run_row = {"columns": headers, "mapping": mapping, "entity": "sales", "stats": {"entity": "sales"},
                "imported_at": None, "reverted_at": None, "upload_id": str(uuid.uuid4()), "file_name": "f.csv",
                "batch_id": None, "score_before": {"score": 50}, "score_after": {"score": 90},
-               "content_hash": data.content_hash(headers, rows)}
+               "content_hash": uploads.content_hash(headers, rows)}
     async def fetchrow(sql, *a):
         if "cleaning_runs" in sql:
             return run_row
@@ -107,24 +84,23 @@ async def import_sales(headers, rows, fields):
     return conn.copies.get("sales", []), conn.copies.get("sale_items", [])
 
 
+def three_places(x):
+    return x.quantize(D("0.001"), rounding=ROUND_HALF_UP)
+
+
+def line_share(line_total, sale, gross):
+    return D(str(line_total)) * (D(str(sale["subtotal"])) - D(str(sale["discount"]))) / D(str(gross)) if gross else D("0")
+
+
 def net_of(sale, items):
-    """The contract applied to one stored sale: header net, and the sum of its
-    allocated line revenues. The two must agree to the fils."""
     mine = [i for i in items if i["sale_id"] == sale["id"]]
     g = sum((D(str(i["line_total"])) for i in mine), D("0"))
-    header = N.sale_net_revenue(sale["subtotal"], sale["discount"])
-    # Sum the exact shares, then round once — the aggregate is what reports show.
-    lines = N._q3(sum((N.line_net_revenue(i["line_total"], sale["subtotal"], sale["discount"], g)
-                       for i in mine), D("0")))
+    header = three_places(D(str(sale["subtotal"])) - D(str(sale["discount"])))
+    lines = three_places(sum((line_share(i["line_total"], sale, g) for i in mine), D("0")))
     return header, lines, mine
 
 
-# --------------------------------------------------------------------------
-# source 1 — file import, percentage discounts
-# --------------------------------------------------------------------------
 class FilePercentDiscount(unittest.IsolatedAsyncioTestCase):
-    """One invoice, two lines, 10% off each. Gross 10.000, discount 1.000."""
-
     H = ["Invoice", "Date", "Branch", "Item", "Qty", "Price", "Cost", "Discount", "Payment"]
     F = {"Invoice": "invoice_number", "Date": "date", "Branch": "branch", "Item": "product", "Qty": "quantity",
          "Price": "unit_price", "Cost": "cost", "Discount": "discount", "Payment": "payment_method"}
@@ -149,7 +125,6 @@ class FilePercentDiscount(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lines, D("9.000"))
 
     async def test_summing_line_totals_alone_overstates_revenue(self):
-        """The bug being fixed: the old queries summed line_total and kept the discount."""
         raw = sum((D(str(i["line_total"])) for i in self.items), D("0"))
         self.assertEqual(raw, D("10.000"))
         self.assertEqual(raw - net_of(self.sale, self.items)[0], self.sale["discount"])
@@ -157,18 +132,11 @@ class FilePercentDiscount(unittest.IsolatedAsyncioTestCase):
     async def test_profit_is_net_revenue_minus_cost(self):
         header, _, mine = net_of(self.sale, self.items)
         cogs = sum((D(str(i["unit_cost"])) * D(str(i["quantity"])) for i in mine), D("0"))
-        self.assertEqual(cogs, D("6.500"))          # 2x1.000 + 3x1.500
-        self.assertEqual(header - cogs, D("2.500"))  # not 3.500
+        self.assertEqual(cogs, D("6.500"))
+        self.assertEqual(header - cogs, D("2.500"))
 
 
-# --------------------------------------------------------------------------
-# source 2 — file import, an amount discount repeated on every row
-# --------------------------------------------------------------------------
 class FileAmountDiscount(unittest.IsolatedAsyncioTestCase):
-    """The landmine. The file carries one invoice discount of 1.500 and repeats
-    it on all three rows; the importer stores it on every line but counts it
-    once on the sale. Subtracting sale_items.discount would take 4.500."""
-
     H = ["Invoice", "Date", "Branch", "Item", "Qty", "Price", "Cost", "Discount", "Payment"]
     F = FilePercentDiscount.F
     ROWS = [["8", "2026-03-02", "Khalda", "Tea", "1", "5.000", "2.000", "1.500", "cash"],
@@ -185,7 +153,6 @@ class FileAmountDiscount(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sale["total"], D("13.500"))
 
     async def test_sale_items_discount_is_not_a_line_discount_here(self):
-        """Documents why the contract never reads this column."""
         self.assertEqual([D(str(i["discount"])) for i in self.items], [D("1.500")] * 3)
         self.assertEqual(sum((D(str(i["discount"])) for i in self.items), D("0")), D("4.500"))
         self.assertNotEqual(sum((D(str(i["discount"])) for i in self.items), D("0")), self.sale["discount"])
@@ -201,11 +168,7 @@ class FileAmountDiscount(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(net_of(self.sale, self.items)[0] - wrong, D("3.000"))
 
 
-# --------------------------------------------------------------------------
-# source 3 — POS sync (Loyverse / Demo / Lab all build model.Sale)
-# --------------------------------------------------------------------------
 def pos_rows(sale: model.Sale):
-    """What pipeline._apply_sale writes for a model.Sale, as plain dicts."""
     sid = uuid.uuid4()
     header = {"id": sid, "subtotal": sale.subtotal(), "discount": sale.discount,
               "tax": sale.tax, "total": sale.total(), "status": sale.status}
@@ -227,8 +190,6 @@ def psale(lines, status="completed", discount="0", tax="0", number="L1"):
 
 
 class PosLineDiscount(unittest.TestCase):
-    """Loyverse folds receipt discounts into the lines and leaves sale.discount 0."""
-
     def setUp(self):
         self.sale = psale([pline("Tea", "2", "2.000", "1.000", "0.400"),
                            pline("Soap", "3", "2.000", "1.500", "0.600")])
@@ -251,16 +212,12 @@ class PosLineDiscount(unittest.TestCase):
         self.assertEqual(net_of(self.header, self.items)[0] - wrong, D("1.000"))
 
     def test_profit_matches_the_file_import_for_the_same_basket(self):
-        """Same goods, same prices, same 10% off: both sources must agree."""
         header, _, mine = net_of(self.header, self.items)
         cogs = sum((i["unit_cost"] * i["quantity"] for i in mine), D("0"))
         self.assertEqual(header - cogs, D("2.500"))
 
 
 class PosInvoiceDiscountOnTop(unittest.TestCase):
-    """A source that also sends an invoice-level discount: it must come off once
-    and be spread over the lines."""
-
     def setUp(self):
         self.sale = psale([pline("Tea", "1", "6.000", "2.000"),
                            pline("Soap", "1", "4.000", "1.000")], discount="1.000")
@@ -272,19 +229,14 @@ class PosInvoiceDiscountOnTop(unittest.TestCase):
 
     def test_allocation_splits_it_by_line_value(self):
         _, _, mine = net_of(self.header, self.items)
-        shares = [N.line_net_revenue(i["line_total"], self.header["subtotal"], self.header["discount"],
-                                     D("10.000"), places=3) for i in mine]
+        shares = [three_places(line_share(i["line_total"], self.header, "10.000")) for i in mine]
         self.assertEqual(shares, [D("5.400"), D("3.600")])
         self.assertEqual(sum(shares, D("0")), D("9.000"))
 
 
-# --------------------------------------------------------------------------
-# refunds and voids
-# --------------------------------------------------------------------------
 class RefundsAndVoids(unittest.IsolatedAsyncioTestCase):
     H = FilePercentDiscount.H
     F = FilePercentDiscount.F
-    # invoice 9 sells two lines; invoice 9 also carries one negative line (a return)
     ROWS = [["9", "2026-03-04", "Khalda", "Tea", "2", "2.000", "1.000", "10%", "cash"],
             ["9", "2026-03-04", "Khalda", "Soap", "3", "2.000", "1.500", "10%", "cash"],
             ["9", "2026-03-04", "Khalda", "Tea", "-1", "2.000", "1.000", "", "cash"]]
@@ -308,7 +260,7 @@ class RefundsAndVoids(unittest.IsolatedAsyncioTestCase):
         comp = next(s for s in self.sales if s["status"] == "completed")
         ret = next(s for s in self.sales if s["status"] == "returned")
         net = net_of(comp, self.items)[0] - net_of(ret, self.items)[0]
-        self.assertEqual(net, D("7.000"))   # 9.000 kept - 2.000 given back
+        self.assertEqual(net, D("7.000"))
 
     def test_a_partial_pos_refund_is_valued_on_its_own_lines(self):
         full = psale([pline("Tea", "2", "2.000", "1.000", "0.400"),
@@ -331,44 +283,11 @@ class RefundsAndVoids(unittest.IsolatedAsyncioTestCase):
     def test_a_void_is_excluded_by_sign_not_by_the_contract(self):
         void = psale([pline("Tea", "2", "2.000", "1.000", "0.400")], status="void")
         vh, vi = pos_rows(void)
-        self.assertEqual(net_of(vh, vi)[0], D("3.600"))     # the contract still values it
+        self.assertEqual(net_of(vh, vi)[0], D("3.600"))
         self.assertIn("when s.status='completed' then 1", N.SIGN)
-        self.assertIn("else 0 end", N.SIGN)                  # ...and SIGN drops it
+        self.assertIn("else 0 end", N.SIGN)
 
 
-# --------------------------------------------------------------------------
-# the contract itself
-# --------------------------------------------------------------------------
-class Contract(unittest.TestCase):
-    def test_allocation_sums_back_to_the_header_for_any_split(self):
-        """Whatever the line split, the exact shares add up to the sale's net revenue."""
-        for n in (1, 2, 3, 5, 7, 11, 23):
-            tot = D("100.000")
-            each = tot / n
-            parts = [N.line_net_revenue(each, tot, D("7.000"), tot) for _ in range(n)]
-            self.assertEqual(N._q3(sum(parts, D("0"))), D("93.000"), f"{n} lines")
-
-    def test_rounding_each_line_first_would_drift_which_is_why_we_do_not(self):
-        tot = D("100.000")
-        parts = [N.line_net_revenue(tot / 7, tot, D("7.000"), tot, places=3) for _ in range(7)]
-        self.assertEqual(sum(parts, D("0")), D("93.002"))   # off by two fils
-        self.assertNotEqual(sum(parts, D("0")), D("93.000"))
-
-    def test_money_that_reaches_a_report_carries_three_decimal_places(self):
-        self.assertEqual(N.sale_net_revenue(D("10.0004"), D("1.0001")).as_tuple().exponent, -3)
-        one = N.line_net_revenue(D("3.3333"), D("10.000"), D("1.000"), D("10.000"), places=3)
-        self.assertEqual(one.as_tuple().exponent, -3)
-
-    def test_a_sale_with_no_line_value_cannot_divide_by_zero(self):
-        self.assertEqual(N.line_net_revenue(D("0"), D("0"), D("0"), D("0")), D("0.000"))
-
-    def test_zero_discount_leaves_the_line_untouched(self):
-        self.assertEqual(N.line_net_revenue(D("4.000"), D("10.000"), D("0"), D("10.000")), D("4.000"))
-
-
-# --------------------------------------------------------------------------
-# guard: no analytics query may go back to the old expressions
-# --------------------------------------------------------------------------
 class QueriesFollowTheContract(unittest.TestCase):
     FILES = ["app/services/insights.py", "app/routers/workspace.py", "app/routers/insights.py",
              "app/routers/reports.py", "app/services/assistant.py"]
@@ -409,23 +328,14 @@ if __name__ == "__main__":
     unittest.main()
 
 
-# --------------------------------------------------------------------------
-# every affected query still renders as coherent SQL
-# --------------------------------------------------------------------------
 class AffectedQueriesRender(unittest.IsolatedAsyncioTestCase):
-    """Captures the SQL each changed endpoint builds and checks it holds
-    together: balanced, and allocation always joined to its denominator.
-
-    This is not a substitute for running them against Postgres, which needs a
-    database; it catches a broken fragment without one.
-    """
-
     @staticmethod
     def _check(case, sql):
         case.assertEqual(sql.count("("), sql.count(")"), f"unbalanced parentheses:\n{sql}")
         if "lg.g" in sql:
             case.assertIn("lg on lg.sale_id=si.sale_id", sql, f"NET_LINE without its denominator:\n{sql}")
-            case.assertIn("from sale_items si2", sql)
+            case.assertRegex(sql, r"sum\(si2\.line_total\) g from (sale_items si2|sales gs join sale_items si2)")
+            case.assertRegex(sql, r"si2\.org_id=\$\d")
         case.assertNotIn("si.line_total - si.unit_cost", sql)
 
     async def _capture(self, call):
@@ -446,7 +356,7 @@ class AffectedQueriesRender(unittest.IsolatedAsyncioTestCase):
             try:
                 await call()
             except Exception:
-                pass            # the fake rows are empty; we only want the SQL
+                pass
         return seen
 
     async def test_dashboard(self):
@@ -474,11 +384,9 @@ class AffectedQueriesRender(unittest.IsolatedAsyncioTestCase):
             self._check(self, s)
 
     async def test_the_branch_margin_query_scopes_allocation_to_the_org(self):
-        """One query for all branches: the org is $1, for the sales and the denominator."""
-        import io as _io
-        import pathlib as _pl
-        with _io.open(_pl.Path(__file__).resolve().parents[1] / "routers" / "workspace.py", encoding="utf-8") as f:
-            src = f.read()
-        margins = src[src.index('margins = '):src.index('for r in rows:', src.index('margins = '))]
-        self.assertIn('{N.line_gross()}', margins)
-        self.assertIn('s.org_id=$1', margins)
+        from app.routers import workspace
+        sqls = await self._capture(lambda: workspace.branches(ctx=CTX))
+        margins = [q for q in sqls if q.startswith("select s.branch_id,") and "lg.g" in q]
+        self.assertEqual(len(margins), 1, "one margin query for every branch")
+        self.assertIn("gs.org_id=$1 and si2.org_id=$1", margins[0])
+        self.assertIn("where s.org_id=$1", margins[0])

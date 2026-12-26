@@ -1,15 +1,3 @@
-"""The one filter vocabulary every report in the centre speaks.
-
-The period, the branch and the comparison basis are resolved HERE, once, from
-the query string, and the resolved dates travel into the builder, into the
-response and into every exported file. That is what makes the PDF's header and
-the screen's header agree: they are the same three dates.
-
-Isolation: a branch id is only ever accepted after it has been read back from
-`branches` for THIS organisation. A caller who edits the URL to another
-business's branch gets a 404, not that business's numbers.
-"""
-
 from __future__ import annotations
 
 import datetime as dt
@@ -41,9 +29,6 @@ COMPARE_LABELS = {
     "none": t("no comparison", "بدون مقارنة"),
 }
 
-# A period longer than this is refused: the reports read every sale in the
-# window, and an unbounded range is how one tenant makes the database everyone
-# else's problem.
 MAX_SPAN_DAYS = 1100
 
 
@@ -61,11 +46,11 @@ class Period:
 @dataclass
 class Filters:
     period: Period
-    compare: str                      # previous | year | none
-    prev: Period | None               # the comparison window, already resolved
+    compare: str
+    prev: Period | None
     branch_id: str | None
-    branch: dict | None               # {"id","name","name_ar"} when one is chosen
-    anchor: dt.date                   # the day "today" means for this business
+    branch: dict | None
+    anchor: dt.date
 
     def as_json(self) -> dict:
         return {
@@ -100,21 +85,18 @@ def _prev_month(d: dt.date) -> tuple[dt.date, dt.date]:
 def _shift_year(d: dt.date) -> dt.date:
     try:
         return d.replace(year=d.year - 1)
-    except ValueError:        # 29 February
+    except ValueError:
         return d.replace(year=d.year - 1, day=28)
 
 
 async def resolve(org_id: str, *, preset: str = "last_30", start: dt.date | None = None,
                   end: dt.date | None = None, compare: str = "previous",
                   branch_id: str | None = None) -> Filters:
-    """Turn the query string into dates that every renderer will repeat."""
     if preset not in PRESETS:
         raise HTTPException(422, f"Unknown period: {preset}")
     if compare not in ("previous", "year", "none"):
         raise HTTPException(422, f"Unknown comparison: {compare}")
 
-    # The same anchor the Dashboard uses, so a report and the Dashboard asked
-    # for "last 30 days" cover the same 30 days.
     anchor = await I.window_end(org_id)
 
     if preset == "custom":
@@ -151,7 +133,6 @@ async def resolve(org_id: str, *, preset: str = "last_30", start: dt.date | None
 
     branch = None
     if branch_id:
-        # Read it back for THIS org before it reaches any query.
         branch = await db.fetchrow(
             "select id, name, name_ar from branches where id=$1 and org_id=$2", branch_id, org_id)
         if branch is None:
@@ -162,12 +143,7 @@ async def resolve(org_id: str, *, preset: str = "last_30", start: dt.date | None
 
 
 def delta_pct(cur: float | None, prev: float | None) -> float | None:
-    """Percent change, or None when the basis cannot carry one.
-
-    A zero previous value does not make the change "infinite" or "100%": there
-    is simply nothing to compare against, and the renderers print a dash.
-    """
     if cur is None or prev in (None, 0):
         return None
     v = round(100.0 * (float(cur) - float(prev)) / abs(float(prev)), 1)
-    return 0.0 if v == 0 else v    # never "-0.0"
+    return 0.0 if v == 0 else v

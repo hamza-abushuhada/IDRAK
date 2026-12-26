@@ -1,5 +1,3 @@
-"""Lab -> IDRAK sale notifications: only paired shops, only the configured HTTPS address,
-signed with the shop's key, retried once, and never able to break a sale."""
 import hashlib
 import hmac
 import json

@@ -1,13 +1,3 @@
-"""The import (apply_run) on a fake database: what it writes for sales and purchases.
-
-Run from api/:  python -m unittest app.routers.test_import_apply
-
-Covers the level-1 fixes from a restaurant account: returns kept as returns,
-customers created from sales, a missing cost taken from the product's other rows,
-a missing payment method kept as "other", and supplier invoices imported as real
-purchases (suppliers, purchases, purchase lines).
-"""
-
 import types
 import unittest
 import uuid
@@ -16,14 +6,13 @@ from unittest import mock
 
 from app.cleaning.fields import ENTITY_KEY, field_signature
 from app.routers import data
+from app.services.imports import uploads
 
 CTX = types.SimpleNamespace(org_id=str(uuid.uuid4()), role="owner", user=types.SimpleNamespace(id=str(uuid.uuid4())),
                             can=lambda perm: True)
 
 
 class FakeConn:
-    """Records what the import writes; every lookup table starts empty."""
-
     def __init__(self):
         self.copies: dict[str, list[dict]] = {}
         self.inserts: list[tuple[str, tuple]] = []
@@ -76,8 +65,7 @@ async def import_rows(headers, rows, mapping, entity, stats=None):
     run_row = {"columns": headers, "mapping": mapping, "entity": entity, "stats": {"entity": entity, **(stats or {})},
                "imported_at": None, "reverted_at": None, "upload_id": str(uuid.uuid4()), "file_name": "f.csv",
                "batch_id": None, "score_before": {"score": 50}, "score_after": {"score": 90},
-               "content_hash": data.content_hash(headers, rows)}
-    # Order matches apply_run: the run row, then the raw rows.
+               "content_hash": uploads.content_hash(headers, rows)}
     fetchrow = mock.AsyncMock(side_effect=[run_row, {"raw_rows": rows}])
     with mock.patch.object(data.db, "fetchrow", fetchrow), \
             mock.patch.object(data.db, "fetch", mock.AsyncMock(return_value=[])), \
@@ -133,8 +121,6 @@ class Sales(unittest.IsolatedAsyncioTestCase):
 
 
 class LeftOut(unittest.IsolatedAsyncioTestCase):
-    """What a sales import leaves out is listed row by row."""
-
     async def test_every_row_of_a_held_receipt_is_listed_and_the_wrong_one_comes_first(self):
         rows = [["1", "2026-01-05", "Khalda", "Zinger", "2", "3.250", "1.350", "cash", "", ""],
                 ["2", "2026-01-05", "Khalda", "Pepsi", "1", "0.500", "0.220", "cash", "", ""],
@@ -159,12 +145,11 @@ class LeftOut(unittest.IsolatedAsyncioTestCase):
 
 
 class SalesTax(unittest.IsolatedAsyncioTestCase):
-    """Tax in the file is not sales, whether the price held it or the till added it."""
     H = ["Invoice No", "Date", "Item", "Qty", "Unit Price", "Cost", "Discount", "Tax", "Total"]
     FIELDS = {"Invoice No": "invoice_number", "Date": "date", "Item": "product", "Qty": "quantity",
               "Unit Price": "unit_price", "Cost": "cost", "Discount": "discount", "Tax": "tax", "Total": "total"}
-    ROWS = [["1", "2026-01-05", "Soap", "2", "5.000", "3.000", "1.000", "1.440", "10.440"],      # added
-            ["2", "2026-01-05", "Shampoo", "2", "5.800", "3.000", "", "1.600", "11.600"],        # in the price
+    ROWS = [["1", "2026-01-05", "Soap", "2", "5.000", "3.000", "1.000", "1.440", "10.440"],
+            ["2", "2026-01-05", "Shampoo", "2", "5.800", "3.000", "", "1.600", "11.600"],
             ["3", "2026-01-05", "Shampoo", "2", "5.800", "3.000", "1.160", "1.440", "10.440"],
             ["4", "2026-01-06", "Shampoo", "-1", "5.800", "3.000", "", "-0.800", "-5.800"],
             ["5", "2026-01-06", "Bread", "1", "2.000", "1.000", "", "0", "2.000"]]
@@ -224,7 +209,7 @@ class Purchases(unittest.IsolatedAsyncioTestCase):
     ROWS = [["90101", "2026-01-05", "Khalda", "Al Wafa", "Chicken breast", "", "2.500", "10", "25.000", "checked"],
             ["90101", "2026-01-05", "Khalda", "Al Wafa", "Bread", "3.919", "", "2", "", ""],
             ["90102", "2026-01-06", "Gardens", "Taybeh", "Chicken breast", "", "2.600", "5", "", ""],
-            ["90103", "2026-01-07", "Gardens", "Taybeh", "Garlic", "", "", "", "4.000", ""]]  # no quantity: skipped
+            ["90103", "2026-01-07", "Gardens", "Taybeh", "Garlic", "", "", "", "4.000", ""]]
 
     async def asyncSetUp(self):
         self.res, self.conn = await import_rows(self.H, self.ROWS, mapping_of(self.FIELDS, "purchases"), "purchases")
@@ -259,7 +244,6 @@ ONE_ROW = [["1", "2026-01-05", "A", "1", "2.500", "1.000"]]
 
 
 class Bulk(unittest.IsolatedAsyncioTestCase):
-    """A big file must not cost one database round trip per product or alias."""
     H = ["Invoice No", "Date", "Item", "Qty", "Unit Price", "Cost"]
     FIELDS = {"Invoice No": "invoice_number", "Date": "date", "Item": "product", "Qty": "quantity", "Unit Price": "unit_price",
               "Cost": "cost"}
@@ -269,7 +253,6 @@ class Bulk(unittest.IsolatedAsyncioTestCase):
         res, conn = await import_rows(self.H, rows, mapping_of(self.FIELDS), "sales")
         self.assertEqual(len(conn.copies["products"]), 120)
         self.assertEqual([t for t, _ in conn.inserts if t == "products"], [])
-        # every line points at a product that was written in that copy
         ids = {p["id"] for p in conn.copies["products"]}
         self.assertTrue(all(i["product_id"] in ids for i in conn.copies["sale_items"]))
         self.assertEqual(res["imported"]["products_created"], 120)
@@ -286,7 +269,7 @@ class Bulk(unittest.IsolatedAsyncioTestCase):
         run_row = {"columns": self.H, "mapping": mapping_of(self.FIELDS), "entity": "sales", "stats": {"entity": "sales"},
                    "imported_at": None, "reverted_at": None, "upload_id": str(uuid.uuid4()), "file_name": "f.csv",
                    "batch_id": None, "score_before": {"score": 50}, "score_after": {"score": 90},
-                   "content_hash": data.content_hash(self.H, ONE_ROW)}
+                   "content_hash": uploads.content_hash(self.H, ONE_ROW)}
         fetchrow = mock.AsyncMock(side_effect=[run_row, {"raw_rows": ONE_ROW}])
         with mock.patch.object(data.db, "fetchrow", fetchrow), mock.patch.object(data.db, "fetch", mock.AsyncMock(return_value=[])), \
                 mock.patch.object(data.db, "execute", mock.AsyncMock()), mock.patch.object(data.db, "audit", mock.AsyncMock()), \
@@ -296,7 +279,6 @@ class Bulk(unittest.IsolatedAsyncioTestCase):
 
 
 class OneImportAtATime(unittest.IsolatedAsyncioTestCase):
-    """A second click or a retry after a timeout must not write the file again."""
     H = ["Invoice No", "Date", "Item", "Qty", "Unit Price", "Cost"]
     FIELDS = {"Invoice No": "invoice_number", "Date": "date", "Item": "product", "Qty": "quantity", "Unit Price": "unit_price",
               "Cost": "cost"}
@@ -305,7 +287,7 @@ class OneImportAtATime(unittest.IsolatedAsyncioTestCase):
         run_row = {"columns": self.H, "mapping": mapping_of(self.FIELDS), "entity": "sales", "stats": {"entity": "sales"},
                    "imported_at": None, "reverted_at": None, "upload_id": str(uuid.uuid4()), "file_name": "f.csv",
                    "batch_id": None, "score_before": {"score": 50}, "score_after": {"score": 90},
-                   "content_hash": data.content_hash(self.H, ONE_ROW)}
+                   "content_hash": uploads.content_hash(self.H, ONE_ROW)}
         fetchrow = mock.AsyncMock(side_effect=[run_row, {"raw_rows": ONE_ROW}])
         with mock.patch.object(data.db, "fetchrow", fetchrow), mock.patch.object(data.db, "fetch", mock.AsyncMock(return_value=[])), \
                 mock.patch.object(data.db, "execute", mock.AsyncMock()), mock.patch.object(data.db, "audit", mock.AsyncMock()), \

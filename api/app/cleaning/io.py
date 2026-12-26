@@ -1,9 +1,3 @@
-"""Read an uploaded table (CSV/TXT, XLSX/XLSM, old XLS, or any of them gzipped).
-
-The format comes from the file's first bytes, not its name: a customer's file can
-arrive as "export", "data.csv" holding an Excel workbook, or gzipped by the
-browser on the way up. The name is only a fallback for plain text.
-"""
 import csv
 import datetime as dt
 import io
@@ -12,17 +6,12 @@ import zlib
 
 from openpyxl import load_workbook
 
-# The most rows one file may hold (99,500 read, cleaned and imported locally in ~25 s; 300,000 cleaned in
-# 49 s but recorded 1.15 million cell changes). Above it the upload is refused with the row
-# count; it used to stop at 20,000 rows without a word, dropping the rest.
 MAX_ROWS = 150_000
-# The most a (decompressed) file may weigh. Guards the gzip path against a tiny
-# upload that inflates into gigabytes.
 MAX_BYTES = 200 * 1024 * 1024
 
 _GZIP = b"\x1f\x8b"
-_ZIP = b"PK\x03\x04"                          # .xlsx / .xlsm (a zip of XML)
-_OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"    # .xls (Excel 97-2003)
+_ZIP = b"PK\x03\x04"
+_OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
 
 class TooManyRows(ValueError):
@@ -36,7 +25,6 @@ class TooLarge(ValueError):
 
 
 def gunzip(data: bytes, limit: int = MAX_BYTES) -> bytes:
-    """Decompress gzip, refusing anything that inflates past `limit` bytes."""
     d = zlib.decompressobj(16 + zlib.MAX_WBITS)
     out = d.decompress(data, limit + 1)
     if len(out) > limit or d.unconsumed_tail:
@@ -45,7 +33,6 @@ def gunzip(data: bytes, limit: int = MAX_BYTES) -> bytes:
 
 
 def file_format(filename: str, data: bytes) -> str:
-    """"xlsx" | "xls" | "text", from the content; the name only decides nothing else fits."""
     if data[:4] == _ZIP:
         return "xlsx"
     if data[:8] == _OLE:
@@ -55,8 +42,6 @@ def file_format(filename: str, data: bytes) -> str:
 
 def read_table(filename: str, data: bytes, sheet: str | None = None,
                max_rows: int = MAX_ROWS, cut: bool = False) -> tuple[list[str], list[list], list[str]]:
-    """(headers, rows, sheet names). More than max_rows rows raises TooManyRows,
-    unless cut=True (a quick preview) keeps the first max_rows."""
     if data[:2] == _GZIP:
         data = gunzip(data)
     fmt = file_format(filename, data)
@@ -91,7 +76,6 @@ _NOT_TABLES = (b"%PDF", b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"Rar!", b"7z\xbc\
 
 
 def _decode(data: bytes) -> str:
-    # Excel's "Unicode text" export (common for Arabic sheets) is UTF-16 with a BOM.
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
         return data.decode("utf-16")
     if data.startswith(_NOT_TABLES) or b"\x00" in data[:4096]:
@@ -105,13 +89,12 @@ def _decode(data: bytes) -> str:
 
 
 def _take(it, max_rows: int, cut: bool) -> list[list]:
-    """The header row plus up to max_rows data rows (leading blank lines skipped)."""
     out: list[list] = []
     for r in it:
         r = list(r)
         if not out and sum(1 for v in r if v not in (None, "") and str(v).strip()) < 2:
-            continue  # title lines and blank lines above the table
-        if len(out) == max_rows + 1:  # the header and max_rows rows are in; r is one too many
+            continue
+        if len(out) == max_rows + 1:
             if cut:
                 break
             raise TooManyRows(max_rows + 1 + sum(1 for _ in it))
@@ -120,7 +103,7 @@ def _take(it, max_rows: int, cut: bool) -> list[list]:
 
 
 def _read_xls(data: bytes, sheet: str | None, max_rows: int, cut: bool) -> tuple[list[list], list[str]]:
-    import xlrd  # Excel 97-2003; only loaded for those files
+    import xlrd
 
     book = xlrd.open_workbook(file_contents=data, on_demand=True)
     sheets = book.sheet_names()
@@ -143,7 +126,6 @@ def _read_xls(data: bytes, sheet: str | None, max_rows: int, cut: bool) -> tuple
     return grid, sheets
 
 
-# ── Is the first row names or already data? ────────────────────────────────────
 _NUMBER = re.compile(r"^[-+]?[\d٠-٩,]*[.٫]?[\d٠-٩]+$")
 _DATE = re.compile(r"^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}")
 
@@ -161,13 +143,10 @@ def _year(v) -> bool:
 
 
 def _headerless(first: list, sample: list[list]) -> bool:
-    """A file exported without a header row: in every column whose values are numbers
-    or dates, the first row holds a number or date too. Names never do, except a
-    year as a column name ("2024"), which only counts when the column holds years."""
-    from .fields import guess_field  # fields imports nothing from here
+    from .fields import guess_field
 
     if any(guess_field(str(v))[1] >= 1.0 for v in first if v not in (None, "")):
-        return False  # a known column name ("Date", "الكمية")
+        return False
     typed = agree = 0
     for ci, v in enumerate(first):
         col = [r[ci] for r in sample if ci < len(r) and r[ci] not in (None, "")]

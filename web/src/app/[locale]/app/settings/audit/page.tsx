@@ -1,13 +1,14 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useLocale, useTx } from "@/i18n";
-import { useApiQuery } from "@/lib/useApi";
-import { dateTime, timeAgo } from "@/lib/format";
-import { AskIdrak, ErrorBox, PageHeader, Section, Table, type Col } from "@/components/app/kit";
+import { usePagedQuery } from "@/lib/usePaged";
+import { dateTime, num, timeAgo } from "@/lib/format";
+import { ErrorBox, PageHeader, Pager, Section, Table, type Col } from "@/components/app/kit";
+import { ScreenFilters } from "@/components/app/ScreenFilters";
 import { useSession } from "@/components/app/session";
-import { Badge, Card, Empty, Select } from "@/components/ui";
+import { Badge, Card, Empty } from "@/components/ui";
 import SettingsNav from "@/components/workspace/SettingsNav";
-import { SearchBox } from "@/components/workspace/common";
+import { SearchBox, useDebounced } from "@/components/workspace/common";
 
 type Entry = { id: string; action: string; entity: string | null; entity_id: string | null; details: Record<string, unknown> | null; created_at: string; full_name: string | null };
 
@@ -23,6 +24,19 @@ const ACTIONS: Record<string, [string, string]> = {
   "team.invite_revoked": ["Invitation revoked", "انلغت دعوة"],
   "product.updated": ["Product edited", "تعديل صنف"],
   "purchase.emailed": ["Supplier order emailed", "انبعتت طلبية لمورد"],
+  "purchase.whatsapp": ["Supplier order for WhatsApp", "طلبية لمورد عبر واتساب"],
+  "report.sent": ["Report sent", "انبعت تقرير"],
+  "notification.sent": ["Notification sent", "انبعت إشعار"],
+  "whatsapp.connected": ["WhatsApp connected", "انربط واتساب"],
+  "whatsapp.disconnected": ["WhatsApp disconnected", "انفصل واتساب"],
+  "order.pasted": ["Order added from a message", "انضاف طلب من رسالة"],
+  "order.accepted": ["Order accepted", "انقبل طلب"],
+  "order.delivered": ["Order delivered", "توصّل طلب"],
+  "order.cancelled": ["Order cancelled", "انلغى طلب"],
+  "order.ignored": ["Message marked as not an order", "رسالة مش طلب"],
+  "order.reopened": ["Order reopened", "انفتح طلب من جديد"],
+  "order.answered": ["Customer answered", "انرد على زبون"],
+  "order.sold": ["Order added to sales", "انضاف طلب للمبيعات"],
   "insight.dismissed": ["Insight dismissed", "تجاهل ملاحظة"],
   "report.viewed": ["Report viewed", "عرض تقرير"],
   "report.exported": ["Report exported", "تصدير تقرير"],
@@ -63,7 +77,6 @@ const ACTIONS: Record<string, [string, string]> = {
   "pos.store_key_connected": ["Online store connected", "انربط متجر إلكتروني"],
   "pos.lab_paired": ["Idrak Lab paired", "انربط Idrak Lab"],
 };
-/** What a line of detail, or the thing it happened to, is called. A technical name nobody listed is shown as it is. */
 const WORDS: Record<string, [string, string]> = {
   from: ["from", "من"], to: ["to", "إلى"], name: ["name", "الاسم"], name_ar: ["Arabic name", "الاسم بالعربي"],
   sales: ["sales", "المبيعات"], customers: ["customers", "الزبائن"], products: ["products", "الأصناف"], categories: ["categories", "الفئات"],
@@ -76,6 +89,7 @@ const WORDS: Record<string, [string, string]> = {
   format: ["format", "الصيغة"], period: ["period", "الفترة"], start: ["from", "من"], end: ["to", "لـ"],
   provider: ["system", "النظام"], display_name: ["name", "الاسم"], store: ["store", "المتجر"], stores: ["stores", "المتاجر"], currency: ["currency", "العملة"],
   mapped: ["matched", "انربط"], added: ["added", "انضاف"], sales_kept: ["sales kept", "مبيعات ضلّت"], status: ["result", "النتيجة"], state: ["state", "الحالة"],
+  channel: ["by", "عن طريق"], sale: ["invoice", "الفاتورة"], whatsapp: ["WhatsApp", "واتساب"], whatsapp_order: ["WhatsApp order", "طلب واتساب"], notification: ["notification", "إشعار"],
   note: ["note", "ملاحظة"], reason: ["reason", "السبب"], kind: ["type", "النوع"], trigger: ["started by", "بلّش من"],
   alert: ["alert", "تنبيه"], batch: ["import", "استيراد"], import_batch: ["import", "استيراد"], branch: ["branch", "فرع"], invitation: ["invitation", "دعوة"],
   membership: ["team member", "عضو بالفريق"], organization: ["business", "المشروع"], product: ["product", "صنف"], purchase: ["supplier order", "طلبية مورد"],
@@ -102,17 +116,13 @@ export default function AuditPage() {
   const locale = useLocale();
   const { can } = useSession();
   const allowed = can("manager");
-  const { data, error, refetch } = useApiQuery<Entry[]>(allowed ? "/audit" : null);
   const [q, setQ] = useState("");
   const [action, setAction] = useState("");
+  const typed = useDebounced(q.trim(), 300);
+  const { data, error, refetch, paging } = usePagedQuery<{ total: number; items: Entry[]; actions: string[] }>(allowed ? "/audit" : null, { q: typed, action });
 
   const label = (a: string) => (ACTIONS[a] ? tx(ACTIONS[a][0], ACTIONS[a][1]) : a);
   const word = (w: string | null) => (w && WORDS[w] ? tx(...WORDS[w]) : w || "");
-  const actions = useMemo(() => Array.from(new Set((data || []).map((e) => e.action))).sort(), [data]);
-  const rows = useMemo(() => {
-    const ql = q.trim().toLowerCase();
-    return data?.filter((e) => (!action || e.action === action) && (!ql || [e.full_name, e.entity, e.action, JSON.stringify(e.details || {})].some((s) => (s || "").toLowerCase().includes(ql))));
-  }, [data, q, action]);
 
   const cols: Col<Entry>[] = [
     { key: "created_at", label: tx("Time", "الوقت"), render: (e) => <span className="whitespace-nowrap"><span className="num text-ink">{dateTime(e.created_at, locale)}</span><span className="block text-[11px] text-ink-3">{timeAgo(e.created_at, locale)}</span></span> },
@@ -124,27 +134,21 @@ export default function AuditPage() {
 
   return (
     <div>
-      <PageHeader
-        eyebrow={tx("Admin · Settings", "الإدارة · الإعدادات")}
-        title={tx("Audit log", "سجل النشاط")}
-        subtitle={tx("Who changed what, and when — the last 200 actions. Automatic checks that found nothing new are left out.", "مين غيّر شو، وإمتى — آخر 200 إجراء. الفحوصات التلقائية اللي ما لقت إشي جديد مش معروضة.")}
-        actions={<AskIdrak q={tx("Summarise what changed in my business settings and prices this week.", "لخّصلي شو تغيّر بإعدادات المشروع والأسعار هالأسبوع.")} />}
-      />
+      <PageHeader title={tx("Settings", "الإعدادات")} />
       <SettingsNav />
 
       {!allowed ? (
         <Card><Empty title={tx("Managers and owners only", "للمدير والمالك بس")} body={tx("Ask the owner if you need to see the activity history.", "اطلب من المالك إذا بدك تشوف سجل النشاط.")} /></Card>
       ) : error ? <ErrorBox error={error} retry={refetch} /> : (
         <>
-          <div className="mb-4 flex flex-wrap items-center gap-2.5">
+          <ScreenFilters values={{ action }} onApply={(v) => setAction(v.action)} fields={[{ key: "action", label: tx("Action", "الإجراء"), options: [
+            { value: "", label: tx("All actions", "كل الإجراءات") }, ...(data?.actions || []).map((a) => ({ value: a, label: label(a) }))] }]} />
+          <div className="mb-4">
             <SearchBox value={q} onChange={setQ} placeholder={tx("Search user, item or detail…", "دوّر على مستخدم، عنصر أو تفصيل…")} />
-            <Select value={action} onChange={(e) => setAction(e.target.value)} aria-label={tx("Action", "الإجراء")}>
-              <option value="">{tx("All actions", "كل الإجراءات")}</option>
-              {actions.map((a) => <option key={a} value={a}>{label(a)}</option>)}
-            </Select>
           </div>
-          <Section title={tx("Activity", "النشاط")} subtitle={rows ? tx(`${rows.length} entries`, `${rows.length} إجراء`) : " "} bodyClass="p-0">
-            <Table<Entry> id="audit-table" rows={rows} cols={cols} dense empty={q || action ? tx("No entries match.", "ما في نتائج.") : tx("Nothing recorded yet.", "لسا ما في إشي مسجّل.")} />
+          <Section title={tx("Activity", "النشاط")} subtitle={data ? tx(`${num(data.total)} entries`, `${num(data.total)} إجراء`) : " "} bodyClass="p-0">
+            <Table<Entry> id="audit-table" rows={data?.items} cols={cols} dense empty={q || action ? tx("No entries match.", "ما في نتائج.") : tx("Nothing recorded yet.", "لسا ما في إشي مسجّل.")} />
+            <Pager {...paging} />
           </Section>
         </>
       )}

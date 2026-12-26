@@ -1,12 +1,3 @@
-"""Reconciliation and webhook health on a disposable PostgreSQL.
-
-The real LoyverseAdapter runs over a mocked HTTP transport, so recovery is
-observed through the ordinary pipeline against real transactions: a deliberately
-missed receipt is re-imported, a replay adds nothing, the incremental cursor
-never moves, a receipt awaiting review is not re-imported, and a stolen lease
-writes nothing. Fixtures are the synthetic receipts of test_loyverse.
-"""
-
 import copy
 import datetime as dt
 import unittest.mock as mock
@@ -23,7 +14,6 @@ from app.services.pos.test_loyverse import STORE, STORES, synthetic
 
 IMPORT_SINCE = "2020-06-23T00:00:00.000Z"
 NOW = dt.datetime(2020, 6, 24, 12, tzinfo=dt.timezone.utc)
-# Inside the default 48-hour trailing window that ends at NOW.
 IN_WINDOW = "2020-06-23T09:00:00.000Z"
 
 
@@ -39,7 +29,6 @@ def receipt(number="2-1009", *, updated_at=IN_WINDOW):
 
 
 def amended(number="2-1009", *, updated_at):
-    """The same receipt with a smaller discount: a new version that still reconciles."""
     r = receipt(number, updated_at=updated_at)
     r["line_items"][0] = {**r["line_items"][0], "total_discount": 6.4, "total_money": 18.6}
     r["total_money"] = 18.52
@@ -47,7 +36,6 @@ def amended(number="2-1009", *, updated_at):
 
 
 def unmatched(number="2-1010", *, updated_at=IN_WINDOW):
-    """A receipt whose line carries no identifier IDRAK can resolve."""
     r = receipt(number, updated_at=updated_at)
     r["line_items"][0] = {**r["line_items"][0], "item_id": None, "variant_id": None, "sku": "no-such-sku"}
     return r
@@ -77,7 +65,6 @@ class ReconcileCase(ConnectPostgresCase):
         self.enterContext(mock.patch.object(loyverse, "LoyverseAdapter", build))
         self.enterContext(mock.patch.object(loyverse_oauth, "access_token",
                                             mock.AsyncMock(return_value="synthetic-access-token")))
-        # The fixtures live in 2020, so every pass of this suite is anchored there.
         real_run = reconcile.run
         self.enterContext(mock.patch.object(
             reconcile, "run", lambda connection, **kw: real_run(connection, now=kw.pop("now", NOW), **kw)))
@@ -113,15 +100,11 @@ class ReconcileCase(ConnectPostgresCase):
 
 class RecoveryTests(ReconcileCase):
     async def test_missing_receipt_is_recovered_although_the_counts_match(self):
-        """The trap decision 2 forbids: as many rows stored as the window serves,
-        yet a different receipt in each. Identity comparison catches it."""
         self.receipts = [receipt("2-1009")]
         await jobs.enqueue(self.org, self.connection_id, kind="incremental", trigger="manual")
         await jobs.run_one()
         self.assertEqual([s["invoice_number"] for s in await self.sales()], ["2-1009"])
 
-        # The source now serves a different receipt in the same window: one stored,
-        # one expected — equal totals, disjoint identities.
         self.receipts = [receipt("2-1011")]
         stored = await self.pool.fetchval(
             "select count(*) from pos_source_records where org_id=$1 and entity='sales'", self.org)
@@ -176,7 +159,6 @@ class RecoveryTests(ReconcileCase):
     async def test_a_receipt_awaiting_review_is_counted_not_reimported(self):
         self.receipts = [unmatched("2-1010")]
         first = await self.run_reconcile()
-        # The first pass tries once: the line cannot be resolved, so it is parked.
         self.assertEqual((first["missing"], first["recovered"]), (1, 0))
         open_conflicts = await self.pool.fetchval(
             "select count(*) from pos_conflicts where org_id=$1 and status='open'", self.org)
@@ -204,7 +186,6 @@ class RecoveryTests(ReconcileCase):
         self.assertEqual(len(await self.sales()), reconcile.MAX_RECOVERED + 5)
 
     async def test_recovery_stops_when_another_worker_owns_the_window(self):
-        """A reconcile job's lease fences recovery exactly as a sync window's does."""
         self.receipts = [receipt("2-1009")]
         await jobs.enqueue_maintenance(self.org, self.connection_id, "reconcile")
         job = await jobs.claim(kinds=("reconcile",))
@@ -227,7 +208,6 @@ class RecoveryTests(ReconcileCase):
 
 
 def _one_event(raw: dict):
-    """Map one raw receipt the way the adapter does, without any HTTP."""
     return loyverse.map_receipt(copy.deepcopy(raw), STORES)
 
 
@@ -371,8 +351,6 @@ class RevokedAccessTests(ReconcileCase):
 
 
 class WebhookHealthTests(ReconcileCase):
-    """Loyverse documents no update operation, so a disabled hook is replaced."""
-
     OURS = "https://api.example.test/integrations/loyverse/webhook"
 
     async def asyncSetUp(self):
@@ -454,22 +432,6 @@ class WebhookHealthTests(ReconcileCase):
 
 
 class SettledErrorsAreRetired(ReconcileCase):
-    """An error nobody can act on held the whole connection at "update delayed".
-
-    On production, receipts 1-0007 and 1-0008 were imported by webhook, once
-    each, into the right branch. A later pass re-read them while the connection
-    had no branch_map and refused both with unmapped_store. Once the mapping was
-    settled the two errors could not clear by any ordinary route: the import path
-    clears an error only when the same event imports or updates, a receipt that
-    is already correct is skipped before it reaches that, and both had fallen
-    behind the incremental cursor so nothing would read them again. The merchant
-    was left with two errors, a connection reporting a problem, and no way to
-    find or clear it.
-
-    Reconciliation does read them, because it re-reads a trailing window on the
-    source's own axis. So it is reconciliation that retires them.
-    """
-
     async def _imported_receipt(self) -> str:
         receipt = synthetic(number="1-0007", total="2.500")
         self.receipts = [receipt]
@@ -501,7 +463,6 @@ class SettledErrorsAreRetired(ReconcileCase):
         self.assertIsNotNone(row["resolved_at"])
 
     async def test_the_sale_itself_is_not_touched(self):
-        """Retiring an error is a statement about the error, not about the books."""
         number = await self._imported_receipt()
         await self._open_error(number)
         before = await self.sales()
@@ -510,7 +471,6 @@ class SettledErrorsAreRetired(ReconcileCase):
         self.assertEqual(len(before), 1, "and certainly not imported a second time")
 
     async def test_an_error_for_a_receipt_the_window_does_not_cover_is_left_open(self):
-        """Reconciliation only speaks about what it actually read."""
         await self._imported_receipt()
         await self._open_error("1-9999")
         report = await self.run_reconcile()
@@ -518,7 +478,6 @@ class SettledErrorsAreRetired(ReconcileCase):
         self.assertEqual(await self._open_errors(), 1)
 
     async def test_a_receipt_still_awaiting_a_decision_keeps_its_error(self):
-        """An open conflict is a question for a person; it is not settled."""
         number = await self._imported_receipt()
         await self._open_error(number)
         await self.pool.execute(
@@ -531,7 +490,6 @@ class SettledErrorsAreRetired(ReconcileCase):
         self.assertEqual(await self._open_errors(), 1)
 
     async def test_a_missing_receipt_is_still_recovered_not_merely_declared_settled(self):
-        """The new path must not swallow a genuine gap."""
         self.receipts = [synthetic(number="1-0042", total="5.000")]
         report = await self.run_reconcile()
         self.assertEqual(report["missing"], 1)
@@ -540,22 +498,11 @@ class SettledErrorsAreRetired(ReconcileCase):
 
 
 class TheWindowItReportsIsTheWindowItRead(ReconcileCase):
-    """A leased pass must still read the whole trailing window.
-
-    fetch_changes walks the source one window at a time, and a worker's lease
-    stops it after the first. Reconciliation's window is twice that, so a leased
-    pass read the older day only: production's run reported window_start two days
-    back, expected 0, status healthy — for a connection with four receipts in the
-    day it did not read. "Healthy" has to mean looked at.
-    """
-
     async def test_a_receipt_in_the_second_day_of_the_window_is_seen(self):
         recent = synthetic(receipt_number='1-0099',
                            receipt_date='2020-06-24T09:00:00.000Z',
                            updated_at='2020-06-24T09:00:05.000Z')
         self.receipts = [recent]
-        # Already imported, so the pass has nothing to recover and the lease is
-        # never fenced: what is under test is whether the receipt was read.
         await pipeline.run_sync(str(self.org), None, await self.connection(), trigger='webhook')
 
         leased = {**await self.connection(), '_queue_lease': {'id': uuid.uuid4(), 'token': uuid.uuid4()}}

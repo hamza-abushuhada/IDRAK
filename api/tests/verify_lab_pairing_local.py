@@ -1,11 +1,4 @@
-"""Opt-in pairing integration test: two NEW localhost idrak_lab_test_* databases.
-
-No dotenv credentials, remote hosts, application lifespan, deployment or production
-migration runner is used. Initializes a disposable baseline plus additive migrations.
-Run with IDRAK_PAIRING_TEST_DATABASE_URL and IDRAK_LAB_TEST_DATABASE_URL.
-"""
 import asyncio
-import base64
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
@@ -56,7 +49,6 @@ async def main():
     from app.routers.integrations import router
     from app.services.pos import pairing, pipeline, lab as adapters
     lab = pg.lab
-    # Guard both databases before any schema writes.
     for url, schema in ((api_url, 'public'), (lab_url, 'idrak_lab_source')):
         c = await asyncpg.connect(url)
         assert await c.fetchval('SELECT count(*) FROM information_schema.tables WHERE table_schema=$1', schema) == 0, 'Use empty test databases'
@@ -72,10 +64,10 @@ async def main():
                      '009_pos_channels_webhooks.sql', '010_pos_identity_by_entity.sql', '011_lab_pairing.sql'):
             async with c.transaction():
                 await c.execute((migrations / name).read_text(encoding='utf-8'))
-        await c.execute((migrations / '011_lab_pairing.sql').read_text(encoding='utf-8'))  # replay
+        await c.execute((migrations / '011_lab_pairing.sql').read_text(encoding='utf-8'))
     finally:
         await c.close()
-    pg.initialize(); pg.initialize()  # Lab additive migration is idempotent too.
+    pg.initialize(); pg.initialize()
     spec = importlib.util.spec_from_file_location('pairing_lab_test_app', ROOT / 'tools/idrak-connect-lab/serverless_app.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -149,8 +141,6 @@ async def main():
                     results.append(response.json())
                     assert (await client.post('/integrations/lab/pair', headers=headers, json={'code': code, 'intent': intent})).status_code == 409
                 assert ca.post('/api/pairing-codes', json={'intent': intent_b}, headers=origin).status_code == 409
-                # IDRAK's own registry independently rejects a conflicting shop,
-                # even if the upstream service were to return inconsistent data.
                 from app.auth import Ctx
                 from unittest.mock import AsyncMock
                 fake = {'shop_id': shop_a['shop_id'], 'org_id': org_b,
@@ -168,7 +158,6 @@ async def main():
                 assert (await client.post('/integrations/connections/' + cid_b + '/sync', headers=ha)).status_code == 404
                 assert (await client.get('/integrations/connections', headers=ha)).status_code == 200
                 assert all(c['account_ref'] == shop_a['shop_id'] for c in (await client.get('/integrations/connections', headers=ha)).json())
-                # Each browser creates sales only in its own Lab shop.
                 for browser, path, qty in ((ca, '/api/pos/sales', 2), (cb, '/api/pos/sales', 1), (cb, '/api/web/orders', 1)):
                     assert browser.post(path, json={'items': [{'sku': 'BRG-001', 'quantity': qty}]}, headers=origin).status_code == 200
                 connections = await db.fetch('SELECT * FROM pos_connections ORDER BY provider_code')
@@ -181,7 +170,6 @@ async def main():
                     detail = await client.get('/integrations/connections/' + conn['id'], headers=ha if conn['org_id'] == org_a else hb)
                     assert detail.status_code == 200
                     assert secret['token'] not in detail.text and secret['webhook_secret'] not in detail.text
-                # Integration token cannot sell, administer shops, read catalog or select another shop.
                 secret_a = credentials[(org_a, 'lab_pos')]
                 with TestClient(module.app, base_url=pairing.LAB_ORIGIN) as service:
                     token_headers = {'Authorization': 'Bearer ' + secret_a['token']}
@@ -196,7 +184,6 @@ async def main():
                         assert r.status_code == 200
                         return r.json()
                 with patch.object(adapters._LabAdapter, '_get', pull):
-                    # Concurrent syncs must not duplicate canonical sales.
                     await asyncio.gather(*(pipeline.run_sync(c['org_id'], None, c) for c in connections),
                                          *(pipeline.run_sync(c['org_id'], None, c) for c in connections))
                     assert await db.fetchval('SELECT count(*) FROM sales WHERE org_id=$1', org_a) == 1
@@ -208,7 +195,6 @@ async def main():
                         assert await db.fetchval('SELECT count(*) FROM products WHERE org_id=$1', oid) == 1
                         assert await db.fetchval('SELECT count(*) FROM inventory_levels WHERE org_id=$1', oid) == 1
                         assert await db.fetchval('SELECT quantity FROM inventory_levels WHERE org_id=$1', oid) == 58
-                    # Re-pairing the same shop/org resumes existing connections and cursors.
                     original_ids = {c['id'] for c in connections if c['org_id'] == org_a}
                     cursor_before = await db.fetch('SELECT id,cursor FROM pos_connections WHERE org_id=$1 ORDER BY id', org_a)
                     assert (await client.delete('/integrations/connections/' + next(iter(original_ids)), headers=ha)).status_code == 200
@@ -241,7 +227,6 @@ async def main():
                     pass
                 else:
                     raise AssertionError('cross-shop pull payload was accepted')
-                # Ciphertext cannot be transplanted across tenants, even if a DB row is corrupted.
                 with patch.object(db, 'fetchrow', return_value={'credentials_encrypted': stored['credentials_encrypted']}):
                     try:
                         await pairing.load_credentials({**conn_a, 'account_ref': 'shop-other'}, org_a)
@@ -249,7 +234,6 @@ async def main():
                         pass
                     else:
                         raise AssertionError('credential transplant was accepted')
-                # Single-use redemption is atomic under simultaneous Lab requests.
                 intent = pairing.new_intent(org_a, uid_a)['intent']
                 code = ca.post('/api/pairing-codes', json={'intent': intent}, headers=origin).json()['code']
                 raw = json.dumps({'code': code, 'intent': intent, 'timestamp': int(time.time())}).encode()
@@ -261,7 +245,6 @@ async def main():
                         except lab.LabAuthError as exc:
                             return exc.status
                     assert sorted(pool.map(redeem_once, range(2))) == [200, 409]
-                # Expired code, forged intent, and browser/operator exchange without service auth.
                 intent = pairing.new_intent(org_a, uid_a)['intent']
                 code = ca.post('/api/pairing-codes', json={'intent': intent}, headers=origin).json()['code']
                 with lab.connect(lab.SOURCE_DB) as c:

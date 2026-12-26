@@ -1,13 +1,3 @@
-"""One shop is one connection, one branch and one history, wherever it lives.
-
-Production held a single WooCommerce store twice. Its address had changed between
-two sessions, the address was all IDRAK knew it by, and so the second visit made a
-second branch, imported all thirteen of its sales again and counted the same 35
-bags of coffee as 70. These run the whole linking flow against a real database
-and a store under test control, from both sides: the store that moved must be
-recognised, and two shops that merely look alike must never be joined.
-"""
-
 import datetime as dt
 import unittest.mock as mock
 from decimal import Decimal
@@ -24,8 +14,6 @@ OTHER_UID = '0a1b2c3d-1111-4222-8333-444455556666'
 
 
 class IdentityCase(SyncCase):
-    """Stores by host: which are answering, and who each says it is."""
-
     async def asyncSetUp(self):
         self.sites = {STORE: {'uid': UID, 'home': f'https://{STORE}'}}
         self.modified = None
@@ -48,8 +36,6 @@ class IdentityCase(SyncCase):
         return super().handle(request)
 
     async def link_at(self, host):
-        # The connection itself asks the old address who it is, so its client has
-        # to go through the same mocked transport.
         started = await self.begin(f'https://{host}')
         await auth.callback(self.body(started['intent']))
         return await auth.finish(started['intent'], self.ctx, transport=self.transport)
@@ -113,7 +99,6 @@ class ShopsThatOnlyLookAlike(IdentityCase):
         self.assertEqual((shape['connections'], shape['branches']), (2, 2))
 
     async def test_a_copy_that_inherited_the_id_stays_apart_while_the_original_answers(self):
-        """A staging copy of a shop carries its id. Both sites are real."""
         self.sites[MOVED] = {'uid': UID, 'home': f'https://{MOVED}'}
         real = woo.Client.__init__
 
@@ -148,7 +133,6 @@ class ShopsThatOnlyLookAlike(IdentityCase):
 
 class StockFollowsTheSale(IdentityCase):
     async def test_a_sale_and_the_balance_it_leaves_arrive_in_the_same_pass(self):
-        """35 in IDRAK, 33 in the store: the order had arrived and its stock had not."""
         await self.read_everything()
         now = dt.datetime.now(dt.timezone.utc)
         stamp = now.strftime('%Y-%m-%dT%H:%M:%S')
@@ -183,8 +167,6 @@ class StockFollowsTheSale(IdentityCase):
 
 
 class AQuestionWithAnAnswer(IdentityCase):
-    """An order naming a product IDRAK does not have, from question to books."""
-
     async def ask(self):
         order = {**DOC_ORDER, 'id': 910, 'number': '910', 'line_items': [
             {**li, 'product_id': 5000 + i, 'variation_id': 0, 'sku': '', 'global_unique_id': ''}
@@ -220,8 +202,6 @@ class AQuestionWithAnAnswer(IdentityCase):
             await review.match(str(self.org), str(self.user), str(q['id']),
                                product_id=q['suggestions'][0]['id'], create=False)
         self.assertEqual(await self.pool.fetchval('select count(*) from sales where org_id=$1', self.org), 0)
-        # The order is older than the checkpoint, so only being asked for by
-        # number brings it back.
         await self.pool.execute("update pos_connections set cursor=$2 where id=$1", self.connection['connection_id'],
                                 {'updated_at_min': dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')})
         with self.patched():
@@ -264,7 +244,6 @@ class AQuestionWithAnAnswer(IdentityCase):
 
 class TheFirstImportFinishes(IdentityCase):
     async def test_every_window_is_read_in_one_go_products_first(self):
-        """Weeks of history used to arrive one pass at a time, a quarter hour apart."""
         order = []
 
         async def sync(org, user, conn, **kw):

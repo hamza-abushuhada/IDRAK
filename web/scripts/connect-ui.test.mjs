@@ -1,23 +1,13 @@
-/** T5.1 / T5.2 — the promises the Connect screens make to a merchant.
- *
- *  There is no component test runner in this repository and adding one is not
- *  part of this task, so these are source-level invariants run by Node's own
- *  test runner: no dependency, no build step. They cannot prove a layout looks
- *  right; they can prove the things that would quietly break the promise —
- *  a third platform creeping back in, a "coming soon" card returning, an
- *  English string shipped without its Arabic, a credential reaching a screen,
- *  or a percentage appearing where no honest percentage exists.
- */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const read = (p) => readFileSync(new URL(`../src/${p}`, import.meta.url), 'utf8');
-/** Comments explain the rules; only the code has to obey them. */
 const code = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 const vendors = read('components/app/connect/vendors.tsx');
 const wizard = read('components/app/connect/ConnectWizard.tsx');
-const page = read('app/[locale]/app/integrations/page.tsx');
+const page = ['workspace/data/ConnectTab.tsx', 'app/connect/system.ts', 'app/connect/SystemCard.tsx', 'app/connect/ManageSystem.tsx']
+  .map((f) => read(`components/${f}`)).join('\n');
 const review = read('app/[locale]/app/integrations/review/page.tsx');
 const model = read('components/app/connect/model.ts');
 
@@ -26,8 +16,8 @@ test('a passed test on a stopped connection says it still has to be connected ag
 });
 
 test('stock whose cost is unknown is never shown as worth nothing', () => {
-  const inventory = code(read('components/workspace/products/InventoryTab.tsx'));
-  const value = inventory.slice(inventory.indexOf('key: "value"'), inventory.indexOf('key: "next_expiry"'));
+  const inventory = code(read('components/workspace/products/ProductsTab.tsx'));
+  const value = inventory.slice(inventory.indexOf('key: "value"'), inventory.indexOf('key: "sold30"'));
   assert.match(value, /cost_known === false \? [\s\S]{0,80}tx\("no cost"/);
   assert.match(inventory, /with no cost, left out/);
 });
@@ -37,59 +27,64 @@ test('a report is taken away through Export alone, in all three formats', () => 
   assert.match(menu, /tx\("Export", "تصدير"\)/);
   for (const format of ['pdf', 'xlsx', 'csv']) assert.match(menu, new RegExp(`go\\("${format}"\\)`));
   for (const file of ['components/reports/ExportMenu.tsx', 'components/reports/ReportScreen.tsx',
-    'components/reports/ReportView.tsx', 'components/reports/CatalogGrid.tsx', 'app/[locale]/app/reports/page.tsx']) {
+    'components/reports/SendReport.tsx', 'components/reports/ReportView.tsx', 'components/reports/CatalogGrid.tsx', 'app/[locale]/app/reports/page.tsx']) {
     assert.doesNotMatch(code(read(file)), /window\.print|Printer|tx\("Print"/, `${file} prints by itself`);
   }
 });
 
 test('a shop with nothing uploaded is never told it has no leaks', () => {
-  for (const tab of ['LeaksTab', 'OverviewTab']) {
-    const source = code(read(`components/workspace/insights/${tab}.tsx`));
-    const asked = source.search(/checked === false \? \([\s\S]{0,120}Nothing to check yet/);
-    assert.ok(asked > 0 && asked < source.search(/We check again every few minutes/), `${tab} calls an empty shop clean`);
-  }
+  const source = code(read('components/workspace/insights/LeaksTab.tsx'));
+  const asked = source.search(/checked === false \? \([\s\S]{0,120}Nothing to check yet/);
+  assert.ok(asked > 0 && asked < source.search(/We check again every few minutes/), 'an empty shop is called clean');
 });
 
 test('goals are changed only from a manager\'s dashboard, and uploaded files are not opened to a cashier', () => {
-  const dash = read('app/[locale]/app/page.tsx');
-  const links = dash.split('\n').filter((l) => l.includes('/app/insights?tab=goals'));
-  assert.equal(links.length, 2);
-  for (const l of links) assert.match(l, /action=\{can\("manager"\) && </);
+  const buttons = read('components/home/Dashboard.tsx').split('\n').filter((l) => l.includes('setEditing(true)'));
+  assert.equal(buttons.length, 2);
+  for (const l of buttons) assert.match(l, /action=\{can\("manager"\) && </);
   assert.match(read('app/[locale]/app/data/layout.tsx'), /<RoleGate min="accountant">/);
 });
 
-test('a cashier\'s menu is the dashboard, IDRAK AI, sales, products and customers', () => {
+test('a cashier\'s menu is AI, dashboard, sales, products, customers, notifications and settings', () => {
   const items = [...read('components/app/AppShell.tsx').matchAll(/\{ href: "([^"]+)", en: [^}]*\}/g)];
   const open = items.filter((m) => !/min: "(accountant|manager|owner)"/.test(m[0])).map((m) => m[1]);
-  assert.deepEqual(open, ['/app', '/app/assistant', '/app/sales', '/app/products', '/app/customers']);
+  assert.deepEqual(open, ['/app', '/app/dashboard', '/app/sales', '/app/products', '/app/customers', '/app/notifications', '/app/settings']);
   assert.equal(items.length, 12);
 });
 
 test('a closed screen stays closed when its address is typed', () => {
-  for (const area of ['suppliers', 'operations', 'insights', 'reports', 'settings', 'data', 'integrations']) {
+  for (const area of ['reorder', 'suppliers', 'insights', 'reports', 'data', 'integrations']) {
     assert.match(read(`app/[locale]/app/${area}/layout.tsx`), /<RoleGate min="accountant">\{children\}<\/RoleGate>/, area);
   }
-  const products = code(read('app/[locale]/app/products/page.tsx'));
-  for (const tab of ['reorder', 'basket']) assert.match(products, new RegExp(`value: "${tab}"[^}]*min: "accountant"`));
-  assert.match(products, /TABS\.filter\(\(t\) => finance \|\| !\("min" in t\)\)/);
-  assert.match(products, /<PageTabs [^>]*tabs=\{tabs\}/);
+  assert.match(read('app/[locale]/app/settings/layout.tsx'), /own \? <>\{children\}<\/> : <RoleGate min="accountant">\{children\}<\/RoleGate>/);
+  const settings = code(read('app/[locale]/app/settings/page.tsx'));
+  const forAll = settings.slice(settings.indexOf('export default function SettingsPage'), settings.indexOf('function BusinessSettings'));
+  assert.match(forAll, /if \(can\("accountant"\)\) return <BusinessSettings \/>;/);
+  assert.doesNotMatch(forAll.slice(forAll.indexOf('BusinessSettings />')), /SettingsNav|BranchesCard|DangerCard|BusinessForm|useApiQuery/);
+  const notes = code(read('app/[locale]/app/notifications/page.tsx'));
+  assert.match(notes, /value: "rules"[^}]*min: "accountant"/);
+  assert.match(notes, /TABS\.filter\(\(t\) => finance \|\| !\("min" in t\)\)/);
+  const sales = code(read('app/[locale]/app/sales/page.tsx'));
+  assert.match(sales, /value: "whatsapp"[^}]*min: "accountant"/);
+  assert.match(sales, /TABS\.filter\(\(t\) => finance \|\| !\("min" in t\)\)/);
+  assert.match(sales, /<PageTabs [^>]*tabs=\{tabs\}/);
 });
 
 test('no cost, profit or margin is drawn for a cashier', () => {
-  const dash = code(read('app/[locale]/app/page.tsx'));
+  const dash = code(read('components/home/Dashboard.tsx'));
   assert.match(dash, /\{finance && <Stat id="kpi-profit"/);
   assert.match(dash, /\{!finance \? \([\s\S]{0,400}\) : <Stat id="kpi-margin"/);
   assert.match(dash, /<SalesTrendChart series=\{d\.series\} profit=\{finance\}/);
   assert.match(dash, /!finance \? \[\] : \[\{ key: "margin"/);
-  assert.match(dash, /!can\("accountant"\) \? null : m === null/);
-  assert.match(dash, /can\("accountant"\) && <Link href=\{`\/\$\{locale\}\/app\/operations/);
+  assert.match(dash, /can\("accountant"\) && <Link href=\{`\/\$\{locale\}\/app\/insights\?tab=branches/);
   const list = code(read('components/workspace/products/ProductsTab.tsx'));
   assert.match(list, /!finance \? \{ key: "price", label: tx\("Price", "السعر"\)/);
   assert.match(list, /!finance \? \[\] : \[\{\s*key: "margin"/);
   assert.match(list, /finance \|\| f\.v !== "below_cost"/);
-  assert.match(code(read('components/workspace/products/InventoryTab.tsx')), /!finance \? \[\] : \[\{\s*key: "value"/);
+  assert.match(list, /!finance \? \[\] : \[\{\s*key: "value"/);
+  assert.match(list, /\{finance && \(\s*<div[^>]*>\s*\{shelf \? \(\s*<>\s*<Stat tone="terra" label=\{tx\("Stock value at cost"/);
   const one = code(read('app/[locale]/app/products/[id]/page.tsx'));
-  for (const part of ['<div data-basira="cost-field">', '<Section id="product-forecast"', '<div className="min-w-0 lg:col-span-3">',
+  for (const part of ['<div data-basira="cost-field">', '<Section id="product-forecast"',
     '<Stat label={tx("Margin"', '<Stat label={tx("Expected next 30 days"', '<Section className="lg:col-span-2" title={tx("Names Idrak has learned"']) {
     assert.ok(one.includes(`{finance && ${part}`), part);
   }
@@ -98,11 +93,11 @@ test('no cost, profit or margin is drawn for a cashier', () => {
 });
 
 test('IDRAK AI offers a cashier only what it will answer', () => {
-  const chat = code(read('components/assistant/ChatScreen.tsx'));
+  const chat = code(read('components/assistant/Composer.tsx'));
   const commands = [...chat.matchAll(/\{ cmd: "\/(\w+) ?"[^}]*\}/g)];
   assert.deepEqual(commands.filter((m) => !m[0].includes('min: "accountant"')).map((m) => m[1]), ['goto', 'help']);
   assert.match(chat, /COMMANDS\.filter\(\(c\) => \(!c\.min \|\| can\(c\.min\)\)/);
-  assert.match(chat, /finance \? SUGGESTIONS : \[\.\.\.SUGGESTIONS\.filter\(\(s\) => !s\.min\)/);
+  assert.doesNotMatch(chat, /SUGGESTIONS/);
 });
 
 test('the Team page names every area a cashier has, in both languages', () => {
@@ -141,7 +136,6 @@ test('the Lab and the API-key store are internal tooling, not a merchant choice'
 });
 
 test('an address anyone can type opens no support tool', () => {
-  // Drawn only for IDRAK support, and nothing asks the question without saying who.
   assert.match(code(model), /internalTools = \(me[\s\S]{0,120}me\?\.is_super_admin === true\s*&&[\s\S]{0,120}"internal"/);
   for (const source of [wizard, page].map(code)) assert.doesNotMatch(source, /internal(Tools|Param)\(\)/);
 });
@@ -165,8 +159,35 @@ test('type is still chosen before platform, over four phases', () => {
   assert.match(model, /PHASES = 4/);
 });
 
-test('connecting another account is still offered', () => {
-  assert.match(page, /Connect another account|ربط حساب آخر/);
+test('connecting another system is always offered: a till, a shop or WhatsApp', () => {
+  assert.match(code(page), /\{canManage && \([\s\S]{0,300}<ConnectChoices /);
+  const choices = code(read('components/app/connect/ConnectChoices.tsx'));
+  for (const kind of ['pos', 'store', 'whatsapp']) assert.match(choices, new RegExp(`k: "${kind}" as const`));
+});
+
+test('each screen keeps its filters behind one button', () => {
+  for (const file of ['app/[locale]/app/sales/page.tsx', 'components/workspace/products/ProductsTab.tsx', 'components/workspace/products/ReorderTab.tsx',
+    'components/workspace/customers/CustomersList.tsx', 'components/workspace/insights/ForecastTab.tsx', 'components/workspace/operations/EmployeesTab.tsx',
+    'components/workspace/sales/OrdersTab.tsx', 'components/home/Dashboard.tsx', 'components/reports/Filters.tsx', 'app/[locale]/app/settings/audit/page.tsx']) {
+    const source = code(read(file));
+    assert.match(source, /<ScreenFilters /, file);
+    assert.doesNotMatch(source, /<Select\b|<Chip\b/, `${file} has a filter outside the dialog`);
+  }
+});
+
+test('an order sent by WhatsApp keeps its message after its supplier leaves the list', () => {
+  const source = code(read('components/workspace/products/ReorderTab.tsx'));
+  const screen = source.slice(source.indexOf('function ReorderScreen'), source.indexOf('function Groups'));
+  assert.match(screen, /useState<POResult\["purchase_orders"\] \| null>/);
+  assert.match(screen, /<Modal open=\{!!messages\}/);
+});
+
+test('a WhatsApp link always carries the number with its country, or none', async () => {
+  const { waNumber, waLink } = await import('../src/lib/whatsapp.ts');
+  for (const raw of ['0791234567', '+962 79 123 4567', '00962791234567', '962 0791234567', '٠٧٩١٢٣٤٥٦٧', '791234567']) assert.equal(waNumber(raw), '962791234567', raw);
+  assert.equal(waNumber('+971501234567'), '971501234567');
+  for (const bad of [null, '', '12', '079123', '0212345678']) assert.equal(waNumber(bad), '', String(bad));
+  assert.equal(waLink('a & b\nج', '0791234567'), 'https://wa.me/962791234567?text=a%20%26%20b%0A%D8%AC');
 });
 
 test('every merchant-facing string ships in both languages', () => {
@@ -216,43 +237,31 @@ test('the review screen speaks to a shopkeeper, not to an engineer', () => {
 });
 
 test('an unmapped store is asked the one question that resolves it', () => {
-  // "Handled" closed the question without answering it: the mapping was never
-  // written, the held sales stayed out, and the next sync failed the same way.
-  // Production ran in that state on both Loyverse connections.
   assert.match(code(review), /STORE_REASONS = new Set\(\["unmapped_store"/);
   assert.match(code(review), /STORE_REASONS\.has\(q\.reason\)[\s\S]{0,1200}Choose the branch/);
   assert.match(code(review), /connections\/\$\{g\.first\.connection_id\}\/stores/);
-  // The branches come from the org, so the owner picks one rather than typing an id.
   assert.match(code(review), /branches\.map\(/);
 });
 
 test('an unrecognised item is answered with a product, a new one, or left out', () => {
-  // Two buttons that answered nothing left the record out for good.
   assert.match(code(review), /conflicts\/\$\{g\.first\.id\}\/product/);
   assert.match(code(review), /Add as a new product/);
   assert.match(code(review), /Leave it out/);
-  // The source's own identifiers mean nothing to a shopkeeper.
   assert.doesNotMatch(code(review), /\{[^}]*(external_id|reference_id|event_type)\}\s*</);
 });
 
 test('linking a store does not claim the sales have already arrived', () => {
-  // A sync is queued; the sales are not in yet. Saying "imported" would be a
-  // number the merchant would go looking for and not find.
   assert.match(code(review), /comes in by itself in a moment/);
   assert.doesNotMatch(code(review), /sales imported|تم استيراد/i);
 });
 
 test('sales arrive by themselves, so no merchant is offered Sync now', () => {
-  const page = code(readFileSync(new URL('../src/app/[locale]/app/integrations/page.tsx', import.meta.url), 'utf8'));
-  // Both buttons: support reaches them with ?internal=1, and a deployment with
-  // no schedule keeps them because there nothing else would bring the sales in.
-  assert.equal((page.match(/tx\("Sync now"/g) || []).length, 2);
-  assert.equal((page.match(/\(internalTools\(me\) \|\| !autoSync\) && \(?\s*<Button size="sm"/g) || []).length, 2);
+  assert.equal((code(page).match(/tx\("Sync now"/g) || []).length, 2);
+  assert.equal((code(page).match(/\(internalTools\(me\) \|\| !autoSync\) && \(?\s*<Button size="sm"/g) || []).length, 2);
 });
 
 test('a plan that shares only recent sales says from which day', () => {
-  const page = code(readFileSync(new URL('../src/app/[locale]/app/integrations/page.tsx', import.meta.url), 'utf8'));
-  assert.match(page, /conn\.history_from && [\s\S]{0,260}For older sales, upload a file/);
+  assert.match(code(page), /conn\.history_from && [\s\S]{0,260}For older sales, upload a file/);
 });
 
 test('an invoice shows its amounts to the fils, never rounded', () => {
@@ -267,34 +276,27 @@ test('a system read on a schedule says how often, not "every few minutes"', () =
 });
 
 test('a system that cannot sync never says its updates arrive', async () => {
-  // Production showed "Updates arrive on their own" beside "Needs reconnection",
-  // and "Manual sync" on a system that was not connected to anything.
   const { updatesBy } = await import(new URL('../src/components/app/connect/model.ts', import.meta.url));
   const conn = (state, updates_by, status = 'connected') => ({ status, last_success_at: 'x', status_detail: { state, updates_by } });
   assert.equal(updatesBy([conn('needs_reconnection', 'webhook')]), 'paused');
   assert.equal(updatesBy([conn('needs_reconnection', 'polling', 'error')]), 'paused');
   assert.equal(updatesBy([{ status: 'error', last_error: 'reconnect_required', last_success_at: 'x' }]), 'paused');
   assert.equal(updatesBy([conn('disconnected', 'manual', 'disconnected')]), 'off');
-  // Lacking only a newer permission, a link keeps bringing its sales in.
   const oneMorePermission = conn('needs_reconnection', 'webhook');
   oneMorePermission.status_detail.needs_reconsent = true;
   assert.equal(updatesBy([oneMorePermission]), 'webhook');
   assert.equal(updatesBy([{ ...oneMorePermission, last_error: 'reconnect_required' }]), 'paused');
   assert.match(code(page), /conns\.some\(stoppedUntilReconnected\)[\s\S]{0,600}Your sales keep arriving meanwhile/);
-  // What works is still described as it was, also beside a channel that does not.
   assert.equal(updatesBy([conn('connected', 'webhook')]), 'webhook');
   assert.equal(updatesBy([conn('connected', 'polling')]), 'polling');
   assert.equal(updatesBy([conn('connected', 'manual')]), 'manual');
   assert.equal(updatesBy([conn('needs_reconnection', 'webhook'), conn('connected', 'polling')]), 'polling');
   assert.equal(updatesBy([conn('disconnected', 'manual', 'disconnected'), conn('connected', 'webhook')]), 'webhook');
-  // Both screens ask about the pause before they promise anything.
   assert.match(code(page), /updates === "off"[\s\S]{0,120}updates === "paused"[\s\S]{0,220}Updates arrive on their own/);
   assert.match(code(page), /updates === "paused"[\s\S]{0,320}autoSync \? tx\("New sales, refunds/);
 });
 
 test('an owner comes back from Loyverse in the language they started in', async () => {
-  // Loyverse returns to one registered address, under /ar. An owner who started in
-  // English landed on Arabic screens without having changed anything.
   const store = new Map();
   globalThis.sessionStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
   try {
@@ -303,7 +305,6 @@ test('an owner comes back from Loyverse in the language they started in', async 
     const started = (locale) => savePending({ intent: 'i', state: 's', org: 'o', user: 'u', expires_at: Date.now() / 1000 + 600, locale }, 'loyverse');
 
     started('en');
-    // The code travels on untouched, and the request is still there to be consumed once.
     assert.equal(returnInOwnLanguage('loyverse', 'ar', back), '/en/app/integrations/loyverse/callback?code=a%2Bb&state=s#x');
     assert.equal(returnInOwnLanguage('loyverse', 'en', { ...back, pathname: '/en/app/integrations/loyverse/callback' }), null);
     assert.equal(takePending('loyverse').state, 's');
@@ -311,7 +312,6 @@ test('an owner comes back from Loyverse in the language they started in', async 
 
     started('ar');
     assert.equal(returnInOwnLanguage('loyverse', 'ar', back), null);
-    // Nothing saved, an older request without a language, or an odd value: stay, never go elsewhere.
     for (const odd of [undefined, '/evil.example', 'fr', 7]) {
       started(odd);
       assert.equal(returnInOwnLanguage('loyverse', 'ar', back), null);
@@ -320,7 +320,6 @@ test('an owner comes back from Loyverse in the language they started in', async 
     assert.equal(returnInOwnLanguage('loyverse', 'ar', back), null);
   } finally { delete globalThis.sessionStorage; }
   const callback = code(readFileSync(new URL('../src/app/[locale]/app/integrations/loyverse/callback/page.tsx', import.meta.url), 'utf8'));
-  // Asked before the request is consumed or the code leaves the address bar.
   assert.ok(callback.indexOf('returnInOwnLanguage("loyverse"') < callback.indexOf('takePending("loyverse")'));
   assert.match(code(wizard), /locale: tx\.locale \}, "loyverse"\)/);
 });
@@ -346,8 +345,8 @@ test('choosing another business in one tab does not move the other tabs', async 
   assert.equal(orgOfTab(two, browser), 'A');
   keepOrg('B', two, browser);
   assert.equal(orgOfTab(two, browser), 'B');
-  assert.equal(orgOfTab(one, browser), 'A');          // what this tab shows is what it saves into
-  assert.equal(orgOfTab(box(), browser), 'B');        // a new tab opens in the last one used
+  assert.equal(orgOfTab(one, browser), 'A');
+  assert.equal(orgOfTab(box(), browser), 'B');
   keepOrg(null, two, browser);
   assert.equal(orgOfTab(two, browser), null);
   assert.equal(orgOfTab(one, browser), 'A');
@@ -356,19 +355,19 @@ test('choosing another business in one tab does not move the other tabs', async 
 test('a tab never asks the server as another account than the one it shows', async () => {
   const { holdTab, releaseTab, stillOurs, wasDenied } = await import('../src/lib/tab.ts');
   const left = []; let denied = 0;
-  assert.equal(stillOurs('anybody'), true);           // no account on screen, as on the invitation page
+  assert.equal(stillOurs('anybody'), true);
   assert.equal(holdTab('owner', () => left.push('left'), () => denied++), false);
   assert.equal(stillOurs('owner'), true);
   wasDenied();
   assert.equal(stillOurs('cashier'), false);
-  assert.equal(stillOurs('cashier'), false);          // refused each time, told to leave once
+  assert.equal(stillOurs('cashier'), false);
   wasDenied();
   assert.deepEqual(left, ['left']);
   assert.equal(denied, 1);
-  releaseTab();                                       // signing out here is no surprise to this tab
+  releaseTab();
   assert.equal(stillOurs(null), true);
-  assert.equal(holdTab('cashier', () => left.push('left'), () => {}), true);   // the page was the owner's before
-  assert.equal(stillOurs(null), false);               // signed out in another tab
+  assert.equal(holdTab('cashier', () => left.push('left'), () => {}), true);
+  assert.equal(stillOurs(null), false);
   assert.deepEqual(left, ['left', 'left']);
   releaseTab();
 });
@@ -399,13 +398,13 @@ test('only the invited address is offered Accept, and registering from an invita
   assert.match(page, /sameEmail\(account, found\.email\) \? \([\s\S]{0,160}onClick=\{accept\}/);
   assert.equal(page.match(/onClick=\{accept\}/g).length, 1);
   assert.match(page, /onAuthStateChange\(/);
-  assert.doesNotMatch(page, /signOut\(/);                          // nobody is signed out to answer one
-  assert.equal(page.match(/\{choices\}/g).length, 2);              // signed out, or signed in as someone else
+  assert.doesNotMatch(page, /signOut\(/);
+  assert.equal(page.match(/\{choices\}/g).length, 2);
   assert.match(signup, /emailRedirectTo: `\$\{window\.location\.origin\}\$\{invite \? next :/);
   assert.match(signup, /\.\.\.\(invite && \{ invite \}\)/);
   assert.match(login, /inviteIn\(back\) \? back :/);
   assert.match(onboarding, /registeredFrom\([\s\S]*inviteState\(i\) === "open"[\s\S]*\/invite\/\$\{token\}/);
-  for (const f of [signup, login, code(read('components/GoogleButton.tsx'))]) assert.doesNotMatch(f, /startsWith\("\/"\)/);   // one rule, in one place
+  for (const f of [signup, login, code(read('components/GoogleButton.tsx'))]) assert.doesNotMatch(f, /startsWith\("\/"\)/);
 });
 
 test('every request is held to its tab, and a changed account, business or role is not shown old figures', () => {
@@ -418,7 +417,6 @@ test('every request is held to its tab, and a changed account, business or role 
   assert.match(leave, /setMe\(null\)[\s\S]*forget\(\)/);
   assert.match(session, /if \(shown\.current && shown\.current !== now\) forget\(\)/);
   assert.match(session, /const forget = [^\n]*qc\.clear\(\); useAssistant\.getState\(\)\.forget\(\)/);
-  // The chosen business is read and kept in one place only.
   for (const f of ['lib/api.ts', 'lib/useApi.ts', 'components/app/AppShell.tsx', 'components/app/LabPairing.tsx'])
     assert.doesNotMatch(code(read(f)), /localStorage\.(get|set|remove)Item/, f);
 });
@@ -432,23 +430,23 @@ const store = (seed = {}) => {
 test('whoever signs in second gets a sign-in of their own, and the first keeps theirs', async () => {
   const { arriving, moveTab, ownSignIn, placeFor, SIGN_IN, signInKey } = await import('../src/lib/tab.ts');
   const browser = store(), tab = store({ basira_org: 'owners-shop', basira_me: '{}' });
-  assert.equal(placeFor({ email: 'owner@a.test' }, tab, browser), null);            // nobody yet: the browser's, as always
+  assert.equal(placeFor({ email: 'owner@a.test' }, tab, browser), null);
   browser.setItem(SIGN_IN, signedIn('owner'));
-  assert.equal(placeFor({ email: ' Owner@A.test' }, tab, browser), null);           // the same person again
+  assert.equal(placeFor({ email: ' Owner@A.test' }, tab, browser), null);
   assert.equal(placeFor({ id: 'owner' }, tab, browser), null);
   const name = placeFor({ email: 'cashier@a.test' }, tab, browser);
   assert.ok(name && placeFor({ id: 'cashier' }, tab, browser));
   moveTab(name, tab);
-  assert.deepEqual([...tab.m.keys()], ['basira_own']);                              // nothing of the owner's comes along
+  assert.deepEqual([...tab.m.keys()], ['basira_own']);
   assert.equal(signInKey(tab), `${SIGN_IN}:${name}`);
-  assert.equal(placeFor({ email: 'cashier@a.test' }, tab, browser), name);          // empty still, or signing in again
+  assert.equal(placeFor({ email: 'cashier@a.test' }, tab, browser), name);
   browser.setItem(signInKey(tab), signedIn('cashier'));
   assert.equal(placeFor({ id: 'cashier' }, tab, browser), name);
-  assert.notEqual(placeFor({ id: 'third' }, tab, browser) ?? name, name);           // a duplicate of this tab may still use the name
+  assert.notEqual(placeFor({ id: 'third' }, tab, browser) ?? name, name);
   assert.equal(placeFor({ id: 'owner' }, tab, browser), null);
   assert.equal(browser.getItem(SIGN_IN), signedIn('owner'));
   browser.removeItem(SIGN_IN);
-  assert.equal(placeFor({ id: 'cashier' }, tab, browser), null);                    // the owner signed out: an ordinary sign-in
+  assert.equal(placeFor({ id: 'cashier' }, tab, browser), null);
   moveTab(null, tab);
   assert.equal(ownSignIn(tab), null);
 
@@ -468,7 +466,7 @@ test('sign-ins left by closed tabs are cleared, and those in use are not', async
 test('every way in chooses its place first, and no tab turns into another account', () => {
   const client = code(read('lib/supabase.ts')), session = code(read('components/app/session.tsx'));
   assert.ok(client.indexOf('moveTab(placeFor(who') > 0 && client.indexOf('moveTab(placeFor(who') < client.indexOf('client = open(signInKey('));
-  assert.match(client, /if \(!stays && data\.session\) moveTab\(/);                 // a wrong password moves nothing
+  assert.match(client, /if \(!stays && data\.session\) moveTab\(/);
   for (const f of ['app/[locale]/(auth)/login/page.tsx', 'app/[locale]/(auth)/signup/page.tsx']) {
     const page = code(read(f));
     assert.match(page, /await signInAs\(/, f);

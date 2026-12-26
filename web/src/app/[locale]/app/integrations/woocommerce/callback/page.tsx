@@ -11,10 +11,6 @@ import { setFlash, takePending, type Pending } from "@/components/app/connect/pe
 
 type View = { kind: "working" } | { kind: "denied" } | { kind: "error"; message: string };
 
-// The store sends the owner back here with ?success=0|1&user_id=<our signed intent>.
-// The key itself never comes through the browser: WooCommerce posts it server to
-// server to the API callback. This page only confirms the approval and asks the
-// server to finish, which re-verifies the intent against this user and business.
 export default function WooCommerceCallbackPage() {
   const tx = useTx();
   const router = useRouter();
@@ -22,7 +18,7 @@ export default function WooCommerceCallbackPage() {
   const [view, setView] = useState<View>({ kind: "working" });
   const captured = useRef<{ token: string; denied: boolean; pending: Pending | null } | null>(null);
   const started = useRef(false);
-  const home = `/${tx.locale}/app/integrations`;
+  const home = `/${tx.locale}/app/data?tab=connect`;
 
   useEffect(() => {
     if (captured.current) return;

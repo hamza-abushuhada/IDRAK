@@ -1,30 +1,28 @@
 "use client";
+import { useRef } from "react";
 import clsx from "clsx";
 import Link from "next/link";
-import { ArrowDownRight, ArrowUpRight, Sparkles } from "lucide-react";
+import { ArrowDownRight, ArrowUpRight, ChevronLeft, ChevronRight } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { jd, num } from "@/lib/format";
+import type { Paging } from "@/lib/usePaged";
 import { Card, Skeleton } from "@/components/ui";
-import { useAssistant } from "@/components/assistant/store";
-import { useRouter } from "@/lib/router";
-import { useSession, type Role } from "./session";
 
-export function PageHeader({ title, subtitle, actions, eyebrow }: { title: React.ReactNode; subtitle?: React.ReactNode; actions?: React.ReactNode; eyebrow?: React.ReactNode }) {
+export function PageHeader({ title, meta, actions }: { title: React.ReactNode; meta?: React.ReactNode; actions?: React.ReactNode }) {
   return (
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+    <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
       <div className="min-w-0">
-        {eyebrow && <p className="mb-1.5 text-[12px] font-medium uppercase tracking-[.14em] text-terra">{eyebrow}</p>}
         <h1 className="font-serif text-[28px] leading-tight text-ink sm:text-[32px]">{title}</h1>
-        {subtitle && <p className="mt-1.5 max-w-2xl text-[14.5px] text-ink-2">{subtitle}</p>}
+        {meta && <div className="mt-1.5 text-[14px] text-ink-2">{meta}</div>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      <div className="flex flex-wrap items-center gap-2 empty:hidden"><div id="page-tools" className="no-print flex items-center gap-2 empty:hidden" />{actions}</div>
     </div>
   );
 }
 
 export function Money({ v, compact, decimals, className }: { v: number | null | undefined; compact?: boolean; decimals?: number; className?: string }) {
   const locale = useLocale();
-  return <span className={clsx("num", className)}>{jd(v, locale, { compact, decimals })}</span>;
+  return <span className={clsx("num whitespace-nowrap", className)}>{jd(v, locale, { compact, decimals })}</span>;
 }
 
 export function Delta({ v, inverse, className }: { v: number | null | undefined; inverse?: boolean; className?: string }) {
@@ -38,9 +36,7 @@ export function Delta({ v, inverse, className }: { v: number | null | undefined;
   );
 }
 
-// A figure cut off at the card edge reads as a different figure ("JD 4,80" for
-// "JD 4,806"), so its size follows the width of the card.
-export function Stat({ label, value, delta, hint, id, inverse, tone }: { label: string; value: React.ReactNode; delta?: number | null; hint?: React.ReactNode; id?: string; inverse?: boolean; tone?: "terra" | "olive" | "saffron" }) {
+export function Stat({ label, value, delta, hint, id, inverse, tone }: { label: React.ReactNode; value: React.ReactNode; delta?: number | null; hint?: React.ReactNode; id?: string; inverse?: boolean; tone?: "terra" | "olive" | "saffron" }) {
   return (
     <Card data-basira={id} className="@container relative overflow-hidden px-5 py-4">
       {tone && <span className={clsx("absolute inset-y-0 start-0 w-1", tone === "terra" ? "bg-terra" : tone === "olive" ? "bg-olive" : "bg-saffron")} />}
@@ -68,12 +64,12 @@ export function Section({ title, subtitle, action, children, id, className, body
         </div>
         {action}
       </div>
-      <div className={clsx("p-5", bodyClass)}>{children}</div>
+      <div className={clsx(!bodyClass?.startsWith("p-") && "p-5", bodyClass)}>{children}</div>
     </Card>
   );
 }
 
-export type Col<T> = { key: string; label: React.ReactNode; render?: (row: T, i: number) => React.ReactNode; align?: "start" | "end" | "center"; className?: string };
+export type Col<T> = { key: string; label: React.ReactNode; render?: (row: T, i: number) => React.ReactNode; className?: string };
 export function Table<T extends Record<string, any>>({ rows, cols, onRow, empty, id, dense, rowKey, highlightRow }: {
   rows: T[] | undefined; cols: Col<T>[]; onRow?: (r: T) => void; empty?: React.ReactNode; id?: string; dense?: boolean; rowKey?: (r: T, i: number) => string; highlightRow?: (r: T) => boolean;
 }) {
@@ -83,11 +79,11 @@ export function Table<T extends Record<string, any>>({ rows, cols, onRow, empty,
   if (!rows.length) return <div className="px-6 py-12 text-center text-sm text-ink-3">{empty || "—"}</div>;
   return (
     <div data-basira={id} className="overflow-x-auto">
-      <table className="w-full border-collapse text-[13.5px]">
+      <table className="idrak-cells w-full border-collapse text-[13.5px]">
         <thead>
           <tr className="border-b border-line text-ink-3">
             {cols.map((c) => (
-              <th key={c.key} className={clsx("whitespace-nowrap px-4 py-2.5 text-[12px] font-medium", c.align === "end" ? "text-end" : c.align === "center" ? "text-center" : "text-start", c.className)}>{c.label}</th>
+              <th key={c.key} className={clsx("whitespace-nowrap px-4 py-2.5 text-[12px] font-medium", c.className)}>{c.label}</th>
             ))}
           </tr>
         </thead>
@@ -96,7 +92,7 @@ export function Table<T extends Record<string, any>>({ rows, cols, onRow, empty,
             <tr key={rowKey ? rowKey(r, i) : (r.id ?? i)} onClick={onRow ? () => onRow(r) : undefined}
               className={clsx("border-b border-line/60 last:border-0", onRow && "cursor-pointer hover:bg-paper-2", highlightRow?.(r) && "bg-saffron-soft/50")}>
               {cols.map((c) => (
-                <td key={c.key} className={clsx(dense ? "px-4 py-2" : "px-4 py-3", "align-middle", c.align === "end" ? "text-end" : c.align === "center" ? "text-center" : "text-start", c.className)}>
+                <td key={c.key} className={clsx(dense ? "px-4 py-2" : "px-4 py-3", "align-middle", c.className)}>
                   {c.render ? c.render(r, i) : (r[c.key] ?? "—")}
                 </td>
               ))}
@@ -108,29 +104,32 @@ export function Table<T extends Record<string, any>>({ rows, cols, onRow, empty,
   );
 }
 
-export function Chip({ active, onClick, children, id, count }: { active?: boolean; onClick?: () => void; children: React.ReactNode; id?: string; count?: number }) {
-  return (
-    <button data-basira={id} onClick={onClick}
-      className={clsx("inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[13px] transition",
-        active ? "border-ink bg-ink text-paper" : "border-line bg-paper text-ink-2 hover:border-sand-2 hover:bg-sand")}>
-      {children}
-      {count !== undefined && <span className={clsx("num rounded-full px-1.5 text-[11px]", active ? "bg-paper/20" : "bg-sand")}>{count}</span>}
-    </button>
-  );
-}
-
-/** `min` is for a question IDRAK AI answers only from that role up. */
-export function AskIdrak({ q, className, label, min = "cashier" }: { q: string; className?: string; label?: string; min?: Role }) {
+export function Pager({ total, offset, size, onChange, busy, className }: Paging & { className?: string }) {
   const tx = useTx();
-  const locale = useLocale();
-  const router = useRouter();
-  const ask = useAssistant((s) => s.ask);
-  const { can } = useSession();
-  if (!can(min)) return null;
+  const box = useRef<HTMLElement>(null);
+  if (total <= size) return null;
+  const pages = Math.ceil(total / size);
+  const page = Math.floor(offset / size) + 1;
+  const go = (p: number) => {
+    onChange((p - 1) * size);
+    const list = box.current?.parentElement;
+    if (list && list.getBoundingClientRect().top < 0) list.scrollIntoView({ block: "start" });
+  };
+  const arrow = "grid size-9 place-items-center rounded-full border border-line bg-paper text-ink-2 transition hover:border-sand-2 hover:bg-sand hover:text-ink disabled:pointer-events-none disabled:opacity-40";
   return (
-    <button onClick={() => { ask(q); router.push(`/${locale}/app/assistant`); }} className={clsx("inline-flex items-center gap-1.5 rounded-full border border-dashed border-terra/50 px-3 py-1 text-[12.5px] text-terra hover:bg-terra-soft/60", className)}>
-      <Sparkles size={13} />{label || tx("Ask Idrak", "اسأل إدراك")}
-    </button>
+    <nav ref={box} data-basira="pager" aria-label={tx("Pages", "الصفحات")} aria-busy={busy}
+      className={clsx("no-print flex flex-wrap items-center justify-between gap-3 border-t border-line px-4 py-3 text-[13px] text-ink-3", className)}>
+      <span><bdi dir="ltr" className="num">{num(offset + 1)}–{num(Math.min(offset + size, total))}</bdi> {tx("of", "من")} <span className="num">{num(total)}</span></span>
+      <div className="flex items-center gap-2">
+        <button type="button" className={arrow} disabled={page <= 1} onClick={() => go(page - 1)} aria-label={tx("Previous page", "الصفحة السابقة")}>
+          <ChevronLeft size={16} className="rtl:rotate-180" />
+        </button>
+        <span className={clsx("num min-w-20 text-center text-ink-2", busy && "animate-pulse")} aria-live="polite">{tx(`Page ${num(page)} of ${num(pages)}`, `صفحة ${num(page)} من ${num(pages)}`)}</span>
+        <button type="button" className={arrow} disabled={page >= pages} onClick={() => go(page + 1)} aria-label={tx("Next page", "الصفحة التالية")}>
+          <ChevronRight size={16} className="rtl:rotate-180" />
+        </button>
+      </div>
+    </nav>
   );
 }
 
@@ -150,9 +149,6 @@ export function useName() {
 export function ErrorBox({ error, retry }: { error: unknown; retry?: () => void }) {
   const tx = useTx();
   const msg = error instanceof Error ? error.message : String(error);
-  // "network" يعني الطلب ما وصل. الواجهة بتشتغل على نفس سيرفر الإنتاج،
-  // فالمستخدم ما بيعرف شو run.ps1 ولا بده يعرف — نطلب منه يعيد المحاولة
-  // ونطمّنه إنه ما في شي ضاع. التفاصيل التقنية تروح لسجلّاتنا.
   const friendly = msg === "network"
     ? tx("The server is taking a moment. Nothing was lost — try again in a few seconds.",
          "السيرفر مشغول شوي. ما ضاع إشي — جرّب بعد ثواني.")

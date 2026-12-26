@@ -1,4 +1,3 @@
-"""Pairing security regressions with temporary SQLite, no remote services."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -19,7 +18,6 @@ class PairingTests(Base):
         self.env = patch.dict(os.environ, {'IDRAK_LAB_PAIRING_KEY': 'pairing-test-only-' + 'k' * 40})
         self.env.start()
         self.addCleanup(self.env.stop)
-        # Pairing requires a deployment-specific signing secret (never the public default).
         self.secret = patch.object(lab, 'SIGNING_SECRET', 'signing-test-only-' + 's' * 40)
         self.secret.start()
         self.addCleanup(self.secret.stop)
@@ -61,7 +59,6 @@ class PairingTests(Base):
         code = pairing.issue(self.pa, intent)['code']
         with self.assertRaises(lab.LabAuthError):
             self.exchange(code, self.intent(str(uuid4())))
-        # The failed theft did not consume the rightful owner's code.
         result = self.exchange(code, intent)
         self.assertEqual(result['shop_id'], self.a['shop_id'])
         self.assertEqual(result['org_id'], self.org)
@@ -87,8 +84,6 @@ class PairingTests(Base):
             self.assertEqual(caught.exception.status, 503)
 
     def test_pairing_refuses_known_or_weak_signing_secret(self):
-        # The per-shop webhook key returned to IDRAK derives from SIGNING_SECRET,
-        # so a public/short secret must stop both code issue and exchange.
         intent = self.intent()
         code = pairing.issue(self.pa, intent)['code']
         for unsafe in (lab.DEFAULT_SIGNING_SECRET, 'x' * 31):
@@ -99,12 +94,10 @@ class PairingTests(Base):
                 with self.assertRaises(lab.LabAuthError) as caught:
                     pairing.exchange(b'{}', 'LabPairing x')
                 self.assertEqual(caught.exception.status, 503)
-        # A pairing key reused as the signing secret or access password is rejected too.
         for reused in (lab.SIGNING_SECRET, 'access-password-' + 'p' * 30):
             with patch.dict(os.environ, {'IDRAK_LAB_PAIRING_KEY': reused, 'IDRAK_LAB_ACCESS_PASSWORD': 'access-password-' + 'p' * 30}):
                 with self.assertRaises(lab.LabAuthError):
                     pairing.key()
-        # With a safe secret, the code issued earlier still redeems normally.
         self.assertEqual(self.exchange(code, intent)['shop_id'], self.a['shop_id'])
 
     def test_serverless_entrypoint_refuses_unsafe_signing_secret(self):
@@ -126,7 +119,7 @@ class PairingTests(Base):
                 self.assertTrue(hasattr(importlib.import_module('serverless_app'), 'app'))
         finally:
             sys.modules.pop('serverless_app', None)
-            lab.connect = saved_connect  # install() swaps in the PostgreSQL backend
+            lab.connect = saved_connect
             lab.post_signed = __import__('hosted_server').deliver_to_simulator
 
     def test_integration_credential_is_read_only_and_scoped(self):

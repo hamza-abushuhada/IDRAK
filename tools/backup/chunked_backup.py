@@ -1,12 +1,3 @@
-"""Pre-migration backup of production, chunked and retrying.
-
-The Supabase pooler closes a long COPY stream from this machine (pg_dump died on
-sale_items with "SSL connection has been closed unexpectedly"), and the project
-has no Supabase-side backup and no PITR. So the data is taken in small keyset
-chunks, each its own short COPY on a fresh connection, retried on failure. Every
-chunk is a self-contained binary COPY stream, so the restore replays them in
-order. Read-only throughout; no credential is printed.
-"""
 import asyncio, ctypes, datetime, hashlib, io, json, os, secrets, socket, subprocess, zipfile
 from pathlib import Path
 from urllib.parse import urlsplit, unquote, quote
@@ -16,8 +7,6 @@ import asyncpg
 
 ROOT = Path(r'C:/Users/ayman/OneDrive/Documents/ChatGPT/idrak-new')
 STAMP = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
-# The tag names the occasion: pass one as argv[1] for a recurring backup,
-# e.g. 'nightly'. It only decides the folder name.
 import sys as _sys
 TAG = (_sys.argv[1] if len(_sys.argv) > 1 else 'backup')
 OUT = ROOT / '.diagnostics' / (TAG + '-' + STAMP)
@@ -113,7 +102,6 @@ async def main():
                     done = await c.copy_from_query(f'select {cols} from {t["schema"]}."{t["name"]}"',
                                                    output=buf, format='binary')
                     return buf.getvalue(), int(done.split()[-1])
-                # What was really copied: a live table can grow after it was counted.
                 data, got = await with_retry(one, t['name'])
                 member = f'data/{t["schema"]}.{t["name"]}.0.bin'
                 z.writestr(member, data); members.append(member)

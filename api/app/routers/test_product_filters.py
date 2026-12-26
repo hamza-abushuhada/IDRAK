@@ -1,12 +1,3 @@
-"""The products list filters ("below cost", "low stock") count only what they claim to.
-
-Run from api/:  python -m unittest app.routers.test_product_filters
-
-A restaurant's raw materials (bread, meat, fries) have no selling price, so
-"cost > price" listed every one of them as sold below cost; and with no stock
-data at all, every product showed as low stock. No DB needed.
-"""
-
 import datetime as dt
 import types
 import unittest

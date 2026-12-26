@@ -67,7 +67,6 @@ class LabTest(unittest.TestCase):
         s=lab.receiver_get(lab.LEGACY_SHOP,'/api/summary')
         self.assertEqual(s['invoices'],2)
         self.assertEqual(s['revenue'],'8.500')
-        # re-delivering ALL events to simulate reconnect must not duplicate.
         for e in self.events('pos')+self.events('web'):self.deliver(e)
         self.assertEqual(lab.receiver_get(lab.LEGACY_SHOP,'/api/summary')['invoices'],2)
     def test_refund_reduces_reported_revenue(self):

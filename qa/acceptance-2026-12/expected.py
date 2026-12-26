@@ -1,30 +1,3 @@
-"""Work out what each QA business SHOULD show, without asking IDRAK.
-
-Everything here is computed from the raw rows — sales, sale_items, products,
-inventory_levels — with the formulas written out again from the approved
-contract in api/app/services/salesnet.py. None of IDRAK's own analytics code,
-endpoints or SQL is imported or called, so when a screen disagrees with these
-numbers the disagreement means something.
-
-The contract, restated:
-
-    a sale with status 'returned' is a RETURN DOCUMENT, not a cancelled sale
-    gross        = completed
-    refunds      = returned
-    net          = gross - refunds
-    void         never counts
-    net revenue of a sale, before tax = subtotal - discount
-    COGS of a sale                    = sum(unit_cost * quantity) of its lines
-    gross profit                      = net revenue - COGS
-    margin %                          = profit / revenue * 100, and NOTHING
-                                        when revenue <= 0 (never zero)
-
-The legacy Lab whole-order-refund exception does not arise here: these tenants
-have no POS connection, so every row's sign is simply +1 or -1.
-
-Writes expected.json next to this file.
-"""
-
 import asyncio
 import json
 import os
@@ -35,14 +8,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "api"))
 
-import asyncpg  # noqa: E402
-from dotenv import dotenv_values  # noqa: E402
+import asyncpg
+from dotenv import dotenv_values
 
 _env = dotenv_values(Path(os.environ.get("IDRAK_ENV_FILE", r"C:\Users\ayman\Downloads\env")))
 for k, v in _env.items():
     if v is not None:
         os.environ.setdefault(k, v)
-from app.config import settings  # noqa: E402
+from app.config import settings
 
 PROVISIONED = json.loads((HERE / "provisioned.json").read_text(encoding="utf-8"))
 AMMAN = "Asia/Amman"
@@ -53,14 +26,12 @@ def q2(x):
 
 
 def margin_pct(profit, revenue):
-    """None when there is no positive revenue. Unavailable is never a zero."""
     if revenue is None or Decimal(str(revenue)) <= 0:
         return None
     return float((Decimal(str(profit)) / Decimal(str(revenue)) * 100).quantize(Decimal("0.1"),
                                                                               rounding=ROUND_HALF_UP))
 
 
-# Written from the contract, not copied from the product's queries.
 SIGN = "(case when s.status='completed' then 1 when s.status='returned' then -1 else 0 end)"
 NET_SALE = "(s.subtotal - s.discount)"
 COGS = "(select coalesce(sum(si.unit_cost*si.quantity),0) from sale_items si where si.sale_id=s.id)"
@@ -69,11 +40,9 @@ COGS = "(select coalesce(sum(si.unit_cost*si.quantity),0) from sale_items si whe
 async def one(conn, org_id, name):
     out = {"name": name, "org_id": org_id}
 
-    # ---- document counts ---------------------------------------------------
     rows = await conn.fetch("select status, count(*) n from sales where org_id=$1 group by 1", org_id)
     out["documents"] = {r["status"]: r["n"] for r in rows}
 
-    # ---- headline money ----------------------------------------------------
     r = await conn.fetchrow(f"""
         select
           coalesce(sum(case when s.status='completed' then s.total end),0)              gross_total,
@@ -104,7 +73,6 @@ async def one(conn, org_id, name):
         "discount_rate_pct_of_gross": margin_pct(r["discounts"], r["gross_net_of_tax"]),
     }
 
-    # ---- per branch --------------------------------------------------------
     rows = await conn.fetch(f"""
         select b.name, b.id,
                coalesce(sum({SIGN} * {NET_SALE}),0) revenue,
@@ -117,7 +85,6 @@ async def one(conn, org_id, name):
                         "transactions": r["tx"], "margin_pct": margin_pct(r["profit"], r["revenue"])}
                        for r in rows]
 
-    # ---- monthly trend -----------------------------------------------------
     rows = await conn.fetch(f"""
         select to_char(date_trunc('month', s.sold_at at time zone '{AMMAN}'), 'YYYY-MM') m,
                coalesce(sum({SIGN} * {NET_SALE}),0) revenue,
@@ -127,9 +94,6 @@ async def one(conn, org_id, name):
     out["monthly"] = [{"month": r["m"], "revenue": q2(r["revenue"]), "profit": q2(r["profit"]),
                        "margin_pct": margin_pct(r["profit"], r["revenue"])} for r in rows]
 
-    # ---- products, on the allocation the contract requires -----------------
-    # A line's revenue is its share of its sale's net revenue, in proportion to
-    # the stored line_total, so an invoice discount comes off exactly once.
     rows = await conn.fetch(f"""
         with lg as (select si2.sale_id, sum(si2.line_total) g from sale_items si2 where si2.org_id=$1 group by 1)
         select p.name,
@@ -149,7 +113,6 @@ async def one(conn, org_id, name):
     out["loss_making_products"] = sorted([p for p in prods if p["profit"] < 0], key=lambda x: x["profit"])[:10]
     out["product_revenue_total"] = q2(sum(Decimal(str(p["revenue"])) for p in prods))
 
-    # ---- inventory ---------------------------------------------------------
     r = await conn.fetchrow("""
         select count(*) rows, coalesce(sum(quantity),0) units,
                count(*) filter (where quantity <= 0) at_zero
@@ -167,14 +130,12 @@ async def one(conn, org_id, name):
                         "rows_at_or_below_zero": r["at_zero"], "rows_below_reorder_level": below,
                         "products_with_no_sale_in_90_days": dead}
 
-    # ---- the planted problem: lines sold under what they cost ---------------
     r = await conn.fetchrow("""
         select count(*) lines, coalesce(sum((si.unit_cost - si.unit_price) * si.quantity),0) loss
         from sale_items si join sales s on s.id=si.sale_id
         where si.org_id=$1 and s.status='completed' and si.unit_cost > si.unit_price""", org_id)
     out["below_cost"] = {"lines": r["lines"], "loss": q2(r["loss"])}
 
-    # ---- payment mix -------------------------------------------------------
     rows = await conn.fetch("""
         select payment_method, count(*) n, coalesce(sum(total),0) total
         from sales where org_id=$1 and status='completed' group by 1 order by 3 desc""", org_id)

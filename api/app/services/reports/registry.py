@@ -1,17 +1,6 @@
-"""What the Reports Centre offers, and who may open each one.
-
-Every report is finance (`view_finance`, accountant and up): most of them state
-costs, profit or losses, and a cashier has no Reports Centre at all. The
-check is applied by the router on BOTH the data endpoint and the export
-endpoint — a role that cannot read a report cannot download it either.
-
-`extras` names the report's own filters, beyond period / branch / comparison.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Callable
 
 from .document import t
 
@@ -21,12 +10,12 @@ class Spec:
     id: str
     title: dict[str, str]
     blurb: dict[str, str]
-    icon: str                       # a lucide name the web app already bundles
+    icon: str
     permission: str = "view_finance"
     extras: list[str] = field(default_factory=list)
     supports_compare: bool = True
     supports_branch: bool = True
-    period_scoped: bool = True      # False: the figures are a snapshot of now
+    period_scoped: bool = True
 
     def card(self) -> dict:
         return {"id": self.id, "title": self.title, "blurb": self.blurb, "icon": self.icon,

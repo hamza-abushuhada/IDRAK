@@ -7,10 +7,6 @@ import Chart, { PALETTE, axisStyle } from "@/components/app/Chart";
 import { formatValue, pick } from "./format";
 import type { Chart as ChartSpec } from "./types";
 
-// The chart draws the document's own numbers and nothing else: no smoothing,
-// no derived totals, no series the tables do not also carry. A reader who adds
-// up the table under it must get the picture above it.
-
 export default function ReportChart({ spec, height = 260 }: { spec: ChartSpec; height?: number }) {
   const locale = useLocale();
 
@@ -37,7 +33,6 @@ export default function ReportChart({ spec, height = 260 }: { spec: ChartSpec; h
 
     if (spec.kind === "hbar") {
       const values = spec.series[0]?.data || [];
-      // Largest at the top: a category axis counts upward from the bottom.
       const order = labels.map((_, i) => i).sort((a, b) => (values[a] ?? 0) - (values[b] ?? 0));
       return {
         grid: { left: 8, right: 56, top: 8, bottom: 8, containLabel: true },

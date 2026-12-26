@@ -1,46 +1,10 @@
-# Drives IDRAK Connect's scheduled work from GitHub Actions.
-#
-# This workflow is the fallback scheduler, and the one whose every run is
-# checkable by anyone in the repository's own Actions tab. Vercel is the
-# primary: api/vercel.json declares the same three routes as Schedules. It used
-# to declare a legacy `crons` pair *and* a `schedules` map at once, which is the
-# half-finished state Vercel's own migration guidance warns against — the two
-# must not coexist — and across hours of observation, by two independent methods
-# (pos_jobs and the route's own heartbeat), no scheduled run from either side was
-# ever seen. That migration is now finished.
-#
-# This workflow calls the same authenticated routes with the same Bearer
-# CRON_SECRET, so it needs no application change and loosens nothing.
-#
-# Running alongside Vercel's Schedules is safe: every route acts only on work
-# that is *due*, and the queue is lease-fenced, so a second call in the same
-# window finds the work already held or already done.
-#
-# A 200 is not taken as success on its own: connect-sync
-# reports what it did in the body, and this workflow fails on a run whose sync
-# refused records. A green tick over "status":"failed" is the one outcome that
-# would hide a broken sync for as long as nobody went looking.
-#
-# Two honest caveats. GitHub's scheduled triggers are best-effort and run late
-# under load, so treat */15 as "about every fifteen minutes", not a guarantee.
-# And GitHub disables scheduled workflows in a repository with no activity for
-# 60 days; a push, or pressing "Run workflow", revives them.
-
 name: Connect scheduler
 
 on:
   schedule:
-    # Left exactly as it is. Moving it off the hour looked like an improvement
-    # — GitHub names "the start of every hour" as a high load time and says a
-    # queued job may be dropped under load — and it cost two windows: the first
-    # run of this schedule came 3h31m after the file reached the default branch,
-    # and editing the expression re-registers it, so the clock started again.
-    # The run that did fire landed at 23:58 for a :45 window, which is a delay,
-    # not a drop, so the theory had no evidence behind it here. A schedule that
-    # has fired is worth more than a tidier one that has not.
-    - cron: "*/15 * * * *"   # sync: drain what is due
-    - cron: "20 2 * * *"           # maintenance: reconciliation and webhook health
-    - cron: "15 3 * * *"           # catch-up: API-key stores nobody has visited
+    - cron: "*/15 * * * *"
+    - cron: "20 2 * * *"
+    - cron: "15 3 * * *"
   workflow_dispatch:
     inputs:
       endpoint:
@@ -83,8 +47,6 @@ jobs:
             echo "::error::CRON_SECRET is not set for this repository."
             exit 1
           fi
-          # -sS keeps curl quiet but still reports errors; the secret is passed
-          # through a header file so it never reaches the process list or the log.
           printf 'Authorization: Bearer %s\n' "$CRON_SECRET" > auth.txt
           code=$(curl -sS -o body.json -w '%{http_code}' \
                    --max-time 290 --retry 2 --retry-delay 5 --retry-connrefused \
@@ -105,10 +67,6 @@ jobs:
             echo "::error::${{ steps.route.outputs.route }} returned $code"
             exit 1
           fi
-          # HTTP 200 only means the route was reached. connect-sync reports the
-          # work it did in the body, and a run that processed nothing successfully
-          # is not a success: a green tick on "status":"failed" is the one outcome
-          # that would let a broken sync go unnoticed for as long as nobody looked.
           status=$(jq -r '.status // "none"' body.json 2>/dev/null || echo none)
           case "$status" in
             failed|partial)

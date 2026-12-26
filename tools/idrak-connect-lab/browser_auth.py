@@ -1,12 +1,3 @@
-"""Short-lived browser sessions; never persist a credential in the cookie.
-
-Two kinds of signed, HttpOnly, SameSite=Strict cookie:
-- user sessions (primary): email + password accounts from lab_users, bound to
-  one shop and re-validated on every request (membership, role, password,
-  disabled flag and logout epoch), so revocation is immediate;
-- token sessions (restricted admin/test path): the shop token, kept for
-  testing only and disabled with IDRAK_LAB_TOKEN_LOGIN=off.
-"""
 import base64
 import hashlib
 import hmac
@@ -31,7 +22,6 @@ def fingerprint(shop):
         row = db.execute('SELECT token_hash,disabled FROM shops WHERE shop_id=?', (shop,)).fetchone()
     if not row or row['disabled'] or not row['token_hash']:
         return None
-    # Do not expose the database token hash in the cookie either.
     return hmac.new(lab.SIGNING_SECRET.encode(), row['token_hash'].encode(), hashlib.sha256).hexdigest()
 
 
@@ -50,7 +40,6 @@ def _seal(items):
 
 
 def login(token):
-    """Token session (restricted admin/test path)."""
     if not token_login_enabled():
         raise lab.LabAuthError(403, 'Token sign-in is disabled')
     if not isinstance(token, str) or len(token) > 512:
@@ -114,14 +103,12 @@ def same_origin(headers, origin, cookie_auth=False):
     return not cookie_auth
 
 
-# ---- shared /auth/* handling for both server entrypoints --------------------
 PUBLIC_AUTH_PATHS = ('/auth/login', '/auth/activate', '/auth/invite')
 
 
 def handle_auth_post(path, body, principal, client):
-    """Returns (status, json_body, cookie_value_or_None). cookie '' clears it."""
     if path == '/auth/login':
-        if 'token' in body:  # restricted admin/test path
+        if 'token' in body:
             if set(body) != {'token'}:
                 raise ValueError('Invalid request')
             return 200, {'ok': True}, login(body.get('token'))
@@ -131,9 +118,9 @@ def handle_auth_post(path, body, principal, client):
         return 200, {'ok': True}, user_session(user_id, shop)
     if path == '/auth/logout':
         if principal is not None and principal.user_id:
-            lab_users.logout(principal.user_id)  # revokes every session of this user
+            lab_users.logout(principal.user_id)
         return 200, {'ok': True}, ''
-    if path == '/auth/invite':  # read-only: what an invite link is for
+    if path == '/auth/invite':
         return 200, lab_users.invite_info(body.get('token')), None
     if path == '/auth/activate':
         if set(body) != {'token', 'password'}:

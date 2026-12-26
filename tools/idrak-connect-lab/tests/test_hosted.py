@@ -74,7 +74,7 @@ class HostedLabTests(unittest.TestCase):
             self.assertEqual(json.load(r)['revenue'], '4.250')
         with self.request(f"/api/orders/{order['order_id']}/status", {'status': 'refunded'}) as r:
             self.assertEqual(json.load(r)['status'], 'refunded')
-        lab.init_db()  # Reinitialization preserves existing volume data.
+        lab.init_db()
         with self.request('/simulator/api/summary') as r:
             stats = json.load(r)
         self.assertEqual(stats['invoices'], 1)
@@ -90,7 +90,6 @@ class HostedLabTests(unittest.TestCase):
                                      'IDRAK_LAB_WEBHOOK_SECRET': 'b' * 40}, clear=True), \
                 patch.object(lab, 'SIGNING_SECRET', 'b' * 40):
             self.assertEqual(hosted.validate_settings()[0], 'lab')
-        # The value used for signing must be the validated one, never the public default.
         for effective in (lab.DEFAULT_SIGNING_SECRET, 'c' * 40):
             with patch.dict(os.environ, {'IDRAK_LAB_ACCESS_PASSWORD': 'a' * 24,
                                          'IDRAK_LAB_WEBHOOK_SECRET': 'b' * 40}, clear=True), \

@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-"""IDRAK Connect Lab: local-only sample POS + storefront + simulated IDRAK receiver.
-
-No third-party dependencies, no real payments, no production integrations.
-"""
 from __future__ import annotations
 
 import hashlib
@@ -30,15 +26,11 @@ RECEIVER_DB = DATA / 'simulated_idrak.sqlite3'
 HOST = '127.0.0.1'
 SOURCE_PORT = int(os.environ.get('IDRAK_LAB_SOURCE_PORT', '8765'))
 RECEIVER_PORT = int(os.environ.get('IDRAK_LAB_RECEIVER_PORT', '8766'))
-# The public default exists only so the localhost demo starts with no setup.
-# It is never acceptable for hosted/serverless runs or for pairing (see
-# signing_secret_is_safe), because anything signed with it is forgeable.
 DEFAULT_SIGNING_SECRET = 'idrak-local-demo-only-secret'
 SIGNING_SECRET = os.environ.get('IDRAK_LAB_WEBHOOK_SECRET', DEFAULT_SIGNING_SECRET)
 
 
 def signing_secret_is_safe(value=None):
-    """True only for a deployment-specific secret: at least 32 chars, never the public default."""
     value = SIGNING_SECRET if value is None else value
     return isinstance(value, str) and len(value) >= 32 and value != DEFAULT_SIGNING_SECRET
 SEED_PRODUCTS = [
@@ -71,7 +63,7 @@ def connect(path):
     finally:
         db.close()
 
-LEGACY_SHOP = 'idrak-test-shop-001'  # shop that owns all pre-multi-shop data
+LEGACY_SHOP = 'idrak-test-shop-001'
 SHOP_ID_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
 SOURCE_SCHEMA = 'idrak_lab_source'
 
@@ -88,13 +80,13 @@ class RouteNotFound(LookupError):
 
 @dataclass(frozen=True)
 class Principal:
-    kind: str                 # operator | shop | local | anonymous | integration
+    kind: str
     shop_id: str | None = None
-    role: str | None = None   # shop sessions: 'owner' | 'cashier' (None = shop credential)
-    user_id: str | None = None  # set for email/password user sessions
+    role: str | None = None
+    user_id: str | None = None
 
 
-LOCAL_PRINCIPAL = Principal('local')  # unauthenticated localhost runner only
+LOCAL_PRINCIPAL = Principal('local')
 
 SHOPS_DDL = """
 CREATE TABLE IF NOT EXISTS shops (
@@ -151,8 +143,6 @@ CREATE TABLE IF NOT EXISTS synced_inventory (
   PRIMARY KEY(shop_id, source_id, sku)
 );
 """
-# Pre-multi-shop layout rebuilt in one transaction. Every existing row is assigned
-# to LEGACY_SHOP so ids, event cursors, invoice numbers and event ids are unchanged.
 _SOURCE_REBUILD = [
     SHOPS_DDL,
     "INSERT OR IGNORE INTO shops(shop_id,name,created_at) VALUES('%s','متجر التجربة',datetime('now'))" % LEGACY_SHOP,
@@ -196,7 +186,6 @@ def _legacy_layout(path, table):
 
 
 def _rebuild(path, steps_before, ddl, steps_after):
-    """Run the rebuild atomically; FK enforcement is off only for the swap."""
     db = sqlite3.connect(path, timeout=15, isolation_level=None)
     try:
         db.execute('PRAGMA foreign_keys=OFF')
@@ -220,7 +209,6 @@ def _rebuild(path, steps_before, ddl, steps_after):
 
 
 def migrate_legacy_sqlite():
-    """Upgrade pre-multi-shop SQLite files in place. Idempotent; no-op on new files."""
     if _legacy_layout(SOURCE_DB, 'products'):
         _rebuild(SOURCE_DB, _SOURCE_REBUILD, SOURCE_DDL, _SOURCE_COPY)
     if _legacy_layout(RECEIVER_DB, 'received_events'):
@@ -253,13 +241,11 @@ def init_db():
         db.executescript('PRAGMA journal_mode=WAL;' + RECEIVER_DDL)
 
 
-# ---- shops, per-shop credentials and authorization -------------------------
 def _hash_secret(secret):
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
 def shop_secret(shop_id):
-    """Per-shop webhook signing key derived from the deployment secret (not stored)."""
     return hmac.new(SIGNING_SECRET.encode(), b'idrak-lab-shop:' + shop_id.encode(), hashlib.sha256).hexdigest()
 
 
@@ -304,7 +290,6 @@ def shop_exists(shop_id):
 
 
 def authenticate_bearer(authorization):
-    """Shop principal for 'Bearer <shop_id>.<secret>'; None if absent; raises if invalid."""
     if not authorization or not authorization.lower().startswith('bearer '):
         return None
     shop_id, _, secret = authorization[7:].strip().partition('.')
@@ -320,15 +305,13 @@ def authenticate_bearer(authorization):
 
 
 def authenticate(authorization, path, method, operator_header):
-    """Hosted-mode gate. Operator = the site Basic credential. A shop token is
-    accepted only for data APIs, never for shop administration or static pages."""
     if method == 'GET' and path == '/health':
         return Principal('anonymous')
     if authorization.startswith('Bearer lc.'):
         from pairing import integration_principal
         return integration_principal(authorization, path, method)
     if authorization.startswith('Bearer lsk_'):
-        import api_keys  # store API key: one shop, read-only routes only
+        import api_keys
         return api_keys.principal(authorization, path, method)
     if authorization and hmac.compare_digest(authorization.encode(), operator_header.encode()):
         return Principal('operator')
@@ -341,8 +324,6 @@ def authenticate(authorization, path, method, operator_header):
 
 
 def effective_shop(principal, requested=None):
-    """The only place a request's shop is decided: a shop token is pinned to its
-    own shop; operators (or the local runner) may select any shop via X-Lab-Shop."""
     if principal.kind in ('shop', 'integration'):
         if requested and requested != principal.shop_id:
             raise LabAuthError(403, 'This token cannot access another shop')
@@ -361,8 +342,6 @@ def require_operator(principal):
 
 
 def require_owner(principal):
-    """Cashier sessions may only sell and read products/orders; everything else
-    for a shop needs its owner (or the shop credential / operator)."""
     if principal.kind == 'shop' and principal.role == 'cashier':
         raise LabAuthError(403, 'This action requires the shop owner')
 
@@ -384,13 +363,10 @@ def page_role(principal):
         return 'none'
     if principal.kind == 'shop' and principal.role == 'cashier':
         return 'cashier'
-    return 'owner'  # shop owner, shop credential, operator or the localhost runner
+    return 'owner'
 
 
 def render_html(text, principal):
-    """Decide role-dependent UI on the server, before any script runs: stamp
-    the confirmed role on <html> and drop owner-only elements for everyone else,
-    so no unauthorized option is ever painted (no authorization UI flash)."""
     role = page_role(principal)
     text = text.replace('<html lang="ar" dir="rtl">', f'<html lang="ar" dir="rtl" data-role="{role}">', 1)
     return text if role == 'owner' else _OWNER_ELEMENT.sub('', text)
@@ -468,7 +444,6 @@ def create_order(shop, channel, req):
             products[sku] = p
             total += p['price_mils']*qty
         now=iso_now()
-        # Per-shop invoice sequence (serialized by the surrounding write lock).
         order_no=db.execute('SELECT COALESCE(MAX(order_no),0)+1 FROM orders WHERE shop_id=?',(shop,)).fetchone()[0]
         external_id=f'{"POS" if channel=="pos" else "WEB"}-{order_no:06d}'
         cur=db.execute('INSERT INTO orders(shop_id,order_no,external_id,channel,status,payment_method,customer,total_mils,inventory_applied,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
@@ -487,9 +462,6 @@ def create_order(shop, channel, req):
     return {'order_id':external_id, 'total':money(total),'status':status}
 
 def notify_idrak(shop, channel):
-    """After the sale is committed and no DB connection is held: signal IDRAK if this shop is linked.
-    When the web entrypoint deferred notifications for this request, they are queued and sent
-    after the response, so an order never waits for (or fails because of) IDRAK."""
     import idrak_notify
     if idrak_notify.defer(shop, channel):
         return
@@ -557,12 +529,8 @@ def flush_events(channel=None, shop=None):
         with connect(SOURCE_DB) as db:
             db.execute('UPDATE source_events SET attempts=attempts+1, delivered=?,last_error=? WHERE seq=?',
                       (delivered,error,evt['seq']))
-        # A separate real IDRAK adapter would be needed for any external URL.
-        # Never forward events to an unverified destination automatically.
 
 def ingest_event(raw,signature):
-    # The shop is read from the body only to pick its signing key; nothing is
-    # trusted or stored unless the signature for THAT shop verifies.
     try:
         data=json.loads(raw)
         shop=data['source']['account_id']
@@ -632,7 +600,6 @@ def source_get(shop,path,q):
     raise RouteNotFound(path)
 
 def handle_source_get(principal,x_shop,path,q):
-    """Routed GET for the source API: decides the shop from the principal only."""
     if path=='/health':return source_get(None,path,q)
     if path=='/api/shops':
         require_operator(principal);return list_shops()
@@ -651,7 +618,7 @@ def handle_source_get(principal,x_shop,path,q):
 
 def handle_source_post(principal,x_shop,path,req):
     if path in ('/api/connect/context','/api/connect/approve'):
-        import connect_flow  # checks ownership of the chosen shop itself
+        import connect_flow
         return connect_flow.handle(principal,path,req)
     import api_keys
     if path=='/api/v1/notifications':

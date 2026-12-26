@@ -31,8 +31,7 @@ export default function BatchPage() {
 
   return (
     <div>
-      <PageHeader eyebrow={tx("Import batch", "دفعة استيراد")} title={tx("Review linked files", "مراجعة الملفات المرتبطة")}
-        subtitle={b ? tx(`${b.uploads.length} files · ${b.link_report.rows.toLocaleString()} rows`, `${b.uploads.length} ملفات · ${b.link_report.rows.toLocaleString()} صف`) : undefined} />
+      <PageHeader title={tx("Review linked files", "مراجعة الملفات المرتبطة")} />
 
       <Section title={tx("Files", "الملفات")} bodyClass="p-0">
         {!b ? <div className="p-5"><Skeleton className="h-48" /></div> : (

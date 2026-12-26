@@ -1,15 +1,3 @@
-"""Produce every report's PDF, workbook and CSV from synthetic data.
-
-    cd api
-    python tools/report_preview.py ../qa/reports-center/samples
-
-Needs no database and reaches no organisation: the figures come from
-`app.services.reports.samples`, an invented shop. What it does exercise is the
-shipped code — the ten builders, the filter resolution and all three
-renderers — so the files it writes are the real output format, and the same
-command serves the preview API that the web app is screenshotted against.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -18,9 +6,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.services import reports as R                       # noqa: E402
-from app.services.reports import render_pdf, render_sheets  # noqa: E402
-from app.services.reports.samples import synthetic_business  # noqa: E402
+from app.services import reports as R
+from app.services.reports import render_pdf, render_sheets
+from app.services.reports.samples import synthetic_business
 
 RENDERERS = {"pdf": render_pdf.to_pdf, "xlsx": render_sheets.to_xlsx, "csv": render_sheets.to_csv}
 

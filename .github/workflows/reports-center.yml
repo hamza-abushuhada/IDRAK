@@ -1,11 +1,3 @@
-# The Reports Centre: accuracy against a real PostgreSQL, then the web build.
-#
-# api/app/routers/test_reports_integration.py skips unless it is given a server,
-# and a skipped test proves nothing — so this workflow gives it one. The
-# PostgreSQL service container below is created for the job and thrown away with
-# it: reachable on localhost only, holding nothing, needing no secret. The suite
-# creates its own database, applies db/migrations to it, invents a shop, and
-# drops the database again. No production credential is used anywhere in here.
 name: reports center
 
 on:
@@ -29,7 +21,7 @@ jobs:
       postgres:
         image: postgres:16
         env:
-          POSTGRES_PASSWORD: postgres     # the throwaway container's own password
+          POSTGRES_PASSWORD: postgres
           POSTGRES_DB: postgres
         ports: ["5432:5432"]
         options: >-
@@ -62,8 +54,6 @@ jobs:
         working-directory: api
         env:
           PYTHONIOENCODING: utf-8
-          # Loopback, so the suite's own throwaway-server guard allows it
-          # without any consent variable.
           IDRAK_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
         run: python -m unittest app.routers.test_reports_integration app.services.test_money_truth_pg -v
 

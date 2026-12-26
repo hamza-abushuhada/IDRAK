@@ -6,7 +6,7 @@ import clsx from "clsx";
 type Toast = { id: number; title: string; body?: string; tone?: "ok" | "error" | "info" };
 type S = { toasts: Toast[]; push: (t: Omit<Toast, "id">) => void; drop: (id: number) => void };
 
-export const useToasts = create<S>((set) => ({
+const useToasts = create<S>((set) => ({
   toasts: [],
   push: (t) => {
     const id = Date.now() + Math.random();

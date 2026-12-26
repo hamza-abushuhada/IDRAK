@@ -1,16 +1,9 @@
-"""Who may join a business, and what they may do there, against a real PostgreSQL.
-
-Every request goes through the real routes and the real membership check. Only
-the sign-in is replaced: `self.who` is whoever the token would have named.
-"""
-
 import re
 import uuid
 from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from app import db
 from app.auth import PERMISSIONS, ROLE_RANK, User, current_user
 from app.main import app
 from app.routers import me
@@ -18,8 +11,6 @@ from app.services.test_money_truth_pg import MoneyCase
 
 
 class Members(MoneyCase):
-    """A shop with an owner, another shop beside it, and requests made as anybody."""
-
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.shop = str(self.org)
@@ -64,10 +55,10 @@ class Team(Members):
         sara = await self.person("sara@example.org")
         token = await self.invite(" Sara@Example.org ", "accountant")
         self.assertEqual(self.mail.await_args.args[0].strip().lower(), "sara@example.org")
-        self.assertEqual((await self.ask("GET", "/team", sara)).status_code, 403)   # not before accepting
+        self.assertEqual((await self.ask("GET", "/team", sara)).status_code, 403)
         self.assertEqual((await self.ask("POST", f"/invitations/{token}/accept", sara)).status_code, 200)
         self.assertEqual(await self.role_of(sara), "accountant")
-        self.assertEqual((await self.ask("POST", f"/invitations/{token}/accept", sara)).status_code, 404)  # once only
+        self.assertEqual((await self.ask("POST", f"/invitations/{token}/accept", sara)).status_code, 404)
 
     async def test_joining_closes_the_other_invitations_of_that_person_and_nobody_elses(self):
         sara = await self.person("sara@example.org")
@@ -76,14 +67,14 @@ class Team(Members):
         elsewhere = uuid.uuid4().hex
         await self.pool.execute("insert into invitations(org_id,email,role,token) values($1,'sara@example.org','cashier',$2)", uuid.UUID(self.other), elsewhere)
         self.assertEqual((await self.ask("POST", f"/invitations/{second}/accept", sara)).status_code, 200)
-        self.assertEqual((await self.ask("POST", f"/invitations/{first}/accept", sara)).status_code, 404)   # no way up to manager
+        self.assertEqual((await self.ask("POST", f"/invitations/{first}/accept", sara)).status_code, 404)
         self.assertEqual(await self.role_of(sara), "cashier")
         self.assertEqual(await self.pool.fetchval("select count(*) from memberships where org_id=$1 and user_id=$2", self.org, uuid.UUID(sara.id)), 1)
         state = {t: await self.pool.fetchval("select status from invitations where token=$1", t) for t in (first, second, omars, elsewhere)}
         self.assertEqual(list(state.values()), ["revoked", "accepted", "pending", "pending"])
         seat = await self.pool.fetchval("select id from memberships where org_id=$1 and user_id=$2", self.org, uuid.UUID(sara.id))
         self.assertEqual((await self.ask("DELETE", f"/team/{seat}")).status_code, 200)
-        self.assertEqual((await self.ask("POST", f"/invitations/{first}/accept", sara)).status_code, 404)   # removed is removed
+        self.assertEqual((await self.ask("POST", f"/invitations/{first}/accept", sara)).status_code, 404)
         self.assertIsNone(await self.role_of(sara))
 
     async def test_a_refused_invitation_stays_open_for_the_person_it_was_sent_to(self):
@@ -91,7 +82,7 @@ class Team(Members):
         somebody = await self.person("somebody@example.org")
         self.assertEqual((await self.ask("POST", f"/invitations/{token}/accept", somebody)).status_code, 403)
         self.assertEqual((await self.ask("GET", f"/invitations/{token}")).json()["status"], "pending")
-        new = await self.person("new@example.org")                       # registers only afterwards
+        new = await self.person("new@example.org")
         self.assertEqual((await self.ask("POST", f"/invitations/{token}/accept", new)).status_code, 200)
         self.assertEqual(await self.role_of(new), "cashier")
         self.assertEqual(await self.pool.fetchval("select count(*) from memberships where user_id=$1", uuid.UUID(new.id)), 1)
@@ -109,7 +100,6 @@ class Team(Members):
         self.assertEqual((await self.role_of(sara), await self.role_of(omar)), (None, None))
 
     async def test_each_role_reaches_what_it_may_and_no_more(self):
-        # The settings screen promises these; the server is what keeps the promise.
         doors = {"/insights/dashboard": "cashier", "/audit": "manager"}
         for role, rank in {"cashier": 1, "accountant": 2, "manager": 3}.items():
             who = await self.person(f"{role}@example.org", self.shop, role)
@@ -135,19 +125,17 @@ class Team(Members):
         self.assertEqual((await self.ask("GET", "/org", sara)).status_code, 403)
 
     async def test_an_invitation_cannot_take_a_business_from_its_only_owner(self):
-        """The Team screen refuses to demote the last owner; a link must not do it instead."""
         r = await self.ask("POST", "/team/invite", json={"email": "owner@example.org", "role": "cashier"})
         if r.status_code == 200:
             await self.ask("POST", f"/invitations/{r.json()['link'].rsplit('/', 1)[1]}/accept")
         self.assertEqual(await self.role_of(self.owner), "owner")
 
     async def test_a_cashier_can_change_nothing_that_belongs_to_the_business(self):
-        """Every route that writes, asked directly: hiding a button is not a permission."""
-        # A person's own things, and work that runs by itself while an app is open.
-        own = {"/me", "/me/join-demo", "/orgs", "/invitations/{token}/accept", "/notifications/read",
-               "/assistant/chat", "/assistant/sessions/{sid}", "/integrations/catch-up"}
+        own = {"/me", "/me/avatar", "/me/join-demo", "/orgs", "/invitations/{token}/accept", "/notifications/read",
+               "/assistant/chat", "/assistant/sessions/{sid}", "/integrations/catch-up",
+               "/integrations/folder/{connection_id}/check", "/integrations/folder/{connection_id}/files", "/integrations/folder/{connection_id}/retry"}
         outside = ("/public/", "/integrations/webhooks/", "/integrations/store/notify", "/integrations/loyverse/webhook",
-                   "/integrations/woocommerce/", "/integrations/lab/")
+                   "/integrations/woocommerce/", "/integrations/lab/", "/whatsapp/webhook/", "/v1/")
         cashier, tried = await self.member("cashier"), 0
         for route in app.routes:
             for method in sorted(getattr(route, "methods", None) or ()):
@@ -179,15 +167,11 @@ class Team(Members):
         for role, may in {"cashier": False, "accountant": True}.items():
             who = await self.member(role)
             self.assertEqual((await self.ask("GET", "/compliance", who)).status_code, 200 if may else 403, role)
-            r = await self.ask("GET", "/reports/summary", who)
-            self.assertEqual(r.status_code, 200 if may else 403, role)
-            self.assertEqual("compliance" in r.json(), may, role)
 
     async def test_an_uploaded_file_is_not_a_way_around_the_salary_rule(self):
-        """A file keeps every column it came with, a salary list included."""
         some = str(uuid.uuid4())
         doors = ("/data/uploads", f"/data/uploads/{some}", f"/data/batches/{some}", f"/data/runs/{some}",
-                 f"/data/runs/{some}/changes", f"/data/runs/{some}/grid", f"/data/runs/{some}/skipped.csv", "/data/rules")
+                 f"/data/runs/{some}/grid", f"/data/runs/{some}/skipped.csv", "/data/rules")
         for role, may in (("cashier", False), ("accountant", True), ("manager", True)):
             who = await self.member(role)
             for path in doors:
@@ -213,7 +197,6 @@ class Team(Members):
         self.assertEqual(await self.role_of(self.owner), "owner")
 
     async def test_the_audit_log_says_who_it_happened_to(self):
-        """A removed member has no membership left to look up, so the line itself must name them."""
         sara = await self.person("sara@example.org", self.shop, "cashier")
         mid = await self.pool.fetchval("select id from memberships where org_id=$1 and user_id=$2", self.org, uuid.UUID(sara.id))
         await self.ask("PATCH", f"/team/{mid}", json={"role": "manager"})
@@ -221,9 +204,9 @@ class Team(Members):
         self.assertEqual((await self.ask("GET", "/ws/products", sara)).status_code, 403)
         await self.pool.execute("insert into invitations(org_id,email,role,token) values($1,'omar@example.org','cashier','t-omar')", self.org)
         inv = await self.pool.fetchval("select id from invitations where token='t-omar' and org_id=$1", self.org)
-        for _ in range(2):   # a second click revokes nothing and is not written down again
+        for _ in range(2):
             self.assertEqual((await self.ask("DELETE", f"/team/invites/{inv}")).status_code, 200)
-        log = [(r["action"], r["details"]) for r in (await self.ask("GET", "/audit")).json() if r["action"].startswith("team.")]
+        log = [(r["action"], r["details"]) for r in (await self.ask("GET", "/audit")).json()["items"] if r["action"].startswith("team.")]
         self.assertCountEqual(log, [
             ("team.role_changed", {"member": "sara@example.org", "from": "cashier", "to": "manager"}),
             ("team.removed", {"member": "sara@example.org", "role": "manager"}),

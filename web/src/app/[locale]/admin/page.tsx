@@ -5,9 +5,10 @@ import type { EChartsCoreOption } from "echarts/core";
 import { useLocale, useTx } from "@/i18n";
 import { ApiError } from "@/lib/api";
 import { useApiQuery } from "@/lib/useApi";
+import { usePagedRows } from "@/lib/usePaged";
 import { date, jd, num, timeAgo } from "@/lib/format";
 import Chart, { axisStyle, PALETTE } from "@/components/app/Chart";
-import { ErrorBox, N, PageHeader, Section, Stat, StatSkeleton, Table, useName, type Col } from "@/components/app/kit";
+import { ErrorBox, N, PageHeader, Pager, Section, Stat, StatSkeleton, Table, useName, type Col } from "@/components/app/kit";
 import { Badge, Button, Card, Empty, Skeleton, Tabs } from "@/components/ui";
 import { useHref } from "@/components/workspace/common";
 import { INDUSTRIES, PLANS } from "@/components/workspace/org";
@@ -34,6 +35,10 @@ export default function FounderConsole() {
   const href = useHref();
   const { data, error, refetch } = useApiQuery<Overview>("/admin/overview", { retry: (n, e) => !(e instanceof ApiError && e.status === 403) && n < 2 });
   const [tenantView, setTenantView] = useState<"real" | "all">("all");
+  const tenants = data ? (tenantView === "real" ? data.tenants.filter((t) => !t.is_demo) : data.tenants) : undefined;
+  const shown = usePagedRows(tenants, { key: tenantView });
+  const waiting = usePagedRows(data?.waitlist, { size: 10 });
+  const messages = usePagedRows(data?.contacts, { size: 5 });
 
   const growthOpt = useMemo<EChartsCoreOption | null>(() => {
     if (!data) return null;
@@ -76,12 +81,11 @@ export default function FounderConsole() {
       <Card className="mx-auto mt-10 max-w-lg">
         <Empty icon={<Crown size={26} />} title={tx("Founder console only", "لوحة المؤسس بس")}
           body={tx("This page shows numbers across all Idrak customers, so it's limited to the founding team.", "هالصفحة فيها أرقام كل عملاء إدراك، فهي للفريق المؤسس بس.")}
-          action={<Button href={href("/app")} variant="secondary">{tx("Back to your dashboard", "ارجع للوحة التحكم")}</Button>} />
+          action={<Button href={href("/app/dashboard")} variant="secondary">{tx("Back to your dashboard", "ارجع للوحة التحكم")}</Button>} />
       </Card>
     );
   }
 
-  const tenants = data ? (tenantView === "real" ? data.tenants.filter((t) => !t.is_demo) : data.tenants) : undefined;
   const totalTenants = data?.tenants.length ?? 0;
   const tokens = data?.ai_daily.reduce((a, d) => a + (d.tin || 0) + (d.tout || 0), 0) ?? 0;
   const calls = data?.ai_daily.reduce((a, d) => a + d.calls, 0) ?? 0;
@@ -99,19 +103,17 @@ export default function FounderConsole() {
     },
     { key: "plan", label: tx("Plan", "الباقة"), render: (t) => <Badge tone={t.plan === "business" ? "terra" : t.plan === "growth" ? "olive" : "neutral"}>{planName(t.plan)}</Badge> },
     { key: "created_at", label: tx("Joined", "انضم"), render: (t) => <span className="num whitespace-nowrap text-ink-2">{date(t.created_at, locale)}</span> },
-    { key: "members", label: tx("Users", "المستخدمين"), align: "end", render: (t) => <N v={t.members} /> },
-    { key: "branches", label: tx("Branches", "الفروع"), align: "end", render: (t) => <N v={t.branches} /> },
-    { key: "sales", label: tx("Sales rows", "صفوف المبيعات"), align: "end", render: (t) => <N v={t.sales} /> },
-    { key: "uploads", label: tx("Uploads", "الملفات"), align: "end", render: (t) => <N v={t.uploads} /> },
-    { key: "ai_cost_30d", label: tx("AI cost 30d", "كلفة الذكاء 30 يوم"), align: "end", render: (t) => <span className="num">{usd(t.ai_cost_30d, 3)}</span> },
+    { key: "members", label: tx("Users", "المستخدمين"), render: (t) => <N v={t.members} /> },
+    { key: "branches", label: tx("Branches", "الفروع"), render: (t) => <N v={t.branches} /> },
+    { key: "sales", label: tx("Sales rows", "صفوف المبيعات"), render: (t) => <N v={t.sales} /> },
+    { key: "uploads", label: tx("Uploads", "الملفات"), render: (t) => <N v={t.uploads} /> },
+    { key: "ai_cost_30d", label: tx("AI cost 30d", "كلفة الذكاء 30 يوم"), render: (t) => <span className="num">{usd(t.ai_cost_30d, 3)}</span> },
   ];
 
   return (
     <div>
       <PageHeader
-        eyebrow={<span className="inline-flex items-center gap-1.5 text-plum"><Crown size={13} />{tx("Founder console", "لوحة المؤسس")}</span>}
         title={tx("How Idrak is doing", "كيف ماشي إدراك")}
-        subtitle={tx("Revenue, growth, demand and AI spend across every tenant.", "الإيرادات، النمو، الطلب، وكلفة الذكاء الاصطناعي لكل العملاء.")}
       />
 
       {error ? <ErrorBox error={error} retry={refetch} /> : (
@@ -164,13 +166,14 @@ export default function FounderConsole() {
 
             <Section className="lg:col-span-3" title={tx("Tenants", "المشاريع")} subtitle={data ? tx(`${tenants?.length} shown`, `${tenants?.length} معروض`) : " "} bodyClass="p-0"
               action={<Tabs value={tenantView} onChange={setTenantView} items={[{ value: "all", label: tx("All", "الكل") }, { value: "real", label: tx("Real only", "الحقيقي بس") }]} />}>
-              <Table<Tenant> rows={tenants} cols={tenantCols} dense empty={tx("No real tenants yet — the first one is coming.", "لسا ما في عملاء حقيقيين — أول واحد جاي.")} />
+              <Table<Tenant> rows={shown.page} cols={tenantCols} dense empty={tx("No real tenants yet — the first one is coming.", "لسا ما في عملاء حقيقيين — أول واحد جاي.")} />
+              <Pager {...shown.paging} />
             </Section>
 
-            <Section className="lg:col-span-2" title={tx("Latest waitlist", "آخر المنضمين لقائمة الانتظار")} subtitle={data ? tx(`${data.waitlist_total} people in total`, `${data.waitlist_total} شخص بالمجموع`) : " "} bodyClass="p-0 max-h-[420px] overflow-y-auto">
+            <Section className="lg:col-span-2" title={tx("Latest waitlist", "آخر المنضمين لقائمة الانتظار")} subtitle={data ? tx(`${data.waitlist_total} people in total`, `${data.waitlist_total} شخص بالمجموع`) : " "} bodyClass="p-0">
               {!data ? <div className="p-5"><Skeleton className="h-40" /></div> : data.waitlist.length ? (
                 <ul className="divide-y divide-line/60">
-                  {data.waitlist.slice(0, 25).map((w) => (
+                  {waiting.page?.map((w) => (
                     <li key={w.id} className="flex items-start justify-between gap-3 px-5 py-2.5 text-[13px]">
                       <div className="min-w-0">
                         <p className="truncate text-ink">{w.name || w.email}{w.business_name && <span className="text-ink-3"> · {w.business_name}</span>}</p>
@@ -181,12 +184,13 @@ export default function FounderConsole() {
                   ))}
                 </ul>
               ) : <p className="px-5 py-8 text-center text-[13px] text-ink-3">{tx("Nobody yet.", "لسا ما في حدا.")}</p>}
+              <Pager {...waiting.paging} />
             </Section>
 
-            <Section title={tx("Contact messages", "رسائل التواصل")} bodyClass="p-0 max-h-[420px] overflow-y-auto">
+            <Section title={tx("Contact messages", "رسائل التواصل")} bodyClass="p-0">
               {!data ? <div className="p-5"><Skeleton className="h-40" /></div> : data.contacts.length ? (
                 <ul className="divide-y divide-line/60">
-                  {data.contacts.map((c) => (
+                  {messages.page?.map((c) => (
                     <li key={c.id} className="px-5 py-3 text-[13px]">
                       <div className="flex items-baseline justify-between gap-3">
                         <span className="truncate font-medium text-ink">{c.name}</span>
@@ -198,6 +202,7 @@ export default function FounderConsole() {
                   ))}
                 </ul>
               ) : <p className="px-5 py-8 text-center text-[13px] text-ink-3">{tx("No messages yet.", "لسا ما في رسائل.")}</p>}
+              <Pager {...messages.paging} />
             </Section>
           </div>
         </>

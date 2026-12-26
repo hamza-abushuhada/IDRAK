@@ -20,8 +20,6 @@ import asyncpg
 
 _COPY_NAME = re.compile(r"idrak_(?:copy|test)_[a-z0-9_]+")
 
-# A source row alone is insufficient. A product must belong to the same
-# connection, and two external IDs on one product may indicate an old name merge.
 _REPORT = """
 with sources as (
     select id, org_id, connection_id, provider_code, account_ref, event_type,
@@ -58,16 +56,12 @@ select s.id as source_record_id, s.external_id, p.id as product_id, c.id as conn
 
 
 async def backfill(conn, org_id: UUID, apply_reviewed: str | None = None) -> dict:
-    """Recompute the exact proposal under lock before any reviewed insert."""
     apply = apply_reviewed is not None
     async with conn.transaction(readonly=not apply):
-        # The client connects to loopback. PostgreSQL's own address can be a
-        # private container IP when the local port is forwarded by the CI service.
         database = await conn.fetchval("select current_database()")
         if not _COPY_NAME.fullmatch(database):
             raise ValueError("A local idrak_copy_* or idrak_test_* database is required")
         if apply:
-            # This is an offline copy. Refuse concurrent writes instead of waiting.
             await conn.execute("""lock table pos_connections, pos_source_records, products,
                                   pos_entity_map in share row exclusive mode nowait""")
         rows = await conn.fetch(_REPORT, org_id)
@@ -81,7 +75,6 @@ async def backfill(conn, org_id: UUID, apply_reviewed: str | None = None) -> dic
                 """insert into pos_entity_map(org_id,connection_id,kind,external_id,internal_id)
                    values ($1,$2,'product',$3,$4)""",
                 [(org_id, r["connection_id"], r["external_id"], r["product_id"]) for r in eligible])
-        # Only local UUIDs are printed. External identifiers stay in the database.
         return {"org_id": org_id, "digest": digest, "inserted": len(eligible) if apply else 0,
                 "counts": Counter(r["decision"] for r in rows),
                 "rows": [{k: v for k, v in row.items() if k != "external_id"} for row in rows]}

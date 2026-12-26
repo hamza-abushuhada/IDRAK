@@ -5,7 +5,7 @@ import { CheckCircle2, ChevronDown, Info, XCircle } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
 import { num } from "@/lib/format";
-import { AskIdrak, ErrorBox, Money, N, PageHeader, Section, Table, type Col } from "@/components/app/kit";
+import { ErrorBox, Money, N, PageHeader, Section, Table, type Col } from "@/components/app/kit";
 import { useSession } from "@/components/app/session";
 import { Button, Card, Empty, Skeleton, Tabs } from "@/components/ui";
 import { PageSkeleton, RoleNotice, SeverityBadge, oneOf, useParamState } from "@/components/insights/common";
@@ -26,8 +26,6 @@ export default function CompliancePage() {
   return <Suspense fallback={<PageSkeleton />}><Gate /></Suspense>;
 }
 
-// The same accountant-and-up gate the screen had at /app/compliance. Moving it
-// under Settings changed where it lives, not who may open it.
 function Gate() {
   const { can, loading, org } = useSession();
   if (loading || !org) return <PageSkeleton />;
@@ -46,13 +44,7 @@ function ComplianceScreen() {
 
   return (
     <div>
-      <PageHeader
-        eyebrow={tx("Admin · Settings", "الإدارة · الإعدادات")}
-        title={tx("Compliance", "الامتثال")}
-        subtitle={tx("We scan your sales invoices for the problems that usually block e-invoicing: missing tax number, wrong tax, duplicate or skipped numbers.",
-          "بنفحص فواتير المبيعات عن المشاكل اللي عادةً بتعطّل الفوترة الإلكترونية: رقم ضريبي ناقص، ضريبة غلط، أرقام مكررة أو مقفوزة.")}
-        actions={<AskIdrak q={tx("What do I need to fix first to be ready for Jordan's national e-invoicing system?", "شو لازم أصلّح أول عشان أكون جاهز لنظام الفوترة الوطني بالأردن؟")} />}
-      />
+      <PageHeader title={tx("Compliance", "الامتثال")} />
       <SettingsNav />
 
       <div className="mb-5 flex flex-wrap items-center gap-3">
@@ -129,14 +121,14 @@ function IssueCard({ i, locale }: { i: ComplianceIssue; locale: "ar" | "en" }) {
   if (i.key === "tax_mismatch") cols = [
     { key: "invoice", label: tx("Invoice", "الفاتورة"), render: (r) => <span className="num text-ink" dir="ltr">{s(r.invoice)}</span> },
     { key: "branch", label: tx("Branch", "الفرع"), render: (r) => <span className="text-ink-2">{s(r.branch)}</span> },
-    { key: "total", label: tx("Total", "المجموع"), align: "end", render: (r) => <Money decimals={3} v={n(r.total)} /> },
-    { key: "tax", label: tx("Tax charged", "الضريبة المحسوبة"), align: "end", render: (r) => <Money decimals={3} v={n(r.tax)} className="text-danger" /> },
-    { key: "expected", label: tx("Expected", "المفروض"), align: "end", render: (r) => <Money decimals={3} v={n(r.expected)} /> },
+    { key: "total", label: tx("Total", "المجموع"), render: (r) => <Money decimals={3} v={n(r.total)} /> },
+    { key: "tax", label: tx("Tax charged", "الضريبة المحسوبة"), render: (r) => <Money decimals={3} v={n(r.tax)} className="text-danger" /> },
+    { key: "expected", label: tx("Expected", "المفروض"), render: (r) => <Money decimals={3} v={n(r.expected)} /> },
   ];
   else if (i.key === "duplicate_numbers") cols = [
     { key: "invoice", label: tx("Invoice number", "رقم الفاتورة"), render: (r) => <span className="num text-ink" dir="ltr">{s(r.invoice)}</span> },
     { key: "branch", label: tx("Branch", "الفرع"), render: (r) => <span className="text-ink-2">{s(r.branch)}</span> },
-    { key: "times", label: tx("Used", "انستعمل"), align: "end", render: (r) => <span className="num">{s(r.times)}×</span> },
+    { key: "times", label: tx("Used", "انستعمل"), render: (r) => <span className="num">{s(r.times)}×</span> },
   ];
   else if (i.key === "sequence_gaps") cols = [
     { key: "branch", label: tx("Branch", "الفرع"), render: (r) => <span className="text-ink">{s(r.branch)}</span> },

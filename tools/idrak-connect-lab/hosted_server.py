@@ -1,8 +1,3 @@
-"""Single-port, password-protected standalone Lab. No IDRAK credentials required.
-
-Run behind an HTTPS reverse proxy with a persistent data volume. The original
-two-port localhost runner remains available in demo_server.py.
-"""
 from __future__ import annotations
 
 import base64
@@ -25,15 +20,12 @@ def validate_settings():
         raise ValueError('Set IDRAK_LAB_WEBHOOK_SECRET to a separate random value of at least 32 characters')
     if secret == lab.DEFAULT_SIGNING_SECRET or secret == password:
         raise ValueError('Use distinct, non-default access and signing secrets')
-    # Validate the value actually used for signing, not only the environment:
-    # demo_server reads it once at import.
     if not lab.signing_secret_is_safe() or not hmac.compare_digest(lab.SIGNING_SECRET, secret):
         raise ValueError('The effective Lab signing secret does not match IDRAK_LAB_WEBHOOK_SECRET')
     return os.environ.get('IDRAK_LAB_ACCESS_USER', 'lab'), password
 
 
 def deliver_to_simulator(url, payload):
-    # Hosted Lab is self-contained: never forward to the production IDRAK API.
     if url != f'http://127.0.0.1:{lab.RECEIVER_PORT}/ingest':
         raise ValueError('Only the standalone simulator is a valid destination')
     raw = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
@@ -61,7 +53,6 @@ class HostedHandler(lab.SourceHandler):
             self.end_headers()
             return False
         if self.command == 'POST':
-            # Trust TLS forwarding only when explicitly configured by the operator.
             scheme = 'https' if os.environ.get('IDRAK_LAB_COOKIE_SECURE', 'yes') == 'yes' else 'http'
             headers = {k.lower(): v for k, v in self.headers.items()}
             if not browser_auth.same_origin(headers, scheme + '://' + self.headers.get('Host', ''), cookie_auth=cookie_principal is not None or path in browser_auth.PUBLIC_AUTH_PATHS):
@@ -77,8 +68,6 @@ class HostedHandler(lab.SourceHandler):
             self.send_header('Content-Length', '0')
             self.end_headers()
             return False
-        # Drain only a bounded body before closing. Unread POST bytes can reset
-        # the connection and hide the 401 response from clients on Windows.
         try:
             size = int(self.headers.get('Content-Length', '0'))
             if 0 < size <= 100_000:
@@ -97,7 +86,6 @@ class HostedHandler(lab.SourceHandler):
         return False
 
     def serve_file(self, filename):
-        # The localhost runner keeps its two origins. Hosted mode uses one origin.
         file = lab.ROOT / 'public' / filename
         if not file.is_file():
             return self.send_json(404, {'error': 'not found'})

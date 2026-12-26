@@ -4,7 +4,7 @@ import { Suspense, useEffect, useState } from "react";
 import { create } from "zustand";
 
 type S = { active: boolean; start: () => void; done: () => void };
-export const useNavProgress = create<S>((set) => ({
+const useNavProgress = create<S>((set) => ({
   active: false,
   start: () => set({ active: true }),
   done: () => set({ active: false }),

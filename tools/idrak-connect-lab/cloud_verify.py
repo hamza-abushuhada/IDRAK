@@ -1,8 +1,3 @@
-"""Opt-in HTTP smoke check from Vercel's build network, never run by default.
-
-Uses only the dedicated Lab credentials already present in its environment.
-This exists because some local networks reset connections to *.vercel.app.
-"""
 import base64
 import json
 import os

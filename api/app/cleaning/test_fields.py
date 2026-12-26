@@ -1,12 +1,3 @@
-"""Tests for column auto-mapping and file-type detection (cleaning/fields.py).
-
-Run from api/:  python -m unittest app.cleaning.test_fields
-
-No DB or model needed. The restaurant cases come from a real client export
-(POS sales, menu/inventory, supplier purchases, waste log) where the old matcher
-let generic synonyms win and read purchase and waste logs as sales.
-"""
-
 import asyncio
 import contextlib
 import csv
@@ -22,7 +13,7 @@ from app.cleaning import engine, learning, referee
 from app.cleaning.fields import (ENTITY_KEY, auto_map, detect_entity, entity_check, entity_state, field_signature,
                                  guess_field, header_key, missing_for)
 from app.routers import data
-from app.services import ai
+from app.services import ai, columns
 
 
 def fields_of(headers):
@@ -35,8 +26,6 @@ def entity_of(headers):
 
 
 class SpecificSynonymWins(unittest.TestCase):
-    """A synonym that covers more of the header beats a generic one."""
-
     def test_expiry_beats_date(self):
         self.assertEqual(guess_field("تاريخ الانتهاء للصلاحية")[0], "expiry_date")
 
@@ -44,7 +33,6 @@ class SpecificSynonymWins(unittest.TestCase):
         self.assertEqual(guess_field("الكمية المتوفرة بالمخزون")[0], "stock")
 
     def test_a_quantity_said_to_be_in_stock_is_stock(self):
-        """A product list with "Stock Quantity" imported with every item "not tracked"."""
         for h in ("Stock Quantity", "stock_quantity", "Quantity in Stock", "Quantity on hand", "Qty on hand", "Available Quantity",
                   "Stock Quantity (pcs)", "Inventory Quantity", "كمية المخزون", "الكمية الموجودة", "Current Stock"):
             self.assertEqual(guess_field(h)[0], "stock", h)
@@ -81,7 +69,6 @@ class ConflictResolution(unittest.TestCase):
         self.assertEqual((m["Date"], m["Time"]), ("date", "sale_time"))
 
     def test_lone_time_column_is_still_the_date(self):
-        # Some systems export one "Time" column holding the full datetime.
         self.assertEqual(fields_of(["Time", "Item", "Qty"])["Time"], "date")
 
 
@@ -141,8 +128,6 @@ class NoRegressions(unittest.TestCase):
         self.assertEqual(entity_of(["الاسم", "رقم الهاتف", "المدينة"]), "customers")
 
     def test_menu_with_supplier_and_unit_is_still_a_product_list(self):
-        # The live account's menu: "وحدة القياس" mapped to pack_size and "المورد الافتراضي"
-        # to supplier made it "supplier prices", losing its selling prices and stock.
         fields = {"sku", "product", "pack_size", "category", "cost", "unit_price", "stock", "minimum_stock",
                   "supplier", "expiry_date", "notes"}
         self.assertEqual(detect_entity(fields), "products")
@@ -154,7 +139,6 @@ class NoRegressions(unittest.TestCase):
 
 
 def _ean13(body12: str) -> str:
-    # Independent of profile._gtin_ok: weights counted from the left (1,3,1,3…).
     s = sum(int(d) * (3 if i % 2 else 1) for i, d in enumerate(body12))
     return body12 + str((10 - s % 10) % 10)
 
@@ -172,8 +156,6 @@ def _rows(*cols):
 
 
 class ValueEvidence(unittest.TestCase):
-    """The values are a second witness next to the header (profile.py)."""
-
     def test_unknown_headers_are_recovered_from_values_and_flagged(self):
         m = auto_map(["A", "B", "C", "D"], _rows(ITEMS, PHONES, TIMES, PAYMENTS))
         self.assertEqual([m[h]["field"] for h in "BCD"], ["phone", "sale_time", "payment_method"])
@@ -185,9 +167,9 @@ class ValueEvidence(unittest.TestCase):
     def test_mislabelled_columns_are_corrected(self):
         h = ["رقم الفاتورة", "يوم العملية", "التاريخ", "الصنف", "الكمية", "اسم العميل"]
         m = auto_map(h, _rows([str(50000 + i) for i in range(8)], DATES, TIMES, ITEMS, ["1"] * 8, PHONES))
-        self.assertEqual(m["التاريخ"]["field"], "sale_time")      # a "date" column full of times
-        self.assertEqual(m["يوم العملية"]["field"], "date")       # the real dates, found from values
-        self.assertEqual(m["اسم العميل"]["field"], "phone")       # a "name" column full of phones
+        self.assertEqual(m["التاريخ"]["field"], "sale_time")
+        self.assertEqual(m["يوم العملية"]["field"], "date")
+        self.assertEqual(m["اسم العميل"]["field"], "phone")
         self.assertTrue(all(m[x]["review"] for x in ("التاريخ", "يوم العملية", "اسم العميل")))
 
     def test_header_contradicted_by_values_is_flagged_not_trusted(self):
@@ -206,7 +188,6 @@ class ValueEvidence(unittest.TestCase):
         self.assertEqual([x for x in h if m[x]["review"]], [])
 
     def test_order_numbers_are_not_mistaken_for_dates_or_phones(self):
-        # 5-digit ids parse as Excel serial dates; 8-digit ids parse as landlines.
         m = auto_map(["رقم الطلب", "Ref", "Ref2"],
                      _rows([str(50001 + i) for i in range(8)], [str(50001 + i) for i in range(8)],
                            [str(50001234 + i) for i in range(8)]))
@@ -240,8 +221,6 @@ class ValueEvidence(unittest.TestCase):
         self.assertNotIn("review", auto_map(["Date", "Item"])["Date"])
 
 
-# ── Phase 2: the file type must be confirmed when its signals are weak ────────
-
 def check_of(headers, rows=None):
     return entity_check(headers, auto_map(headers, rows))
 
@@ -257,7 +236,7 @@ class EntityNeedsConfirmation(unittest.TestCase):
         self.assertEqual(c["detected"], "purchases")
         self.assertTrue(c["needs_confirmation"])
         self.assertEqual(c["reasons"][0], {"code": "purchase_guard", "instead_of": "sales"})
-        self.assertNotIn("sales", c["suggested"])  # the misreading the guard prevents is never suggested
+        self.assertNotIn("sales", c["suggested"])
 
     def test_waste_log_asks_because_the_guard_fired(self):
         c = check_of(RestaurantExport.WASTE)
@@ -277,7 +256,7 @@ class EntityNeedsConfirmation(unittest.TestCase):
         self.assertEqual(c["suggested"], ["purchases"])
 
     def test_missing_required_field(self):
-        c = check_of(["Invoice No", "Item", "Qty", "Price"])  # sales without a date
+        c = check_of(["Invoice No", "Item", "Qty", "Price"])
         self.assertEqual((c["detected"], c["reasons"]), ("sales", [{"code": "missing_required", "fields": ["date"]}]))
         self.assertIn({"code": "missing_required", "fields": ["phone"]}, check_of(["Customer Name", "City"])["reasons"])
 
@@ -290,17 +269,17 @@ class EntityNeedsConfirmation(unittest.TestCase):
 
     def test_type_that_rests_on_a_column_under_review(self):
         h = ["Item", "Ref"]
-        m = auto_map(h, _rows(ITEMS, ValueEvidence.CODES))  # Ref found as a barcode from its values
+        m = auto_map(h, _rows(ITEMS, ValueEvidence.CODES))
         c = entity_check(h, m)
         self.assertEqual(c["detected"], "products")
         self.assertIn({"code": "unconfirmed_fields", "columns": ["Ref"], "instead_of": "unknown"}, c["reasons"])
-        m["Ref"]["review"] = False  # the user (or the AI) confirmed the column
+        m["Ref"]["review"] = False
         self.assertNotIn("unconfirmed_fields", codes(entity_check(h, m)))
 
     def test_type_that_rests_on_an_ai_only_column(self):
         h = ["Item", "Qty", "X"]
         m = auto_map(h, _rows(ITEMS, ["5"] * 8, DATES))
-        m["X"] = {"field": "date", "confidence": 0.95, "source": "ai", "review": False}  # trusted AI fill
+        m["X"] = {"field": "date", "confidence": 0.95, "source": "ai", "review": False}
         c = entity_check(h, m)
         self.assertEqual(c["detected"], "sales")
         self.assertIn({"code": "unconfirmed_fields", "columns": ["X"], "instead_of": "unknown"}, c["reasons"])
@@ -341,8 +320,6 @@ class EntityConfirmationState(unittest.TestCase):
         self.assertEqual(engine.run(h, rows, mapping, entity="supplier_prices")["entity"], "supplier_prices")
 
 
-# ── Phase 2: the AI referees uncertain columns ───────────────────────────────
-
 def ask_returning(verdicts):
     calls = []
 
@@ -366,7 +343,7 @@ class AiReferee(unittest.TestCase):
         ask = ask_returning({})
         run(referee.arbitrate(h, _rows(DATES, ITEMS, PHONES, ITEMS, ["1"] * 8), m, ask, skip={"A"}))
         judge, decided = ask.calls[0]
-        self.assertEqual(list(judge), ["B", "Phone"])          # A skipped ("don't use"), exact matches not sent
+        self.assertEqual(list(judge), ["B", "Phone"])
         self.assertEqual(decided, {"التاريخ": "date", "Qty": "quantity"})
         self.assertEqual(judge["Phone"]["current_guess"], "phone")
         self.assertIn("only 0% of the values look like phone", judge["Phone"]["value_check"])
@@ -379,7 +356,7 @@ class AiReferee(unittest.TestCase):
             "B": {"field": "phone", "confidence": 0.95, "reason": "Jordanian mobiles"}})))
         self.assertEqual((m["B"]["field"], m["B"]["review"]), ("phone", False))
         self.assertTrue(m["B"]["ai"]["agrees"])
-        self.assertEqual(m["B"]["source"], "values")           # still found from values, now confirmed by the AI
+        self.assertEqual(m["B"]["source"], "values")
         self.assertEqual((m["A"]["field"], m["A"]["source"], m["A"]["review"]), ("product", "ai", False))
 
     def test_low_confidence_agreement_keeps_review(self):
@@ -410,7 +387,7 @@ class AiReferee(unittest.TestCase):
         m = run(referee.arbitrate(h, rows, auto_map(h, rows), ask_returning({
             "X": {"field": "date", "confidence": 0.99}, "التاريخ": {"field": "notes", "confidence": 1}})))
         self.assertEqual(m["التاريخ"]["field"], "date")
-        self.assertNotIn("ai", m["التاريخ"])                    # never sent, its answer is ignored
+        self.assertNotIn("ai", m["التاريخ"])
         self.assertIsNone(m["X"]["field"])
         self.assertEqual(m["X"]["ai"]["taken_by"], "التاريخ")
 
@@ -483,8 +460,6 @@ CTX = SimpleNamespace(org_id="org-1", user=SimpleNamespace(id="user-1"))
 
 
 class RefereeInTheUploadFlow(unittest.IsolatedAsyncioTestCase):
-    """data._ai_referee with ai.map_columns mocked: budget, payload and fail-open."""
-
     H = ["A", "B"]
     ROWS = _rows(ITEMS, PHONES)
 
@@ -497,19 +472,19 @@ class RefereeInTheUploadFlow(unittest.IsolatedAsyncioTestCase):
     async def test_calls_the_ai_within_the_budget(self):
         p = self.patches(answer={"B": {"field": "phone", "confidence": 0.95, "reason": "mobiles"}})
         with p[0], p[1] as reserve, p[2] as release, p[3] as map_columns:
-            m = await data._ai_referee(CTX, self.H, self.ROWS, auto_map(self.H, self.ROWS), set())
+            m = await columns.ask_referee(CTX, self.H, self.ROWS, auto_map(self.H, self.ROWS), set())
         reserve.assert_awaited_once_with("org-1")
         release.assert_awaited_once_with("org-1")
         judge, decided, org, user = map_columns.await_args.args
         self.assertEqual((list(judge), decided, org, user), (["A", "B"], {}, "org-1", "user-1"))
-        self.assertNotIn("100 1601", str(judge))                # phone digits never leave
+        self.assertNotIn("100 1601", str(judge))
         self.assertFalse(m["B"]["review"])
 
     async def test_over_budget_keeps_the_mapping(self):
         before = auto_map(self.H, self.ROWS)
         p = self.patches(reserve=False)
         with p[0], p[1], p[2] as release, p[3] as map_columns:
-            m = await data._ai_referee(CTX, self.H, self.ROWS, before, set())
+            m = await columns.ask_referee(CTX, self.H, self.ROWS, before, set())
         map_columns.assert_not_awaited()
         release.assert_not_awaited()
         self.assertEqual(m, before)
@@ -519,7 +494,7 @@ class RefereeInTheUploadFlow(unittest.IsolatedAsyncioTestCase):
         p = self.patches()
         with p[0], p[1], p[2] as release, p[3] as map_columns:
             map_columns.side_effect = TimeoutError
-            m = await data._ai_referee(CTX, self.H, self.ROWS, before, set())
+            m = await columns.ask_referee(CTX, self.H, self.ROWS, before, set())
         release.assert_awaited_once()
         self.assertEqual(m, before)
 
@@ -528,14 +503,12 @@ class RefereeInTheUploadFlow(unittest.IsolatedAsyncioTestCase):
         rows = _rows([str(i) for i in range(8)], DATES, ITEMS, ["2"] * 8, ["3.5"] * 8, PAYMENTS)
         p = self.patches()
         with p[0], p[1] as reserve, p[2], p[3] as map_columns:
-            await data._ai_referee(CTX, h, rows, auto_map(h, rows), set())
+            await columns.ask_referee(CTX, h, rows, auto_map(h, rows), set())
         reserve.assert_not_awaited()
         map_columns.assert_not_awaited()
 
 
 class ServerRefusesUnconfirmedType(unittest.IsolatedAsyncioTestCase):
-    """clean / apply_run refuse, set_mapping saves the user's confirmation (DB mocked)."""
-
     H = RestaurantExport.PURCHASES
 
     def upload(self, mapping):
@@ -576,7 +549,7 @@ class ServerRefusesUnconfirmedType(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(data.db, "execute", execute):
             res = await data.set_mapping("u1", body, CTX)
         saved, entity = execute.await_args.args[3], execute.await_args.args[4]
-        self.assertEqual(saved[ENTITY_KEY]["entity"], "supplier_prices")   # the injected column key was ignored
+        self.assertEqual(saved[ENTITY_KEY]["entity"], "supplier_prices")
         self.assertEqual(entity, "supplier_prices")
         self.assertFalse(res["entity_check"]["blocked"])
         self.assertFalse(entity_state(self.H, saved)["blocked"])
@@ -588,13 +561,9 @@ class ServerRefusesUnconfirmedType(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(e.exception.status_code, 422)
 
 
-# ── Phase 3: learning from what companies confirm (cleaning/learning.py) ─────
-
 class FakeVotes:
-    """mapping_votes in memory, plus the aggregate data._SHARED_SQL computes from it."""
-
     def __init__(self, fail=False):
-        self.rows: dict[tuple[str, str], tuple[str, str]] = {}  # (org, header_key) -> (field, user)
+        self.rows: dict[tuple[str, str], tuple[str, str]] = {}
         self.writes: list[tuple] = []
         self.fail = fail
 
@@ -607,7 +576,7 @@ class FakeVotes:
 
                 async def executemany(sql, args):
                     if "mapping_votes" not in sql:
-                        return  # the org's own cleaning_rules
+                        return
                     if store.fail:
                         raise RuntimeError('relation "mapping_votes" does not exist')
                     for org, key, field, user in args:
@@ -641,7 +610,6 @@ def ctx_of(org, user="user-1"):
 
 
 async def confirm(store, org, user, headers=DISH_H, rows=DISH_ROWS, change=None):
-    """One user saving the mapping screen: what Idrak showed, with `change` applied."""
     before = auto_map(headers, rows)
     chosen = {h: m["field"] for h, m in before.items()} | (change if change is not None else {"اسم الطبق": "product"})
     upload = {"columns": headers, "mapping": json.loads(json.dumps(before)), "batch_id": None}
@@ -654,12 +622,10 @@ async def confirm(store, org, user, headers=DISH_H, rows=DISH_ROWS, change=None)
 async def shared_now(store):
     data.db.cache_clear("shared_synonyms")
     with mock.patch.object(data.db, "fetch", store.fetch):
-        return await data._shared_synonyms()
+        return await columns.shared_synonyms()
 
 
 class SharedSynonyms(unittest.IsolatedAsyncioTestCase):
-    """A header >= 3 companies confirmed to the same field helps every company."""
-
     def setUp(self):
         data.db.cache_clear("shared_synonyms")
 
@@ -667,7 +633,6 @@ class SharedSynonyms(unittest.IsolatedAsyncioTestCase):
         data.db.cache_clear("shared_synonyms")
 
     async def test_two_orgs_are_not_enough_three_are(self):
-        # "اسم الطبق" (dish name) reads as customer name by fuzzy match today.
         self.assertEqual(auto_map(DISH_H, DISH_ROWS)["اسم الطبق"]["field"], "customer_name")
         store = FakeVotes()
         await confirm(store, "org-a", "user-a")
@@ -700,30 +665,30 @@ class SharedSynonyms(unittest.IsolatedAsyncioTestCase):
         store = FakeVotes()
         for org in ("org-a", "org-b", "org-c"):
             await confirm(store, org, f"user-{org}")
-        await confirm(store, "org-d", "user-d", change={"اسم الطبق": None})  # "don't use" counts against
-        self.assertEqual(await shared_now(store), {})                        # 3 of 4 = 75%
+        await confirm(store, "org-d", "user-d", change={"اسم الطبق": None})
+        self.assertEqual(await shared_now(store), {})
         await confirm(store, "org-e", "user-e")
-        self.assertEqual(await shared_now(store), {DISH: "product"})          # 4 of 5 = 80%
+        self.assertEqual(await shared_now(store), {DISH: "product"})
 
     def test_promote_rules(self):
         row = {"header_key": DISH, "field": "product", "orgs": 3, "voters": 3, "total": 3}
         self.assertEqual(learning.promote([row]), {DISH: "product"})
-        self.assertEqual(learning.promote([{**row, "total": 4}]), {})                       # 75% agree
-        self.assertEqual(learning.promote([{**row, "voters": 2}]), {})                      # 2 people
-        self.assertEqual(learning.promote([{**row, "field": ""}]), {})                      # "don't use" never spreads
-        self.assertEqual(learning.promote([{**row, "field": "salary"}]), {})                # not an Idrak field
+        self.assertEqual(learning.promote([{**row, "total": 4}]), {})
+        self.assertEqual(learning.promote([{**row, "voters": 2}]), {})
+        self.assertEqual(learning.promote([{**row, "field": ""}]), {})
+        self.assertEqual(learning.promote([{**row, "field": "salary"}]), {})
         self.assertEqual(learning.promote([{**row, "header_key": "تاريخ", "field": "expiry_date",
-                                            "orgs": 9, "voters": 9, "total": 9}]), {})      # exact built-in
-        self.assertEqual(learning.promote([{**row, "header_key": "0791234567"}]), {})        # personal-looking
+                                            "orgs": 9, "voters": 9, "total": 9}]), {})
+        self.assertEqual(learning.promote([{**row, "header_key": "0791234567"}]), {})
 
     def test_never_above_an_exact_built_in_synonym(self):
         m = auto_map(["التاريخ", "Dish"], _rows(DATES, ITEMS), {"تاريخ": "expiry_date", "dish": "date"})
         self.assertEqual((m["التاريخ"]["field"], m["التاريخ"]["source"]), ("date", "rules"))
-        self.assertIsNone(m["Dish"]["field"])  # its shared field is taken by the exact match
+        self.assertIsNone(m["Dish"]["field"])
 
     def test_above_a_fuzzy_match(self):
         m = auto_map(["اسم الزبون", "اسم الطبق"], _rows(ITEMS, ITEMS), {DISH: "customer_name"})
-        self.assertEqual(m["اسم الزبون"]["field"], "customer_name")   # exact still first
+        self.assertEqual(m["اسم الزبون"]["field"], "customer_name")
         m = auto_map(["حالة الطلب", "اسم الطبق"], _rows(ITEMS, ITEMS), {DISH: "product"})
         self.assertEqual(m["اسم الطبق"]["field"], "product")
 
@@ -733,7 +698,7 @@ class SharedSynonyms(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((m["اسم الطبق"]["field"], m["اسم الطبق"]["source"]), ("product", "shared"))
         self.assertTrue(m["اسم الطبق"]["review"])
         self.assertEqual(m["اسم الطبق"]["evidence"]["type"], "mismatch")
-        self.assertIn("اسم الطبق", referee.candidates(h, m))            # not sure: the AI referees it
+        self.assertIn("اسم الطبق", referee.candidates(h, m))
 
     def test_values_that_agree_make_it_sure_for_the_referee(self):
         h = ["اسم الطبق", "الكمية"]
@@ -742,12 +707,12 @@ class SharedSynonyms(unittest.IsolatedAsyncioTestCase):
 
     def test_only_what_the_user_decided_is_a_vote(self):
         h = ["اسم الطبق", "Ref", "Dish", "التاريخ", "Qty Sold", "Notes 2"]
-        before = {"اسم الطبق": {"field": "customer_name", "review": False},          # changed -> vote
-                  "Ref": {"field": "phone", "source": "values", "review": True},     # yellow, confirmed -> vote
-                  "Dish": {"field": "product", "source": "ai", "review": False},     # accepted as shown -> no
-                  "التاريخ": {"field": "date", "source": "rules"},                   # exact built-in -> no
-                  "Qty Sold": {"field": "quantity", "review": False},               # "don't use" -> vote ""
-                  "Notes 2": {"field": None, "source": "shared"}}                   # left empty -> no
+        before = {"اسم الطبق": {"field": "customer_name", "review": False},
+                  "Ref": {"field": "phone", "source": "values", "review": True},
+                  "Dish": {"field": "product", "source": "ai", "review": False},
+                  "التاريخ": {"field": "date", "source": "rules"},
+                  "Qty Sold": {"field": "quantity", "review": False},
+                  "Notes 2": {"field": None, "source": "shared"}}
         chosen = {"اسم الطبق": "product", "Ref": "phone", "Dish": "product", "التاريخ": "expiry_date",
                   "Qty Sold": None, "Notes 2": None, "not a column": "notes", ENTITY_KEY: "notes"}
         self.assertEqual(sorted(learning.votes(h, before, chosen)),
@@ -763,26 +728,25 @@ class SharedSynonyms(unittest.IsolatedAsyncioTestCase):
         for org in ("org-a", "org-b", "org-c"):
             await confirm(store, org, f"user-{org}", h, rows,
                           change={"0791234567": "phone", "ahmad.k@gmail.com": "notes", "اسم الطبق": "product"})
-        self.assertEqual({w[1] for w in store.writes}, {DISH})               # only the normalized header
+        self.assertEqual({w[1] for w in store.writes}, {DISH})
         dump = json.dumps(store.writes, ensure_ascii=False)
         for secret in [*PHONES, *ITEMS, "0791234567", "ahmad", "gmail"]:
             self.assertNotIn(secret, dump)
         shared = await shared_now(store)
         self.assertEqual(shared, {DISH: "product"})
         self.assertNotIn("org-", json.dumps(shared))
-        self.assertNotIn("org_id", data._SHARED_SQL.split("from", 1)[0])   # counts only, never who voted
+        self.assertNotIn("org_id", columns.SHARED_SQL.split("from", 1)[0])
 
     async def test_fails_open(self):
         async def boom(*args):
             raise RuntimeError('relation "mapping_votes" does not exist')
-        with mock.patch.object(data.db, "fetch", boom), self.assertLogs(data.log, "WARNING"):
-            self.assertEqual(await data._shared_synonyms(), {})
-        with self.assertLogs(data.log, "WARNING"):
-            res = await confirm(FakeVotes(fail=True), "org-a", "user-a")   # vote write fails: the save still works
+        with mock.patch.object(data.db, "fetch", boom), self.assertLogs(columns.log, "WARNING"):
+            self.assertEqual(await columns.shared_synonyms(), {})
+        with self.assertLogs(columns.log, "WARNING"):
+            res = await confirm(FakeVotes(fail=True), "org-a", "user-a")
         self.assertTrue(res["ok"])
 
 
-# Purchases from a supplier: a file whose type must be confirmed (phase 2).
 P_H = RestaurantExport.PURCHASES
 P_ROWS = _rows([f"P-{100 + i}" for i in range(8)], DATES, ["الفرع الرئيسي"] * 8, ["شركة الريحان للتوريد"] * 8, ITEMS,
                ["12.5"] * 8, ["0.5"] * 8, ["10"] * 8, ["125"] * 8, ["16%"] * 8, ["مدفوع"] * 8, PAYMENTS,
@@ -796,7 +760,6 @@ def csv_bytes(headers, rows):
 
 
 async def upload_file(headers, rows, fingerprint_row, name="purchases-march.csv"):
-    """data._create_upload with the DB mocked; returns (inserted mapping, entity, ai.map_columns mock, db.fetch mock)."""
     fetchval, fetch = mock.AsyncMock(return_value="u2"), mock.AsyncMock(return_value=[])
     map_columns = mock.AsyncMock(return_value={})
     with contextlib.ExitStack() as st:
@@ -805,20 +768,19 @@ async def upload_file(headers, rows, fingerprint_row, name="purchases-march.csv"
                   mock.patch.object(data.db, "fetchval", fetchval),
                   mock.patch.object(data.db, "execute", mock.AsyncMock()),
                   mock.patch.object(data.db, "audit", mock.AsyncMock()),
-                  mock.patch.object(data, "get_upload", mock.AsyncMock(return_value={})),
-                  mock.patch.object(data, "_shared_synonyms", mock.AsyncMock(return_value={})),
+                  mock.patch.object(data.uploads, "get_upload", mock.AsyncMock(return_value={})),
+                  mock.patch.object(columns, "shared_synonyms", mock.AsyncMock(return_value={})),
                   mock.patch.object(ai, "available", return_value=True),
                   mock.patch.object(ai, "budget_reserve", mock.AsyncMock(return_value=True)),
                   mock.patch.object(ai, "budget_release", mock.AsyncMock()),
                   mock.patch.object(ai, "map_columns", map_columns)):
             st.enter_context(p)
-        await data._create_upload(CTX, name, csv_bytes(headers, rows))
+        await data.uploads.create_upload(CTX, name, csv_bytes(headers, rows))
     args = fetchval.await_args.args
     return args[12], args[7], map_columns, fetch
 
 
 async def confirmed_record(headers=P_H, rows=P_ROWS, entity="supplier_prices"):
-    """What cleaning a confirmed file saves (data._remember_file), as the DB would return it."""
     cur = auto_map(headers, rows)
     body = data.MappingIn(mapping={h: m["field"] for h, m in cur.items()}, entity=entity)
     execute = mock.AsyncMock()
@@ -830,18 +792,16 @@ async def confirmed_record(headers=P_H, rows=P_ROWS, entity="supplier_prices"):
     saved = execute.await_args.args[3]
     execute = mock.AsyncMock()
     with mock.patch.object(data.db, "execute", execute):
-        await data._remember_file(CTX, headers, rows, saved, entity_state(headers, saved))
-    sql, org, fp, columns, ent, signature, by = execute.await_args.args
+        await columns.remember(CTX, headers, rows, saved, entity_state(headers, saved))
+    sql, org, fp, cols, ent, signature, by = execute.await_args.args
     assert "mapping_fingerprints" in sql and org == "org-1" and fp == learning.fingerprint(headers)
-    return json.loads(json.dumps({"columns": columns, "entity": ent, "signature": signature, "confirmed_by": by}))
+    return json.loads(json.dumps({"columns": cols, "entity": ent, "signature": signature, "confirmed_by": by}))
 
 
 class RefusedUploads(unittest.IsolatedAsyncioTestCase):
-    """A file with nothing to import is refused in the reader's language, not scored 0 and offered for import."""
-
     async def refused(self, name, content):
         with self.assertRaises(data.HTTPException) as e:
-            await data._create_upload(CTX, name, content)
+            await data.uploads.create_upload(CTX, name, content)
         self.assertEqual((e.exception.status_code, sorted(e.exception.detail)), (422, ["ar", "en"]))
         return e.exception.detail["en"]
 
@@ -854,16 +814,12 @@ class RefusedUploads(unittest.IsolatedAsyncioTestCase):
 
 
 class FileFingerprints(unittest.IsolatedAsyncioTestCase):
-    """The same export from the same company is mapped from its last confirmed file."""
-
     async def test_same_file_again_is_instant_and_keeps_the_type_confirmation(self):
-        # First time: purchases need the user to confirm the type.
         first, _, _, _ = await upload_file(P_H, P_ROWS, None)
         self.assertTrue(entity_state(P_H, first)["blocked"])
         record = await confirmed_record()
         self.assertEqual(record["entity"], "supplier_prices")
 
-        # Next month, same columns (spelled a little differently), new values.
         h2 = [h.replace("الكمية الموردة", "الكميه  الموردة") for h in P_H]
         self.assertEqual(learning.fingerprint(h2), learning.fingerprint(P_H))
         rows2 = [r[:] for r in P_ROWS]
@@ -873,8 +829,8 @@ class FileFingerprints(unittest.IsolatedAsyncioTestCase):
         for h in h2:
             self.assertEqual((mapping[h]["source"], mapping[h]["via"], mapping[h]["review"]), ("memory", "file", False), h)
         self.assertEqual(mapping[h2[3]]["field"], "supplier")
-        map_columns.assert_not_awaited()                       # no AI call
-        fetch.assert_not_awaited()                             # no shared map / per-header rules needed
+        map_columns.assert_not_awaited()
+        fetch.assert_not_awaited()
         state = entity_state(h2, mapping)
         self.assertEqual((state["blocked"], state["confirmed"], state["confirmed_via"]), (False, "supplier_prices", "file"))
         self.assertEqual(entity, "supplier_prices")
@@ -883,16 +839,16 @@ class FileFingerprints(unittest.IsolatedAsyncioTestCase):
         record = await confirmed_record()
         qty = "الكمية الموردة"
         i = P_H.index(qty)
-        rows2 = [r[:i] + [item] + r[i + 1:] for r, item in zip(P_ROWS, ITEMS)]   # names where quantities were
+        rows2 = [r[:i] + [item] + r[i + 1:] for r, item in zip(P_ROWS, ITEMS)]
         mapping, _, map_columns, _ = await upload_file(P_H, rows2, record)
         m = mapping[qty]
-        self.assertEqual((m["field"], m["source"], m["review"]), ("quantity", "memory", True))  # field kept, flagged
+        self.assertEqual((m["field"], m["source"], m["review"]), ("quantity", "memory", True))
         self.assertEqual(m["evidence"]["type"], "mismatch")
         self.assertEqual([h for h in P_H if mapping[h].get("review")], [qty])
-        self.assertNotIn(ENTITY_KEY, mapping)                   # the type is asked again
+        self.assertNotIn(ENTITY_KEY, mapping)
         self.assertTrue(entity_state(P_H, mapping)["blocked"])
         judge = map_columns.await_args.args[0]
-        self.assertEqual(list(judge), [qty])                    # only the changed column goes to the AI
+        self.assertEqual(list(judge), [qty])
 
     def test_a_column_that_never_fully_fit_is_not_flagged_again(self):
         h = ["Item", "طريقة الدفع"]
@@ -901,7 +857,7 @@ class FileFingerprints(unittest.IsolatedAsyncioTestCase):
         _, saved = learning.file_memory(h, rows, mapping, {})
         self.assertEqual(saved["columns"][header_key("طريقة الدفع")]["fit"], 0.5)
         out, _ = learning.apply_file_memory(h, rows, saved)
-        self.assertFalse(out["طريقة الدفع"]["review"])           # the user already accepted these values
+        self.assertFalse(out["طريقة الدفع"]["review"])
 
     def test_dont_use_is_remembered_and_never_sent_to_the_ai(self):
         h = ["Item", "Qty", "رقم الطاولة"]
@@ -920,7 +876,7 @@ class FileFingerprints(unittest.IsolatedAsyncioTestCase):
     def test_fingerprint(self):
         self.assertEqual(learning.fingerprint(["Item_Name", "QTY "]), learning.fingerprint(["qty", "item name"]))
         self.assertNotEqual(learning.fingerprint(["Item", "Qty"]), learning.fingerprint(["Item", "Qty", "Price"]))
-        self.assertIsNone(learning.fingerprint(["Total", "total"]))   # two columns read the same
+        self.assertIsNone(learning.fingerprint(["Total", "total"]))
 
     def test_a_record_that_does_not_fit_is_ignored(self):
         h = ["Item", "Qty"]
@@ -928,7 +884,7 @@ class FileFingerprints(unittest.IsolatedAsyncioTestCase):
         _, saved = learning.file_memory(h, rows, {"Item": {"field": "product"}, "Qty": {"field": "quantity"}}, {})
         self.assertIsNone(learning.apply_file_memory(["Item", "Price"], rows, saved))
         bad = json.loads(json.dumps(saved))
-        bad["columns"]["qty"]["field"] = "salary"                    # a field Idrak no longer has
+        bad["columns"]["qty"]["field"] = "salary"
         self.assertIsNone(learning.apply_file_memory(h, rows, bad))
 
     def test_a_saved_stock_quantity_column_is_read_as_stock_again(self):
@@ -937,7 +893,6 @@ class FileFingerprints(unittest.IsolatedAsyncioTestCase):
             return {"columns": {**{learning.header_key(c): {"field": f, "fit": 1.0} for c, f in {"Item": "product", "Stock Quantity": "quantity", **more}.items()}}}
         out, _ = learning.apply_file_memory(h, rows, saved())
         self.assertEqual((out["Stock Quantity"]["field"], out["Stock Quantity"]["review"]), ("stock", True))
-        # A sales file's own answer stands.
         out, _ = learning.apply_file_memory(h + ["Date"], [r + ["2026-06-01"] for r in rows], saved(Date="date"))
         self.assertEqual((out["Stock Quantity"]["field"], out["Stock Quantity"]["review"]), ("quantity", False))
 
@@ -947,20 +902,19 @@ class FileFingerprints(unittest.IsolatedAsyncioTestCase):
         mapping = {"Item": {"field": "product"}, "Phone": {"field": "phone"}, "Email": {"field": "email"}}
         execute = mock.AsyncMock()
         with mock.patch.object(data.db, "execute", execute):
-            await data._remember_file(CTX, h, rows, mapping, {"confirmed": None})
+            await columns.remember(CTX, h, rows, mapping, {"confirmed": None})
         dump = json.dumps(execute.await_args.args[1:], ensure_ascii=False)
         for secret in [*ITEMS, *PHONES, "gmail", "purchases-march.csv"]:
             self.assertNotIn(secret, dump)
 
     async def test_fails_open(self):
-        with mock.patch.object(data.db, "fetchrow", mock.AsyncMock(side_effect=RuntimeError("no table"))),                 self.assertLogs(data.log, "WARNING"):
-            self.assertIsNone(await data._load_file_memory("org-1", P_H))
-        with mock.patch.object(data.db, "execute", mock.AsyncMock(side_effect=RuntimeError("no table"))),                 self.assertLogs(data.log, "WARNING"):
-            await data._remember_file(CTX, ["Item"], _rows(ITEMS), {"Item": {"field": "product"}}, {})
-        # A broken record falls back to the normal mapping.
+        with mock.patch.object(data.db, "fetchrow", mock.AsyncMock(side_effect=RuntimeError("no table"))),                 self.assertLogs(columns.log, "WARNING"):
+            self.assertIsNone(await columns.load_memory("org-1", P_H))
+        with mock.patch.object(data.db, "execute", mock.AsyncMock(side_effect=RuntimeError("no table"))),                 self.assertLogs(columns.log, "WARNING"):
+            await columns.remember(CTX, ["Item"], _rows(ITEMS), {"Item": {"field": "product"}}, {})
         mapping, _, _, fetch = await upload_file(P_H, P_ROWS, {"columns": "garbage"})
         self.assertEqual(mapping["اسم المورد"]["source"], "rules")
-        fetch.assert_awaited()                                    # per-header rules were read as before
+        fetch.assert_awaited()
 
     async def test_clean_saves_the_file_memory(self):
         h = ["Invoice No", "Date", "Item", "Qty", "Total"]
@@ -972,7 +926,7 @@ class FileFingerprints(unittest.IsolatedAsyncioTestCase):
                 mock.patch.object(data.db, "audit", mock.AsyncMock()), \
                 mock.patch.object(data, "load_context", mock.AsyncMock(return_value=engine.Context())), \
                 mock.patch.object(data, "get_run", mock.AsyncMock(return_value={})), \
-                mock.patch.object(data, "_remember_file", remember):
+                mock.patch.object(columns, "remember", remember):
             await data.clean("u1", CTX)
         _, headers, raw, mapping, state = remember.await_args.args
         self.assertEqual((headers, raw, mapping, state["entity"]), (h, rows, upload["mapping"], "sales"))

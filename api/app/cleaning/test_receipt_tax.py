@@ -1,4 +1,3 @@
-"""The Tax column of a sales file. Run from api/: python -m unittest app.cleaning.test_receipt_tax"""
 import unittest
 from decimal import Decimal as D
 
@@ -30,7 +29,6 @@ class Reading(unittest.TestCase):
         self.assertEqual(read([one("5.800", "-0.800", "-5.800")]), [(D("0.800"), "included")])
 
     def test_rounded_to_piastres(self):
-        # 3.35 with 16% inside is 0.46207; the till wrote 0.46.
         self.assertEqual(read([one("3.350", "0.46", "3.35")]), [(D("0.460"), "included")])
 
     def test_tax_on_each_line_is_summed(self):
@@ -44,7 +42,7 @@ class Reading(unittest.TestCase):
     def test_exempt_and_taxed_goods_together_follow_the_file(self):
         mixed = Receipt(D("13.600"), [Line(D("11.600"), "1.600", D("11.600")), Line(D("2.000"), "0", D("2.000"))])
         self.assertEqual(read([mixed]), [(D("1.600"), "included")])
-        odd = one("13.600", "1.600", "13.600")  # the same basket on one summary row: no rate fits
+        odd = one("13.600", "1.600", "13.600")
         self.assertEqual(read([odd]), [None])
         self.assertEqual(read([odd, one("11.600", "1.600", "11.600")])[0], (D("1.600"), "included"))
 
@@ -53,7 +51,7 @@ class Reading(unittest.TestCase):
         self.assertIsNone(read([odd, one("11.600", "1.600", "11.600"), one("10.000", "1.600", "11.600")])[0])
 
     def test_equal_lines_are_unclear_alone_and_follow_the_file(self):
-        def twins():  # 16% on each line, or 8% of the receipt written twice
+        def twins():
             return Receipt(D("20.000"), [Line(D("10.000"), "1.600", D("10.000"))] * 2)
         clear = Receipt(D("15.000"), [Line(D("10.000"), "1.600", D("10.000")), Line(D("5.000"), "0.800", D("5.000"))])
         self.assertEqual(read([twins()]), [None])

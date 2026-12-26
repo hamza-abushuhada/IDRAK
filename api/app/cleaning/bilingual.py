@@ -1,28 +1,9 @@
-"""The same menu item written in English and in Arabic.
-
-POS exports mix languages: "Crispy Zinger Sandwich" and "ساندويش زنجر دجاج مقرمش"
-are one product, sold at one price, but became two products that split the item's
-sales. Spelling matchers can't see it (no letters in common), so an English name
-is paired with an Arabic one only when all of these hold:
-
-  * the words agree: each English word is either translated by GLOSSARY or
-    sounds like an Arabic word (skeleton: zinger ~ زنجر, fattoush ~ فتوش),
-    for at least 60% of the English name and two words (one for one-word names);
-  * the price is the same (within 2%), and both prices are known;
-  * the category, when both rows have one, is the same;
-  * sizes don't contradict (330ml is not 1 لتر; 500ml is 0.5 لتر);
-  * exactly one Arabic name is the best fit.
-
-Every pairing is a "product_match" change the user reviews; nothing merges silently.
-"""
 from __future__ import annotations
 
 import re
 
 from .arabic import UNIT_MAP, clean_text, is_arabic, match_key, skeleton
 
-# English word -> Arabic words it translates to (match_key forms). Transliterated
-# names (shawarma, zinger, kebab, hummus...) need no entry: skeleton() matches them.
 GLOSSARY = {
     "chicken": ["دجاج", "دجاجه", "فروج"], "beef": ["لحم", "لحمه"], "meat": ["لحم", "لحمه"],
     "lamb": ["خاروف", "غنم"], "sandwich": ["ساندويش", "ساندويتش", "سندويش", "سندويشه"], "meal": ["وجبه"],
@@ -39,8 +20,7 @@ GLOSSARY = {
     "tea": ["شاي"], "coffee": ["قهوه"], "lemon": ["ليمون"], "mint": ["نعنع"], "yogurt": ["لبن"],
     "falafel": ["فلافل"], "pieces": ["قطع"], "pcs": ["قطع"],
 }
-GLOSSARY = {en: [match_key(a) for a in ars] for en, ars in GLOSSARY.items()}  # "ماء" is "ما" once normalized
-# Words that carry no identity in either language.
+GLOSSARY = {en: [match_key(a) for a in ars] for en, ars in GLOSSARY.items()}
 STOP = {"with", "and", "the", "a", "of", "in", "on", "special", "style", "can", "ml", "l", "g", "kg", "pc", "x",
         "french", "مع", "و"}
 _QTY = re.compile(r"^\d+(\.\d+)?(ml|l|g|kg|pc|pcs|x)?$")
@@ -56,7 +36,6 @@ def _en_words(name: str) -> list[str]:
 
 
 def _ar_forms(name: str) -> tuple[set[str], set[str]]:
-    """(Arabic words with and without clitics, their sound skeletons)."""
     words = set()
     for w in match_key(name).split():
         if w in STOP or _QTY.match(w):
@@ -69,10 +48,6 @@ def _ar_forms(name: str) -> tuple[set[str], set[str]]:
 
 
 def _litres(name: str) -> set[float]:
-    """Sizes in a common unit: 500ml and 0.5 لتر are both 0.5.
-
-    Read from the text itself: match_key drops the decimal point ("0.5" -> "0 5").
-    """
     s = clean_text(name).lower()
     for pat, rep in UNIT_MAP:
         s = re.sub(pat, rep, s)
@@ -85,7 +60,6 @@ def _litres(name: str) -> set[float]:
 
 
 def score(en: str, ar: str) -> float:
-    """Share of the English name's words found in the Arabic name (0 when sizes clash)."""
     ew = _en_words(en)
     if not ew:
         return 0.0
@@ -108,10 +82,6 @@ def _same_price(a: float | None, b: float | None) -> bool:
 
 def pair(english: dict[str, tuple[float | None, str | None]],
          arabic: dict[str, tuple[float | None, str | None]], threshold: float = 0.6) -> dict[str, tuple[str, float]]:
-    """{english name: (arabic name, score)} for the pairs that pass every check above.
-
-    english / arabic: name -> (unit price, category or None).
-    """
     out = {}
     for en, (ep, ec) in english.items():
         if is_arabic(en) or not clean_text(en):

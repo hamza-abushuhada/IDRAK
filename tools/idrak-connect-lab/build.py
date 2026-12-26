@@ -1,4 +1,3 @@
-"""Keep protected page templates in the function bundle, apart from CDN assets."""
 from pathlib import Path
 import shutil
 from cloud_verify import main as verify

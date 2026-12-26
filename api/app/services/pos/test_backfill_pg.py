@@ -1,4 +1,3 @@
-"""Exercise the offline identity review against a disposable PostgreSQL copy."""
 from db.backfill_connect_identity import backfill
 
 from .pg_support import ConnectPostgresCase
@@ -20,8 +19,8 @@ class IdentityBackfillTests(ConnectPostgresCase):
     async def test_dry_run_review_and_repeat(self):
         target = await self.product(self.connection_id)
         await self.source("item1", target)
-        await self.product(self.connection_id)  # only name evidence
-        await self.source("item2", await self.product(None))  # manual upload
+        await self.product(self.connection_id)
+        await self.source("item2", await self.product(None))
         merged = await self.product(self.connection_id)
         await self.source("item3", merged)
         await self.source("item4", merged)

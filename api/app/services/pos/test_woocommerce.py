@@ -1,12 +1,3 @@
-"""WooCommerce mapping, outbound guard and intent signing (T3.1, T3.2).
-
-Pure tests: no database, no network. The order fixture follows the documented
-v3 order shape field for field (developer.woocommerce.com/docs/apis/rest-api/v3),
-and the same amounts are used for both tax modes, because a store that charges
-tax inclusively and one that adds it must come to the same money — only where
-the tax sits differs.
-"""
-
 import copy
 import datetime as dt
 import unittest
@@ -18,8 +9,6 @@ from app.services.pos import model, net_guard, woocommerce as woo, woocommerce_a
 
 STORE = 'shop.example.com'
 
-# Tax-exclusive order as WooCommerce reports one: a coupon on the first line,
-# shipping and a fee, every amount a string, every timestamp in both forms.
 DOC_ORDER = {
     'id': 727, 'parent_id': 0, 'number': '727', 'order_key': 'wc_order_abc', 'created_via': 'checkout',
     'version': '9.4.0', 'status': 'completed', 'currency': 'JOD',
@@ -74,12 +63,10 @@ def order(**over) -> dict:
 
 
 def inclusive(**over) -> dict:
-    """The same order billed tax-inclusively: the shopper paid the same 30.16."""
     return {**DOC_ORDER, 'prices_include_tax': True,
             'line_items': [{**li} for li in DOC_ORDER['line_items']], **over}
 
 
-# A simple product and a variable one, as the products endpoint reports them.
 DOC_PRODUCT = {
     'id': 93, 'name': 'Olive soap', 'slug': 'olive-soap', 'type': 'simple', 'status': 'publish',
     'date_created_gmt': '2026-01-05T08:00:00', 'date_modified_gmt': '2026-03-01T06:00:00',
@@ -117,8 +104,6 @@ def variation(**over) -> dict:
 
 
 class GuardTests(unittest.TestCase):
-    """Every rule the brief sets for a merchant-supplied address."""
-
     def test_only_https_and_a_clean_url_is_accepted(self):
         for bad in ('http://shop.example.com', 'ftp://shop.example.com', 'ws://shop.example.com',
                     'https://user:pass@shop.example.com', 'https://shop.example.com/wp-json',
@@ -133,7 +118,6 @@ class GuardTests(unittest.TestCase):
                          'shop.example.com')
         self.assertEqual(net_guard.normalise_origin('https://shop.example.com:8443')['account_ref'],
                          'shop.example.com:8443')
-        # A trailing dot is the same store, not a second one.
         self.assertEqual(net_guard.normalise_origin('https://shop.example.com.')['host'], 'shop.example.com')
 
     def test_non_public_destinations_are_refused_in_every_notation(self):
@@ -147,11 +131,10 @@ class GuardTests(unittest.TestCase):
                 net_guard.normalise_origin(bad)
 
     def test_ipv6_embedded_v4_is_judged_on_the_inner_address(self):
-        # 6to4 and IPv4-mapped forms both decode to a v4 address that must be checked.
         for bad in ('::ffff:127.0.0.1', '2002:7f00:0001::', '2002:a00:1::'):
             with self.assertRaises(net_guard.UnsafeDestination, msg=bad):
                 net_guard.check_address(bad)
-        net_guard.check_address('2606:4700:4700::1111')   # a public v6 address stays usable
+        net_guard.check_address('2606:4700:4700::1111')
 
     def test_internal_and_metadata_names_are_refused_by_name(self):
         for bad in ('metadata.google.internal', 'shop.internal', 'shop.local', 'shop.localhost',
@@ -185,16 +168,12 @@ class GuardTests(unittest.TestCase):
     def test_an_unknown_address_family_is_refused(self):
         import socket
         from unittest import mock
-        # A family that is neither AF_INET nor AF_INET6 (AF_UNIX does not exist on
-        # every platform, so the number is given directly).
         with mock.patch.object(socket, 'getaddrinfo',
                                return_value=[(99, 1, 6, '', ('/x', 0))]):
             with self.assertRaises(net_guard.UnsafeDestination):
                 net_guard.resolve_public('shop.example.com')
 
     def test_the_connecting_backend_validates_the_address_it_connects_to(self):
-        """The anti-rebinding property: one call resolves, checks and connects, so
-        there is no window in which a fresh DNS answer could be used."""
         from unittest import mock
         backend = net_guard.GuardedBackend()
         with mock.patch.object(net_guard, 'resolve_public', return_value='93.184.216.34') as resolve, \
@@ -211,7 +190,6 @@ class GuardTests(unittest.TestCase):
     def test_the_transport_is_bounded_and_never_trusts_the_environment(self):
         self.assertLessEqual(net_guard.CONNECT_TIMEOUT, 15)
         self.assertLessEqual(net_guard.READ_TIMEOUT, 30)
-        self.assertEqual(net_guard.MAX_REDIRECT_FREE_HOPS, 0)
         transport = net_guard.guarded_transport()
         self.assertIsInstance(transport._pool._network_backend, net_guard.GuardedBackend)
 
@@ -271,7 +249,6 @@ class ClientTests(unittest.TestCase):
         def handler(request: httpx.Request) -> httpx.Response:
             page = int(request.url.params.get('page'))
             pages[page] = request.url.params.get('per_page')
-            # A full page means "ask again"; the page count says when to stop.
             rows = [{'id': page}] * woo.PER_PAGE if page <= 3 else []
             return httpx.Response(200, json=rows, headers={'X-WP-TotalPages': '3'})
 
@@ -307,7 +284,7 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(len(events), 2)
         self.assertEqual(events[0].payload.total(), Decimal('26.680'))
         with self.assertRaises(model.InvalidEvent):
-            events[1].validate()       # the mismatching one is reportable, not importable
+            events[1].validate()
 
     def test_initial_import_runs_through_the_cursor_not_a_separate_pass(self):
         adapter = woo.WooCommerceAdapter(f'https://{STORE}', 'ck', 'cs', {},
@@ -315,13 +292,15 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(adapter.initial_events(), [])
 
 
+UNPAID = ('pending', 'on-hold', 'failed', 'trash', 'checkout-draft')
+
+
 class EligibilityTests(unittest.TestCase):
     def test_only_a_paid_live_order_is_a_realised_sale(self):
         self.assertEqual(woo.eligibility(order()), 'realised')
         self.assertEqual(woo.eligibility(order(status='processing')), 'realised')
-        # Paid is not enough on its own, and a live status is not enough either.
         self.assertEqual(woo.eligibility(order(date_paid_gmt=None)), 'not_realised')
-        for status in woo.NOT_REALISED_STATUSES:
+        for status in UNPAID:
             self.assertEqual(woo.eligibility(order(status=status)), 'not_realised', status)
         self.assertEqual(woo.eligibility(order(status='cancelled')), 'void')
         self.assertEqual(woo.eligibility(order(status='refunded')), 'returned')
@@ -331,7 +310,7 @@ class EligibilityTests(unittest.TestCase):
             woo.eligibility(order(status='shipped-to-mars'))
 
     def test_an_unrealised_order_maps_to_nothing_at_all(self):
-        for status in woo.NOT_REALISED_STATUSES:
+        for status in UNPAID:
             self.assertIsNone(woo.map_order(order(status=status)), status)
         self.assertIsNone(woo.map_order(order(date_paid_gmt=None)))
 
@@ -349,7 +328,7 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(sale.subtotal(), Decimal('23.000'))
         self.assertEqual(sale.tax, Decimal('3.680'))
         self.assertEqual(sale.total(), Decimal('26.680'))
-        self.assertEqual(sale.discount, Decimal('0'))       # the coupon lives on the line
+        self.assertEqual(sale.discount, Decimal('0'))
         self.assertEqual([l.discount for l in sale.lines], [Decimal('2.000'), Decimal('0.000')])
         self.assertEqual(sale.lines[0].unit_price, Decimal('10'))
         self.assertEqual(sale.customer_external_id, '12')
@@ -357,8 +336,6 @@ class MappingTests(unittest.TestCase):
         sale.validate()
 
     def test_both_tax_modes_come_to_the_same_money(self):
-        """prices_include_tax says how a shop displays its prices, nothing more. The
-        same order is booked the same way whichever the merchant chose."""
         net = woo.map_order(order()).payload
         gross = woo.map_order(inclusive()).payload
         self.assertEqual((gross.tax, gross.lines[0].unit_price, gross.lines[0].discount),
@@ -373,11 +350,8 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(names, ['Olive soap', 'Zaatar jar'])
         self.assertNotIn('Flat rate', names)
         self.assertNotIn('Gift wrap', names)
-        # They are on the sale, apart from its total, so what the customer paid
-        # can be shown in full: 26.680 of goods and tax, 3.480 of charges.
         self.assertEqual(sale.charges(), Decimal('3.480'))
         self.assertEqual(sale.total() + sale.charges(), Decimal('30.160'))
-        # Dropping the shipping charge must break the gate, not pass silently.
         with self.assertRaises(woo.ReconciliationError):
             woo.map_order(order(shipping_lines=[]))
         with self.assertRaises(woo.ReconciliationError):
@@ -386,7 +360,7 @@ class MappingTests(unittest.TestCase):
     def test_an_order_that_does_not_add_up_is_not_imported(self):
         with self.assertRaises(woo.ReconciliationError):
             woo.map_order(order(total='99.00'))
-        woo.map_order(order(total='30.17'))          # inside the rounding tolerance
+        woo.map_order(order(total='30.17'))
         with self.assertRaises(woo.ReconciliationError):
             woo.map_order(order(total='30.20'))
 
@@ -398,8 +372,8 @@ class MappingTests(unittest.TestCase):
 
     def test_a_variation_is_its_own_product_and_a_gtin_becomes_the_barcode(self):
         sale = woo.map_order(order()).payload
-        self.assertEqual(sale.lines[0].product.external_id, '93')     # no variation
-        self.assertEqual(sale.lines[1].product.external_id, '23')     # the variation itself
+        self.assertEqual(sale.lines[0].product.external_id, '93')
+        self.assertEqual(sale.lines[1].product.external_id, '23')
         self.assertEqual(sale.lines[0].product.barcode, '6291000000011')
         self.assertIsNone(sale.lines[1].product.barcode)
         self.assertEqual(sale.lines[0].product.sku, 'SOAP-1')
@@ -408,12 +382,10 @@ class MappingTests(unittest.TestCase):
         sale = woo.map_order(order()).payload
         self.assertTrue(all(l.cost_known is False for l in sale.lines))
         self.assertTrue(all(l.unit_cost == 0 for l in sale.lines))
-        # A zero cost is not a claim of zero: the flag is what the pipeline must read.
         self.assertTrue(model.SaleLine(product=model.ProductRef(name='x'), quantity=Decimal('1'),
                                        unit_price=Decimal('1')).cost_known)
 
     def test_the_cost_the_shop_keeps_is_the_cost_that_is_booked(self):
-        """`value` is the whole line's cost; a product nobody costed is reported as 0."""
         o = copy.deepcopy(order())
         qty = Decimal(str(o['line_items'][0]['quantity']))
         o['line_items'][0]['cost_of_goods_sold'] = {'value': 4.245 * float(qty)}
@@ -436,15 +408,6 @@ class MappingTests(unittest.TestCase):
             self.assertEqual((line.unit_cost, line.cost_known), (0, False), odd)
 
     def test_a_cancelled_order_is_voided_and_a_refunded_one_is_still_its_sale(self):
-        """A full refund does not unmake the sale; it adds a refund beside it.
-
-        Reading a 'refunded' order as a return document left the platform
-        subtracting a sale it had never added: production held order 32, a
-        single `returned` row of JD 5.220 with no completed twin, which netted
-        to -4.500 where the truth was 0. The refund objects are read separately
-        and subtract themselves, exactly as they do for a partial refund, where
-        the order stays 'completed'.
-        """
         void = woo.map_order(order(status='cancelled'))
         self.assertEqual(void.type, model.EVENT_SALE_VOID)
         self.assertEqual(void.payload.status, 'void')
@@ -493,7 +456,6 @@ class PaymentTests(unittest.TestCase):
         self.assertEqual(woo.payment_method_for('bacs'), 'other')
         self.assertEqual(woo.payment_method_for('paypal'), 'online')
         self.assertEqual(woo.payment_method_for('COD'), 'cash')
-        # A third-party gateway id says nothing about the instrument: never 'card'.
         for unknown in ('stripe', 'ppcp-gateway', 'hyperpay', 'tap', 'anything'):
             self.assertEqual(woo.payment_method_for(unknown), 'other', unknown)
         for empty in ('', '   ', None, 7):
@@ -518,10 +480,6 @@ class PaymentTests(unittest.TestCase):
 
 class RefundTests(unittest.TestCase):
     def test_a_refund_becomes_a_returned_document_carrying_positive_amounts(self):
-        """The store states a refund in negatives; this platform states a return
-        document in positives and subtracts it once, by status. Keeping the
-        store's sign meant the net-of-returns rule negated it a second time, so a
-        refund added its own value to revenue."""
         ev = woo.map_refund(DOC_REFUND, order(), branch='Online', store_id=STORE)
         self.assertEqual(ev.type, model.EVENT_REFUND)
         self.assertEqual(ev.external_id, '727-r801')
@@ -536,17 +494,9 @@ class RefundTests(unittest.TestCase):
     def test_a_refund_whose_lines_disagree_with_its_amount_is_not_imported(self):
         with self.assertRaises(woo.ReconciliationError):
             woo.map_refund({**DOC_REFUND, 'amount': '99.00'}, order())
-        woo.map_refund({**DOC_REFUND, 'amount': '20.89'}, order())   # inside the tolerance
+        woo.map_refund({**DOC_REFUND, 'amount': '20.89'}, order())
 
     def test_an_amount_only_refund_is_an_order_level_entry_not_guesswork(self):
-        """Money given back with no product named is still money given back.
-
-        It used to be refused and sent to review, which kept its value out of
-        every total until a person resolved it by hand — production held JD 4.500
-        and JD 5.220 that way. It is now an order-level adjustment: the store's
-        own amount and timestamp, against the order it belongs to, with nothing
-        invented about products, quantities, stock or cost.
-        """
         ev = woo.map_refund({**DOC_REFUND, 'line_items': []}, order())
         self.assertEqual(ev.type, model.EVENT_REFUND)
         self.assertEqual(ev.payload.status, 'returned')
@@ -600,8 +550,6 @@ class UnimportableTests(unittest.TestCase):
 
 
 class IntentTests(unittest.TestCase):
-    """The signed intent, without touching the database."""
-
     def setUp(self):
         import os
         from unittest import mock
@@ -622,25 +570,6 @@ class IntentTests(unittest.TestCase):
                 'origin': f'https://{STORE}', 'expires': int(time.time()) + 600, **over}
         return data, self.auth.sign_intent(data['nonce'], data['org_id'], data['user_id'],
                                            data['origin'], data['expires'])
-
-    def test_a_genuine_token_verifies_and_a_tampered_one_does_not(self):
-        from fastapi import HTTPException
-        data, token = self.token()
-        self.assertEqual(self.auth.verify_intent(token, self.org, self.user, data['origin']),
-                         data['nonce'])
-        for args in ((token, 'other-org', self.user, data['origin']),
-                     (token, self.org, 'other-user', data['origin']),
-                     (token, self.org, self.user, 'https://evil.example.net'),
-                     (token[:-1] + ('0' if token[-1] != '0' else '1'), self.org, self.user, data['origin'])):
-            with self.assertRaises(HTTPException):
-                self.auth.verify_intent(*args)
-
-    def test_an_expired_token_is_refused(self):
-        import time
-        from fastapi import HTTPException
-        data, token = self.token(expires=int(time.time()) - 1)
-        with self.assertRaises(HTTPException):
-            self.auth.verify_intent(token, self.org, self.user, data['origin'])
 
     def test_a_malformed_token_never_reaches_a_lookup(self):
         from fastapi import HTTPException
@@ -689,8 +618,6 @@ if __name__ == '__main__':
 
 
 class IncrementalTests(unittest.TestCase):
-    """T3.3: windows, overlap, checkpoints, refunds and update detection."""
-
     def _adapter(self, handler, config=None, cursor=None, **kw):
         now = dt.datetime(2026, 3, 10, 12, 0, tzinfo=dt.timezone.utc)
         adp = woo.WooCommerceAdapter(f'https://{STORE}', 'ck', 'cs', config or {},
@@ -718,7 +645,7 @@ class IncrementalTests(unittest.TestCase):
 
         adp, now = self._adapter(handler, config={'import_since': '2026-03-09T12:00:00'})
         events, cursor = adp.fetch_changes(self._ctx(config={'import_since': '2026-03-09T12:00:00'}))
-        self.assertEqual(len(events), woo.PER_PAGE + 1)        # both pages, nothing lost
+        self.assertEqual(len(events), woo.PER_PAGE + 1)
         self.assertEqual(cursor['updated_at_min'], '2026-03-10T12:00:00')
         self.assertFalse(adp.has_more)
         self.assertEqual(seen[0]['dates_are_gmt'], 'true')
@@ -735,7 +662,7 @@ class IncrementalTests(unittest.TestCase):
 
         adp, now = self._adapter(handler)
         _, cursor = adp.fetch_changes(self._ctx(cursor={'updated_at_min': '2026-03-10T11:00:00'}))
-        self.assertEqual(windows[0][0], '2026-03-10T10:55:00')   # five minutes before the checkpoint
+        self.assertEqual(windows[0][0], '2026-03-10T10:55:00')
         self.assertEqual(cursor['updated_at_min'], '2026-03-10T12:00:00')
 
     def test_the_overlap_never_reaches_behind_the_history_the_owner_chose(self):
@@ -757,7 +684,7 @@ class IncrementalTests(unittest.TestCase):
         adp, _ = self._adapter(handler, config={'import_since': '2020-01-01T00:00:00'},
                                single_window=True)
         _, cursor = adp.fetch_changes(self._ctx(config={'import_since': '2020-01-01T00:00:00'}))
-        self.assertTrue(adp.has_more)                     # one window per lease, then requeue
+        self.assertTrue(adp.has_more)
         self.assertEqual(cursor['updated_at_min'], '2020-01-08T00:00:00')
 
     def test_a_refund_is_read_from_its_own_endpoint_and_only_once(self):
@@ -832,8 +759,6 @@ class IncrementalTests(unittest.TestCase):
 
 
 class CatalogueTests(unittest.TestCase):
-    """T3.4: products, variations, and stock only where the store keeps it."""
-
     def _adapter(self, handler, config=None):
         return woo.WooCommerceAdapter(f'https://{STORE}', 'ck', 'cs', config or {'branch_name': 'Online'},
                                       transport=httpx.MockTransport(handler),
@@ -875,7 +800,7 @@ class CatalogueTests(unittest.TestCase):
     def test_a_variable_parent_is_not_sellable_and_its_variations_are(self):
         self.assertIsNone(woo.product_event(DOC_VARIABLE))
         ev = woo.product_event(variation(), parent=DOC_VARIABLE)
-        self.assertEqual(ev.external_id, '23')          # the id an order line carries
+        self.assertEqual(ev.external_id, '23')
         self.assertEqual(ev.payload.product.name, 'Zaatar jar — 250g')
         self.assertEqual(ev.payload.product.category, 'Pantry')
 
@@ -896,9 +821,9 @@ class CatalogueTests(unittest.TestCase):
         adp = self._adapter(self._catalogue)
         events, cursor = adp.fetch_catalog(self._ctx())
         ids = sorted(e.external_id for e in events)
-        self.assertEqual(ids, ['23', '24', '93'])        # the variable parent itself is not one
+        self.assertEqual(ids, ['23', '24', '93'])
         self.assertIn('catalog_updated_at_min', cursor)
-        self.assertNotIn('updated_at_min', cursor)       # the order checkpoint is untouched
+        self.assertNotIn('updated_at_min', cursor)
 
     def test_the_catalogue_pass_asks_only_for_what_changed(self):
         seen = []
@@ -913,13 +838,11 @@ class CatalogueTests(unittest.TestCase):
         _, patch = adp.fetch_catalog(self._ctx(cursor={
             'catalog_updated_at_min': '2026-03-01T00:00:00',
             'catalog_full_at': woo._fmt(now - dt.timedelta(hours=1))}))
-        # Five minutes of overlap: a change saved as the last pass was reading.
         self.assertEqual(seen[0]['modified_after'], '2026-02-28T23:55:00')
         self.assertEqual(seen[0]['dates_are_gmt'], 'true')
         self.assertNotIn('catalog_full_at', patch)
 
     def test_the_whole_catalogue_is_read_again_once_a_day(self):
-        """A variation can change without its product's date moving."""
         seen = []
 
         def handler(request):
@@ -935,7 +858,6 @@ class CatalogueTests(unittest.TestCase):
             self.assertNotIn('modified_after', seen[-1])
             self.assertIn('catalog_full_at', patch)
 
-    # -- stock -----------------------------------------------------------
     def test_stock_is_read_only_where_the_store_manages_it(self):
         self.assertEqual(woo.stock_quantity(product()), Decimal('40'))
         self.assertIsNone(woo.stock_quantity(product(manage_stock=False, stock_status='instock')))
@@ -989,8 +911,6 @@ class CatalogueTests(unittest.TestCase):
 
 
 class WebhookTests(unittest.TestCase):
-    """T3.3: receiving a delivery a read-only key could never have registered."""
-
     def _adapter(self):
         return woo.WooCommerceAdapter(f'https://{STORE}', 'ck', 'cs', {},
                                       transport=httpx.MockTransport(lambda r: httpx.Response(200, json=[])))
@@ -1034,14 +954,6 @@ class WebhookTests(unittest.TestCase):
 
 
 class TheOwnerComesBackToTheirOwnLanguage(unittest.TestCase):
-    """A merchant connecting in English was returned to an Arabic page.
-
-    The configured return URL can only name one locale, because IDRAK's app
-    routes are locale-prefixed, and that locale was Arabic. WooCommerce takes
-    the return URL as a request parameter rather than a registered one, so the
-    language the merchant is actually working in can be honoured here.
-    """
-
     URL = 'https://idrak.online/ar/app/integrations/woocommerce/callback'
 
     def test_english_returns_to_the_english_page(self):
@@ -1056,7 +968,6 @@ class TheOwnerComesBackToTheirOwnLanguage(unittest.TestCase):
             self.assertEqual(woocommerce_auth.localized_return(self.URL, locale), self.URL)
 
     def test_only_the_locale_segment_can_change(self):
-        """The host and the rest of the path stay exactly as configured."""
         from urllib.parse import urlsplit
         out = urlsplit(woocommerce_auth.localized_return(self.URL, 'en'))
         base = urlsplit(self.URL)

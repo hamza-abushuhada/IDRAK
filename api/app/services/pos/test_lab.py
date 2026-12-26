@@ -1,24 +1,11 @@
-"""اختبارات موصّلات المختبر (lab.py) — المكتبة القياسية فقط، بلا شبكة.
-
-تغطّي: تحويل أحداث المختبر إلى النموذج الموحّد (الحالات المالية)، المخزون
-المطلق، خريطة طرق الدفع، التحقّق من توقيع webhook، والترقيم (pagination) عبر
-ناقل محقون.
-"""
-
 import hashlib
 import hmac
 import json
-import os
-import sys
 import unittest
 from decimal import Decimal
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-
-import model  # noqa: E402
-import lab  # noqa: E402
-from model import EVENT_SALE, EVENT_REFUND, EVENT_INVENTORY  # noqa: E402
+from app.services.pos import lab
+from app.services.pos.model import EVENT_INVENTORY, EVENT_REFUND, EVENT_SALE
 
 
 def _sale_payload(status="completed", rev=1, payment="cash", channel="pos", ext="POS-000001"):
@@ -51,7 +38,7 @@ class TestMapPayload(unittest.TestCase):
         self.assertEqual(ev.external_id, "POS-000001")
         self.assertEqual(ev.payload.lines[0].quantity, Decimal("2"))
         self.assertEqual(ev.payload.total(), Decimal("8.500"))
-        ev.validate()  # يجب ألا يرفع
+        ev.validate()
 
     def test_pending_maps_to_none(self):
         self.assertIsNone(lab.map_payload(_sale_payload("pending")))
@@ -63,7 +50,6 @@ class TestMapPayload(unittest.TestCase):
         ev = lab.map_payload(_sale_payload("refunded", rev=2))
         self.assertEqual(ev.type, EVENT_REFUND)
         self.assertEqual(ev.payload.status, "returned")
-        # A separate return document: the original sale (same invoice) is never rewritten.
         self.assertTrue(ev.external_id.endswith(":refund"))
         self.assertEqual(ev.payload.invoice_number, ev.external_id[:-len(":refund")])
         self.assertEqual(ev.version_key(), "2")
@@ -129,7 +115,6 @@ class TestPaginationWithInjectedTransport(unittest.TestCase):
 
         adp = lab.LabPOSAdapter(transport=transport)
         events, cursor = adp._pull(0)
-        # الطلب المعلّق يُحذف؛ يبقى بيع + مخزون.
         self.assertEqual(cursor, 3)
         self.assertEqual([e.type for e in events], [EVENT_SALE, EVENT_INVENTORY])
 

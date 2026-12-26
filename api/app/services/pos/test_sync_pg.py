@@ -1,11 +1,3 @@
-"""The queued Loyverse window end to end on a disposable PostgreSQL.
-
-test_jobs_pg covers the queue itself. This file drives the real LoyverseAdapter
-over a mocked HTTP transport through pipeline.run_sync, so the claim, the HTTP
-budget, the imported sale, the committed checkpoint and the requeue are observed
-against real transactions. Receipts are the synthetic fixtures of test_loyverse.
-"""
-
 import datetime as dt
 import unittest.mock as mock
 from decimal import Decimal
@@ -19,9 +11,6 @@ from app.services.pos import jobs, loyverse, loyverse_oauth, pipeline
 from app.services.pos.pg_support import ConnectPostgresCase
 from app.services.pos.test_loyverse import DOC_RECEIPT, STORE, synthetic
 
-# The fixture receipt was updated on 2020-06-23. A one-day window (loyverse.
-# INITIAL_WINDOW) starting at the import floor therefore holds it, and a second
-# window is still due afterwards: has_more, and the job is requeued.
 IMPORT_SINCE = "2020-06-23T00:00:00.000Z"
 NOW = dt.datetime(2020, 6, 24, 12, tzinfo=dt.timezone.utc)
 FIRST_CHECKPOINT = "2020-06-24T00:00:00.000Z"
@@ -33,7 +22,6 @@ def _at(value: str) -> dt.datetime:
 
 
 def unmatched(number: str = "2-1009") -> dict:
-    """A receipt whose line carries no identifier IDRAK can resolve."""
     r = synthetic(receipt_number=number)
     r["line_items"][0] = {**r["line_items"][0], "item_id": None, "variant_id": None, "sku": "no-such-sku"}
     return r
@@ -52,11 +40,8 @@ class SyncPostgresTests(ConnectPostgresCase):
         await self.pool.execute("update pos_connections set config=$2 where id=$1", self.connection_id,
                                 {"channel": "in_store", "auto_sync": True, "store_names": {STORE: "Main store"},
                                  "allowed_store_ids": [STORE], "branch_map": {STORE: str(self.branch)},
-                                 # As finish() writes it: the shop owns its stock.
                                  "sales_adjust_inventory": False,
                                  "import_since": IMPORT_SINCE})
-        # One window per pass, so what is checked here is the checkpoint itself:
-        # what a pass leaves behind when it stops with more still to read.
         self.enterContext(mock.patch.object(pipeline, "READ_BUDGET", 0))
         real_adapter = loyverse.LoyverseAdapter
 
@@ -70,7 +55,6 @@ class SyncPostgresTests(ConnectPostgresCase):
                                             mock.AsyncMock(return_value="synthetic-access-token")))
 
     def handle(self, request: httpx.Request) -> httpx.Response:
-        """Serve only the receipts whose update falls inside the requested window."""
         self.calls.append(request.url)
         if not request.url.path.endswith("/receipts"):
             return httpx.Response(200, json={})
@@ -119,17 +103,14 @@ class SyncPostgresTests(ConnectPostgresCase):
         self.assertIsNone(await self.stock(),
                           "a sale must not invent a balance the shop itself owns")
 
-        # The checkpoint and its attempt record commit with the events.
         self.assertEqual((await self.cursor())["updated_at_min"], FIRST_CHECKPOINT)
         first_job = await self.latest_sync_job()
         self.assertEqual((first_job["status"], first_job["trigger"]), ("success", "initial"))
         self.assertEqual(first_job["counts"], {"imported": 1, "updated": 0, "skipped": 0, "failed": 0})
         self.assertEqual(first_job["cursor_after"]["updated_at_min"], FIRST_CHECKPOINT)
 
-        # A window remains, so the same job is queued again with a fresh allowance.
         self.assertTrue(await self.pool.fetchval(
             "select state='queued' and attempts=0 and lease_token is null from pos_jobs where id=$1", job_id))
-        # Every page of the window consumed the merchant's shared request budget.
         self.assertEqual(await self.pool.fetchval(
             "select cardinality(requests) from pos_loyverse_budget where org_id=$1", self.org), len(self.calls))
 
@@ -146,7 +127,6 @@ class SyncPostgresTests(ConnectPostgresCase):
                from pos_connections where id=$1""", self.connection_id))
 
     async def routed(self):
-        """Connect a store called Khalda to a shop that already listed Khalda, and read its stores."""
         await self.pool.execute("update branches set name='Khalda', name_ar='خلدا' where id=$1", self.branch)
         await self.pool.execute("""update pos_connections set config = config || '{"branch_map":{},"allowed_store_ids":[],"store_names":{}}'
                                    where id=$1""", self.connection_id)
@@ -166,7 +146,6 @@ class SyncPostgresTests(ConnectPostgresCase):
         self.assertEqual((await self.counts())["pos_conflicts"], 0)
 
     async def test_a_sale_after_a_merge_lands_on_the_branch_that_stayed(self):
-        """History on the branch, so the store got one of its own; the owner then joins them."""
         await self.pool.execute("""insert into sales(org_id,branch_id,invoice_number,sold_at,subtotal,total)
                                    values($1,$2,'old',now(),5,5)""", self.org, self.branch)
         await self.routed()
@@ -188,10 +167,6 @@ class SyncPostgresTests(ConnectPostgresCase):
         self.assertEqual((await self.counts())["pos_conflicts"], 0)
 
     async def test_a_sales_window_keeps_the_catalogue_and_stock_checkpoints(self):
-        """A real shop found this: the sales pass replaced the whole cursor, wiping the
-        catalogue and inventory checkpoints that the stream passes had merged in. The
-        streams then looked never-checked and were re-queued on every maintenance
-        invocation, spending the merchant's 300-per-300s budget for nothing."""
         await self.pool.execute(
             """update pos_connections set cursor = coalesce(cursor,'{}'::jsonb) || $2::jsonb
                where id=$1""", self.connection_id,
@@ -213,8 +188,6 @@ class SyncPostgresTests(ConnectPostgresCase):
         self.assertEqual((await jobs.run_one())["status"], "queued")
         before = await self.counts()
 
-        # The source is re-read from the same floor: a reconnect, a repeated
-        # overlap or an operator rewinding the cursor must all be harmless.
         await self.pool.execute("update pos_connections set cursor='{}'::jsonb where id=$1", self.connection_id)
         await jobs.enqueue(self.org, self.connection_id)
         self.assertEqual((await jobs.run_one())["status"], "queued")
@@ -230,7 +203,6 @@ class SyncPostgresTests(ConnectPostgresCase):
         with mock.patch.object(jobs, "_finish", side_effect=RuntimeError("worker died")):
             with self.assertRaises(RuntimeError):
                 await jobs.run_one()
-        # The window committed; only the acknowledgement was lost.
         self.assertEqual((await self.counts())["sales"], 1)
         self.assertEqual((await self.cursor())["updated_at_min"], FIRST_CHECKPOINT)
         self.assertTrue(await self.pool.fetchval("select state='leased' from pos_jobs where id=$1", job_id))
@@ -286,7 +258,6 @@ class SyncPostgresTests(ConnectPostgresCase):
         self.assertEqual(attempt["cursor_after"]["updated_at_min"], FIRST_CHECKPOINT,
                          "a refused receipt does not hold the window back")
 
-        # The failure is carried to the end of the job, not forgotten at the checkpoint.
         self.assertEqual((await jobs.run_one())["status"], "partial")
         self.assertTrue(await self.pool.fetchval(
             "select had_errors and last_error='records_failed' from pos_jobs where id=$1", job_id))
@@ -297,7 +268,6 @@ class SyncPostgresTests(ConnectPostgresCase):
         self.assertEqual((await jobs.run_one())["status"], "queued")
         self.assertEqual((await self.counts())["pos_conflicts"], 1)
 
-        # The owner fixes the catalogue; the same receipt is replayed from the floor.
         await self.pool.execute("update products set sku='no-such-sku' where id=$1", self.product_id)
         await self.pool.execute("update pos_connections set cursor='{}'::jsonb where id=$1", self.connection_id)
         await jobs.enqueue(self.org, self.connection_id)
@@ -309,8 +279,6 @@ class SyncPostgresTests(ConnectPostgresCase):
                where org_id=$1""", self.org))
 
     async def test_recovery_policy_after_exhausted_attempts(self):
-        """Current, deliberate behaviour: a source outage resumes on the schedule,
-        a worker fault waits for review (see HANDOFF.md, recovery decision)."""
         await self.pool.execute("update pos_connections set last_sync_at=null where id=$1", self.connection_id)
         temporary = await jobs.enqueue(self.org, self.connection_id)
         await self.pool.execute("update pos_jobs set max_attempts=1 where id=$1", temporary)

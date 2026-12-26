@@ -1,16 +1,14 @@
 "use client";
 import { Suspense, lazy } from "react";
 import clsx from "clsx";
-import { AlertTriangle, ChevronLeft, ChevronRight, Info } from "lucide-react";
+import { AlertTriangle, Info } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { date, dateTime } from "@/lib/format";
-import { Badge, Button, Card, Skeleton } from "@/components/ui";
-import { Delta } from "@/components/app/kit";
+import { Badge, Card, Skeleton } from "@/components/ui";
+import { Delta, Pager } from "@/components/app/kit";
 import { formatValue, isolate, isolateDates, pick } from "./format";
 import type { Col, ReportDoc, Row, Section, Table as TableSpec } from "./types";
 
-// ECharts is the heaviest thing on this page by far, and a report of tables
-// does not need it at all. It arrives only when a report actually draws one.
 const ReportChart = lazy(() => import("./ReportChart"));
 
 export default function ReportView({ doc, onPage }: { doc: ReportDoc; onPage?: (page: number) => void }) {
@@ -23,8 +21,6 @@ export default function ReportView({ doc, onPage }: { doc: ReportDoc; onPage?: (
 
   return (
     <article data-basira="report-sheet" className="report-sheet rounded-[var(--radius-card)] border border-line bg-[#FFFCF7] p-5 shadow-[var(--shadow-paper)] sm:p-8">
-      {/* Every report opens the same way: whose business, which report, which
-          period, which branches, and when it was prepared. */}
       <header className="report-block border-b-2 border-ink pb-4">
         <p className="text-[11.5px] font-medium uppercase tracking-[.14em] text-terra">IDRAK · إدراك</p>
         <h2 className="mt-1 font-serif text-[26px] leading-tight text-ink sm:text-[30px]">{orgName}</h2>
@@ -176,17 +172,15 @@ function DataTable({ table, onPage }: { table: TableSpec; onPage?: (page: number
   }
   const size = table.page_size || table.rows.length;
   const pages = size ? Math.ceil(table.total / size) : 1;
-  const first = (table.page - 1) * size + 1;
-  const last = first + table.rows.length - 1;
 
   return (
     <>
       <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-[13px]">
+        <table className="idrak-cells w-full border-collapse text-[13px]">
           <thead>
             <tr className="border-b border-ink/70 text-[11.5px] text-ink-3">
               {table.columns.map((c) => (
-                <th key={c.key} className={clsx("whitespace-nowrap py-2 ps-4 font-medium first:ps-0", c.align === "end" ? "text-end" : "text-start")}>
+                <th key={c.key} className={clsx("whitespace-nowrap px-3 py-2 font-medium")}>
                   {pick(c.label, locale)}
                 </th>
               ))}
@@ -196,8 +190,7 @@ function DataTable({ table, onPage }: { table: TableSpec; onPage?: (page: number
             {table.rows.map((r, i) => (
               <tr key={i} className="border-b border-line/70 last:border-0">
                 {table.columns.map((c) => (
-                  <td key={c.key} className={clsx("py-2 ps-4 align-middle first:ps-0",
-                    c.align === "end" ? "num text-end" : "text-start text-ink")}>
+                  <td key={c.key} className={clsx("px-3 py-2 align-middle", c.align === "end" ? "num" : "text-ink")}>
                     {cellContent(r, c, locale)}
                   </td>
                 ))}
@@ -206,7 +199,7 @@ function DataTable({ table, onPage }: { table: TableSpec; onPage?: (page: number
             {table.totals_row && (
               <tr className="border-t-2 border-ink/60 font-medium">
                 {table.columns.map((c) => (
-                  <td key={c.key} className={clsx("py-2 ps-4 first:ps-0", c.align === "end" ? "num text-end" : "text-start")}>
+                  <td key={c.key} className={clsx("px-3 py-2", c.align === "end" && "num")}>
                     {cellContent(table.totals_row!, c, locale)}
                   </td>
                 ))}
@@ -216,20 +209,7 @@ function DataTable({ table, onPage }: { table: TableSpec; onPage?: (page: number
         </table>
       </div>
 
-      {pages > 1 && onPage && (
-        <div className="no-print mt-3 flex items-center justify-between gap-3 text-[12.5px] text-ink-3">
-          <span className="num">{tx(`${first}–${last} of ${table.total.toLocaleString("en-US")}`,
-            `${first}–${last} من ${table.total.toLocaleString("en-US")}`)}</span>
-          <span className="flex items-center gap-1.5">
-            <Button variant="secondary" size="sm" disabled={table.page <= 1} onClick={() => onPage(table.page - 1)}>
-              {locale === "ar" ? <ChevronRight size={14} /> : <ChevronLeft size={14} />}{tx("Previous", "السابق")}
-            </Button>
-            <Button variant="secondary" size="sm" disabled={table.page >= pages} onClick={() => onPage(table.page + 1)}>
-              {tx("Next", "التالي")}{locale === "ar" ? <ChevronLeft size={14} /> : <ChevronRight size={14} />}
-            </Button>
-          </span>
-        </div>
-      )}
+      {onPage && <Pager total={table.total} offset={(table.page - 1) * size} size={size} onChange={(o) => onPage(o / size + 1)} className="mt-3" />}
       {pages > 1 && (
         <p className="mt-2 flex items-center gap-1.5 text-[11.5px] text-ink-3">
           <AlertTriangle size={12} />

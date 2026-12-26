@@ -1,21 +1,3 @@
-"""When a sync stops, who is told, and what brings it back.
-
-Production taught both halves of this. A WooCommerce store went off the air;
-its job spent all eight attempts and died; and for seven hours the merchant
-screen showed a green "Connected" tick, because the failure was recorded on the
-job row and nowhere a screen looks. Worse, nothing in the system would ever
-have tried that store again: `schedule_due` excludes a connection parked by
-exactly that error, and the readmission that exists to undo the parking was
-only ever reached through the reconcile pass -- which is scheduled for Loyverse
-alone. The link was dead, silent, and unrecoverable at once.
-
-So these tests pin three things: an ending is written where health is read, a
-network outage never masquerades as a consent problem, and a store that comes
-back on the air is picked up without anyone asking it to be.
-
-Real PostgreSQL, real migrations, real rows.
-"""
-
 import uuid
 
 from app.services.pos import coverage, jobs
@@ -41,7 +23,6 @@ class RecoveryCase(ConnectPostgresCase):
             conn['org_id'], conn['id'], kind, max_attempts)
 
     async def a_parked_job(self, conn, *, error='worker_error', age='7 hours') -> str:
-        """A job that already spent its budget, that long ago."""
         return await self.pool.fetchval(
             f"""insert into pos_jobs(org_id, connection_id, kind, payload, state, attempts,
                                      max_attempts, last_error, created_at, updated_at)
@@ -50,7 +31,6 @@ class RecoveryCase(ConnectPostgresCase):
             conn['org_id'], conn['id'], error)
 
     async def fail_once(self, conn, *, error='worker_error'):
-        """Claim the connection's due job and end that attempt with `error`."""
         job = await jobs.claim(conn['org_id'], conn['id'])
         self.assertIsNotNone(job, 'expected a claimable job')
         return await jobs._finish(job, {'status': 'failed', 'error': error})
@@ -86,7 +66,6 @@ class WhenTheBudgetRunsOut(RecoveryCase):
         self.assertEqual(await self.connection_error(conn), coverage.SOURCE_UNREACHABLE)
 
     async def test_a_failure_with_attempts_left_stays_quiet(self):
-        """A retry that will happen by itself is not news for a merchant."""
         conn = await self.a_connection()
         job_id = await self.a_queued_job(conn, max_attempts=4)
         await self.fail_once(conn)
@@ -94,8 +73,6 @@ class WhenTheBudgetRunsOut(RecoveryCase):
         self.assertEqual((await self.job_state(job_id))['state'], 'queued')
 
     async def test_the_link_is_left_schedulable(self):
-        """status must stay 'connected': schedule_due looks at nothing else, so
-        flipping it here would be the one change that makes an outage final."""
         conn = await self.a_connection()
         await self.a_queued_job(conn, max_attempts=1)
         await self.fail_once(conn)
@@ -121,7 +98,6 @@ class WhenTheBudgetRunsOut(RecoveryCase):
         self.assertIsNone(await self.connection_error(conn))
 
     async def test_a_lease_that_died_on_its_last_attempt_is_also_written(self):
-        """claim() ends a job here, and used to end it just as silently."""
         conn = await self.a_connection()
         job_id = await self.pool.fetchval(
             """insert into pos_jobs(org_id, connection_id, kind, payload, state,
@@ -134,7 +110,6 @@ class WhenTheBudgetRunsOut(RecoveryCase):
         self.assertEqual(await self.connection_error(conn), coverage.SYNC_FAILED)
 
     async def test_a_record_level_failure_is_not_a_stopped_link(self):
-        """"3 records failed" is a review queue, not a dead connection."""
         conn = await self.a_connection()
         await self.a_queued_job(conn, max_attempts=1)
         job = await jobs.claim(conn['org_id'], conn['id'])
@@ -154,8 +129,6 @@ class WhatTheMerchantIsTold(RecoveryCase):
         self.assertEqual(coverage.sync_health(row)['health'], coverage.SYNC_STOPPED)
 
     async def test_it_is_never_turned_into_a_reconnection_request(self):
-        """The credentials are still good; sending a shop through OAuth to cure
-        a network outage would be a lie about the cause."""
         conn = await self.a_connection()
         await self.a_queued_job(conn, max_attempts=1)
         await self.fail_once(conn, error='temporarily_unavailable')
@@ -170,7 +143,6 @@ class WhatTheMerchantIsTold(RecoveryCase):
         await self.a_queued_job(conn, max_attempts=1)
         await self.fail_once(conn)
         self.assertEqual(await self.connection_error(conn), coverage.SYNC_FAILED)
-        # What a successful window writes, as pipeline does it.
         await self.pool.execute(
             """update pos_connections set last_sync_at=now(), last_success_at=now(),
                       last_error=null where id=$1""", conn['id'])
@@ -188,8 +160,6 @@ class WhenItComesBack(RecoveryCase):
         self.assertEqual(await self.queued_count(conn), 1)
 
     async def test_readmission_is_not_only_for_loyverse(self):
-        """The bug: reconcile is the sole caller of readmit_parked, and reconcile
-        is scheduled for Loyverse alone, so a WooCommerce store never recovered."""
         woo = await self.a_connection(provider='woocommerce')
         loy = await self.a_connection(provider='loyverse')
         await self.a_parked_job(woo, age='7 hours')
@@ -204,7 +174,6 @@ class WhenItComesBack(RecoveryCase):
         self.assertEqual(await jobs.schedule_readmissions(), 0)
 
     async def test_a_revoked_consent_is_not_readmitted(self):
-        """No amount of retrying grants a scope; that one is the merchant's."""
         conn = await self.a_connection(status='error', last_error='reconnect_required')
         await self.a_parked_job(conn, age='7 hours')
         self.assertEqual(await jobs.schedule_readmissions(), 0)
@@ -227,7 +196,6 @@ class WhenItComesBack(RecoveryCase):
         self.assertEqual(await self.queued_count(conn), 1)
 
     async def test_a_record_level_failure_is_not_parking(self):
-        """records_failed is not a transport death, and schedule_due still has it."""
         conn = await self.a_connection()
         await self.a_parked_job(conn, error='records_failed', age='7 hours')
         self.assertEqual(await jobs.schedule_readmissions(), 0)

@@ -1,22 +1,3 @@
--- Does PostgreSQL resolve every rewritten query against the real schema?
---
--- Read-only. EXPLAIN plans a statement without running it: if a column, alias,
--- join or type were wrong, planning fails and names the problem. Nothing is
--- read, written or locked beyond the catalog.
---
--- Generated from the SQL the endpoints actually build (A1 + A2 + A3), with the
--- $n parameters replaced by a placeholder org id and dates. Paste the whole
--- file into the Supabase SQL editor and run it. Every statement should return
--- a QUERY PLAN; any error names the statement that failed.
---
--- To plan against a real organization instead of an empty one, replace
--- 00000000-0000-0000-0000-000000000000 throughout with its id first.
-
-
--- ======================================================================
--- insights.dashboard  — KPIs, trend, products, categories, channels, branches
--- ======================================================================
-
 explain
 with s as (select s.*, (case when s.status='completed' then 1 when s.status='returned' and not (s.status='returned' and s.pos_connection_id is not null
   and exists (select 1 from pos_connections pc where pc.id=s.pos_connection_id and pc.provider_code in ('lab_pos','lab_web'))
@@ -113,10 +94,6 @@ select coalesce(s.channel,'direct') channel, count(*) filter (where s.status='co
         from sales s where s.org_id='00000000-0000-0000-0000-000000000000' and s.status in ('completed','returned') and amman_date(s.sold_at) between '2026-01-01'::date and '2026-01-31'::date 
         group by 1 order by revenue desc;
 
--- ======================================================================
--- workspace.products  — A1 allocation + A3 realised margin
--- ======================================================================
-
 explain
 select max(amman_date(sold_at)) from sales where org_id='00000000-0000-0000-0000-000000000000' and amman_date(sold_at) <= amman_date(now());
 
@@ -137,10 +114,6 @@ with sold as (select si.product_id, sum(si.quantity*(case when s.status='complet
         select p.id, p.sku, p.barcode, p.name, p.name_ar, p.brand, p.size, p.cost, p.price, p.tax_rate, p.reorder_level, p.is_perishable, p.is_active,
                c.id category_id, c.name category, c.name_ar category_ar, su.name supplier, su.name_ar supplier_ar,
                coalesce(st.stock,0) stock, st.product_id is not null stock_known, coalesce(sold.q30,0) sold30, coalesce(sold.rev30,0) revenue30, coalesce(sold.gp30,0) profit30, ex.next_expiry,
-               -- الهامش المحقّق أولاً (salesnet.realised_margin_pct): ربح وإيراد
-               -- البيع الفعليّين بعد A1/A2. هامش الكتالوج بديل للأصناف اللي ما
-               -- باعت بالنافذة — سعر اليوم وكلفة اليوم، فما بيوصف بيعة صارت،
-               -- ومشان هيك margin_realised بتقول أي واحد رجع.
                case when coalesce(sold.rev30,0) > 0 then round(sold.gp30/sold.rev30*100, 1)
                     when p.price > 0 then round((p.price - p.cost)/p.price*100, 1) end margin,
                coalesce(sold.rev30,0) > 0 margin_realised
@@ -150,10 +123,6 @@ with sold as (select si.product_id, sum(si.quantity*(case when s.status='complet
 
 explain
 select id, name, name_ar from categories where org_id='00000000-0000-0000-0000-000000000000' order by name;
-
--- ======================================================================
--- workspace.branches  — branch margin, org as $3
--- ======================================================================
 
 explain
 select b.id, b.name, b.name_ar, b.city, b.area, b.lat, b.lng, b.opened_at,
@@ -175,10 +144,6 @@ select b.name, date_trunc('week', amman_date(s.sold_at))::date w, sum(s.total*(c
   and exists (select 1 from pos_connections pc where pc.id=s.pos_connection_id and pc.provider_code in ('lab_pos','lab_web'))
   and not exists (select 1 from sales o where o.org_id=s.org_id and o.invoice_number is not distinct from s.invoice_number and o.status='completed')) then -1 else 0 end)) rev from sales s join branches b on b.id=s.branch_id
         where s.org_id='00000000-0000-0000-0000-000000000000' and s.status in ('completed','returned') and amman_date(s.sold_at) > '2026-12-18'::date::date - 120 group by 1,2 order by 2;
-
--- ======================================================================
--- insights.leaks      — every finding still enabled
--- ======================================================================
 
 explain
 select max(amman_date(sold_at)) from sales where org_id='00000000-0000-0000-0000-000000000000' and amman_date(sold_at) < amman_date(now());
@@ -229,15 +194,6 @@ with v as (select si.product_id, s.branch_id, sum(si.line_total*(case when s.sta
                    where s.org_id='00000000-0000-0000-0000-000000000000' and s.status in ('completed','returned') and amman_date(s.sold_at) > '2026-12-18'::date::date - 28 group by 1,2)
         select p.id, p.name, p.name_ar, b.name branch, v.daily, il.quantity from v join inventory_levels il on il.product_id=v.product_id and il.branch_id=v.branch_id
         join products p on p.id=v.product_id join branches b on b.id=v.branch_id where il.quantity <= 0 and v.daily > 1.5 order by v.daily desc;
-
-
--- ======================================================================
--- workspace.branches — the per-branch margin (A1)
---
--- Runs once per branch, so it is not reachable from an empty capture, and it
--- is the one statement that passes the org as $3 instead of $1: the allocation
--- denominator is keyed on branch_id, so it needs the org on its own.
--- ======================================================================
 
 explain
 select round(sum(((si.line_total * (s.subtotal - s.discount) / nullif(lg.g,0)) - si.unit_cost*si.quantity)*(case when s.status='completed' then 1 when s.status='returned' and not (s.status='returned' and s.pos_connection_id is not null

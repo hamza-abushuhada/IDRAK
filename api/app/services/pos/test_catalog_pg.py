@@ -1,12 +1,3 @@
-"""Catalogue, inventory and attribution end to end on a disposable PostgreSQL.
-
-The real LoyverseAdapter runs over a mocked HTTP transport through the ordinary
-queue and pipeline, so pagination, product identity, absolute stock, replay
-safety, lease fencing, the rate budget and the permission gate are observed
-against real transactions. Fixtures follow the documented response shapes of
-`GET /items`, `/categories`, `/inventory` and `/employees` (see test_catalog).
-"""
-
 import datetime as dt
 import json
 import os
@@ -42,7 +33,6 @@ class CatalogCase(ConnectPostgresCase):
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        # A key for this test process only: the stored consent is encrypted at rest.
         self.enterContext(mock.patch.dict(os.environ, {
             "IDRAK_CONNECT_ENCRYPTION_KEY": Fernet.generate_key().decode(),
             "POS_AUTOSYNC_WEBHOOKS": "on"}))
@@ -72,7 +62,6 @@ class CatalogCase(ConnectPostgresCase):
                                             mock.AsyncMock(return_value="synthetic-access-token")))
 
     async def grant(self, scope: str | None) -> None:
-        """Record what this account's consent granted, as the token response reports it."""
         account = (await self.connection())["account_ref"]
         await self.pool.execute("delete from pos_oauth_credentials where account_ref=$1", account)
         if scope is None:
@@ -85,7 +74,6 @@ class CatalogCase(ConnectPostgresCase):
             loyverse_oauth._encrypt({"access_token": "synthetic-access-token", "scope": scope}))
 
     def page(self, request: httpx.Request, key: str, rows: list) -> httpx.Response:
-        """Cursor pagination as documented: two rows a page, no cursor on the last."""
         cursor = request.url.params.get("cursor")
         start = int(cursor) if cursor else 0
         page, nxt = rows[start:start + 2], start + 2
@@ -157,7 +145,6 @@ class CatalogueImportTests(CatalogCase):
         self.assertEqual(str(shirt["pos_connection_id"]), str(self.connection_id),
                          "a product this connection created is owned by it")
         self.assertEqual(rows[0]["price"], Decimal("15.000"), "the variant default, no authorized store price")
-        # Three items over two-row pages: two requests, the second carrying the cursor.
         self.assertEqual(len(self.requested("/items")), 2)
         self.assertEqual(self.requested("/items")[1]["cursor"], "2")
 
@@ -219,7 +206,6 @@ class CatalogueImportTests(CatalogCase):
             str(existing), "the link is recorded, so the next pass finds it by id")
 
     async def shelves(self) -> dict:
-        """Product name -> category name, for every product of the business."""
         return {r["name"]: r["category"] for r in await self.pool.fetch(
             """select p.name, k.name as category from products p
                left join categories k on k.id=p.category_id where p.org_id=$1""", self.org)}
@@ -272,7 +258,6 @@ class CatalogueImportTests(CatalogCase):
         self.assertEqual(await self.shelves(), {"File shirt": None, "Cap / Large / Green": "Summer"})
 
     async def resend(self, day: int, **fields) -> dict:
-        """The source sends the same item again, changed, on a later day of December."""
         self.items = [item(updated_at=f"2020-12-{day:02d}T00:00:00.000Z", **fields)]
         await self.pool.execute("update pos_connections set cursor='{}'::jsonb where id=$1", self.connection_id)
         result = await self.run_stream()
@@ -332,7 +317,6 @@ class CatalogueImportTests(CatalogCase):
         self.assertEqual(await self.shelves(), {"T-shirt / Large / Green": "Apparel"})
 
     async def test_an_item_with_no_codes_is_still_the_merchants_own_item(self):
-        """The catalogue is the authority on what exists; a receipt line is not."""
         self.items = [item({"sku": None, "barcode": None, "variant_id": "codeless-variant"})]
 
         result = await self.run_stream()
@@ -413,8 +397,6 @@ class InventoryImportTests(CatalogCase):
         self.assertEqual(await self.stock(), [{"sku": "10010", "quantity": Decimal("4.000")}])
 
     async def test_a_sale_and_a_balance_do_not_double_count(self):
-        """The balance is the truth at its moment; a later balance supersedes the
-        movement a sale derived, rather than adding to it."""
         await self.run_stream("catalog")
         product = await self.pool.fetchval("select id from products where org_id=$1", self.org)
         await self.pool.execute(
@@ -456,7 +438,6 @@ class AttributionTests(CatalogCase):
         names = (await self.connection())["config"]["employee_names"]
         self.assertEqual(names, {EMPLOYEE: "Noor"})
 
-        # A receipt for that employee now resolves to a real person in this branch.
         adapter_cfg = (await self.connection())["config"]
         built = loyverse.LoyverseAdapter("synthetic-access-token", adapter_cfg)
         self.assertEqual(built.employees, {EMPLOYEE: "Noor"})
@@ -526,7 +507,6 @@ class PermissionTests(CatalogCase):
         self.assertEqual(payload["granted"], sorted(loyverse_oauth.CORE_SCOPES))
 
     async def test_sales_keep_importing_on_the_old_consent(self):
-        """Backward compatibility: widening the scopes must not stop what works."""
         job_id = await jobs.enqueue(self.org, self.connection_id, kind="incremental", trigger="manual")
         self.assertIsNotNone(job_id)
         outcome = await jobs.run_one()
@@ -573,8 +553,6 @@ class StreamQueueTests(CatalogCase):
         self.assertEqual(await jobs.schedule_streams_due("catalog"), 1)
         await self.pool.execute("delete from pos_jobs where org_id=$1", self.org)
         await self.run_stream("catalog")
-        # The pass records its own completion; the fixtures' clock is 2020, so
-        # assert against a checkpoint taken now.
         await self.pool.execute(
             """update pos_connections set cursor = cursor || jsonb_build_object(
                    'catalog_checked_at', to_char(now() at time zone 'utc','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
@@ -645,7 +623,6 @@ class StreamQueueTests(CatalogCase):
             "select last_error from pos_connections where id=$1", self.connection_id), "reconnect_required")
 
     async def test_two_workers_cannot_both_import_the_catalogue(self):
-        """Concurrency: the fenced lease admits one, and nothing is imported twice."""
         await jobs.enqueue_stream(self.org, self.connection_id, "catalog")
         first = await jobs.claim(kinds=("catalog",))
         self.assertIsNotNone(first)
@@ -710,26 +687,15 @@ class WebhookTriggerTests(CatalogCase):
             self.assertEqual(await db.fetchval(
                 "select count(*) from pos_jobs where org_id=$1 and kind=$2 and state='queued'",
                 self.org, expected), 1)
-            # A second notification coalesces into the pass already queued.
             await loyverse_oauth.handle_webhook(raw, signature)
             self.assertEqual(await db.fetchval(
                 "select count(*) from pos_jobs where org_id=$1 and kind=$2", self.org, expected), 1)
-            # The very same one twice is recorded once.
             self.assertEqual(await db.fetchval(
                 "select count(*) from pos_webhook_deliveries where connection_id=$1 and stream=$2",
                 self.connection_id, expected), 1)
 
 
 class Migration025RemovesOnlyWhatItInvented(ConnectPostgresCase):
-    """025 deletes stock IDRAK invented from sales — and nothing else.
-
-    `snapshot_at` only exists from 022, and the Excel/import path still writes
-    inventory_levels without it, so "snapshot_at is null" alone would also match
-    a figure a human counted for a product Loyverse happens to own. Each row
-    below is one way that could happen; only the invented one may disappear, and
-    even that one has to be recoverable.
-    """
-
     MIGRATION = os.path.join(os.path.dirname(__file__), "..", "..", "..",
                              "db", "migrations", "025_loyverse_inventory_authority.sql")
 
@@ -757,8 +723,6 @@ class Migration025RemovesOnlyWhatItInvented(ConnectPostgresCase):
     async def test_an_excel_stock_count_survives_the_cleanup(self):
         branch = await self._branch("Main")
         counted = await self._product("counted-by-hand", self.connection_id)
-        # The import path writes no snapshot_at (routers/data.py), so this row is
-        # indistinguishable from a pre-022 row by that column alone.
         await self._level(branch, counted, "12.000")
 
         await self._apply_025()

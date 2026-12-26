@@ -1,15 +1,6 @@
-"""What a cashier can read, asked of the real routes against a real PostgreSQL.
-
-The owner approved this on 25 December 2026: the dashboard, sales, products and
-stock, and customers, read only, with no cost, profit, margin, stock value or
-money leak in any of them. Everything else is refused, and the other three roles
-get exactly what they got before.
-"""
-
 import json
 import re
 import uuid
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from app import db
@@ -20,7 +11,6 @@ from app.services import ai, cashier
 from app.services import assistant as A
 
 ANY_ID = "00000000-0000-4000-8000-000000000000"
-# No name a cashier's answer may use, at any depth. "discounts" and "tax" are sales figures.
 FORBIDDEN = re.compile(r"cost|profit|margin|leak|salary|supplier|stock_value|forecast|spend|rent$|opening_cash|"
                        r"tax_rate_default|tax_number$|plan|usage|alias|next30|\bgp\b", re.I)
 ALLOWED_NAMES = {"buyer_tax_number"}
@@ -50,7 +40,6 @@ def numbers(value):
 
 
 class CashierCase(Members):
-    # Numbers that turn up nowhere by accident, so finding one is finding a leak.
     COST, PRICE = "3.417", "11"
 
     async def asyncSetUp(self):
@@ -73,7 +62,6 @@ class CashierCase(Members):
         await self.pool.execute("insert into employees(org_id,full_name,monthly_salary) values($1,'Lina',451.7)", self.org)
         db.cache_clear()
         self.till = await self.member("cashier")
-        # Every way the cost could be told: per unit, per line, as profit, as a margin, as stock.
         self.secret = {3.417, 6.834, 15.166, 7.583, -10.719, 10.719, 23.719, 213.471, 23.919, 237.39, 68.9, 68.936, -82.5, 82.5,
                        777.123, 888.321, 451.7}
         self.open = {
@@ -96,7 +84,6 @@ class CashierCase(Members):
         self.assertNotIn("Hidden Trading", json.dumps(answer, ensure_ascii=False), where)
 
     def part_of(self, less, more, at):
-        """Whatever a cashier is told is what the owner is told, with fields missing and none changed."""
         if isinstance(less, dict):
             for k, v in less.items():
                 self.assertIn(k, more, at)
@@ -111,7 +98,6 @@ class CashierCase(Members):
 
 class WhatACashierReads(CashierCase):
     async def test_the_fixture_does_hold_the_figures_being_hidden(self):
-        """Without this, a test that finds no cost could be looking at a shop that has none."""
         seen = set()
         for path in self.open:
             seen |= self.secret & set(numbers(await self.read(path, self.owner)))
@@ -148,7 +134,6 @@ class WhatACashierReads(CashierCase):
         self.assertEqual((await self.read(f"/ws/customers/{self.buyer}", self.till))["phone"], "0790000001")
 
     async def test_the_products_that_sell_at_a_loss_are_not_listed_for_a_cashier(self):
-        """No figure in it, and still it says which products cost more than their price."""
         self.assertEqual((await self.ask("GET", "/ws/products?filter=below_cost", self.till)).status_code, 403)
         for role in FINANCE:
             got = await self.read("/ws/products?filter=below_cost", await self.member(role))
@@ -176,24 +161,22 @@ class WhatACashierReads(CashierCase):
 
 class WhatACashierIsRefused(CashierCase):
     async def test_every_other_page_of_the_api_is_closed(self):
-        """Every route that reads, so one added later is closed until it is listed here."""
         open_to_all = {
             "/insights/dashboard", "/insights/customers", "/ws/sales", "/ws/sales/{sale_id}", "/ws/products", "/ws/products/{pid}",
             "/ws/customers", "/ws/customers/{cid}", "/org", "/me", "/notifications", "/assistant/sessions", "/assistant/sessions/{sid}",
-            # The same for everybody, and about no business at all.
-            "/assistant/screens", "/data/fields", "/invitations/{token}", "/health", "/", "/openapi.json", "/docs", "/redoc",
+            "/data/fields", "/invitations/{token}", "/health", "/", "/openapi.json", "/docs", "/redoc",
             "/docs/oauth2-redirect"}
         tried = set()
         for route in app.routes:
             path = getattr(route, "path", "")
             if "GET" not in (getattr(route, "methods", None) or ()) or path in open_to_all or path.startswith(("/public/", "/integrations/", "/internal/", "/cron/")):
-                continue   # connection state stays readable to every role, on purpose
+                continue
             r = await self.ask("GET", re.sub(r"{[^}]+}", ANY_ID, path), self.till)
-            self.assertEqual(r.status_code, 403, (path, r.text[:200]))
+            self.assertEqual(r.status_code, 401 if path.startswith("/v1/") else 403, (path, r.text[:200]))
             tried.add(path)
-        for must in ("/insights/leaks", "/insights/forecast", "/insights/reorder", "/insights/basket", "/insights/attributes", "/compliance",
+        for must in ("/insights/leaks", "/insights/forecast", "/insights/reorder", "/compliance",
                      "/goals", "/alerts", "/ws/suppliers", "/ws/suppliers/{sid}", "/ws/employees", "/ws/branches", "/ws/purchases",
-                     "/reports/summary", "/reports/catalog", "/reports/view/{report_id}", "/reports/export/{report_id}.{fmt}", "/team", "/audit"):
+                     "/reports/catalog", "/reports/view/{report_id}", "/reports/export/{report_id}.{fmt}", "/team", "/audit"):
             self.assertIn(must, tried)
 
     async def test_no_report_can_be_opened_or_taken_away(self):
@@ -212,24 +195,21 @@ class WhatACashierIsRefused(CashierCase):
             self.assertEqual((await self.ask("POST", "/reports/digest?locale=en", await self.member(role))).status_code, 200, role)
             self.assertIn("Gross profit", self.mail.await_args.args[2], role)
 
-    async def test_the_simulator_says_nothing_about_cost(self):
-        self.assertEqual((await self.ask("POST", "/insights/simulate", self.till, json={"product_ids": [str(self.tea)], "price_pct": 5})).status_code, 403)
-
     async def test_the_other_three_roles_still_read_all_of_it(self):
-        paths = [*self.open, "/insights/leaks", "/insights/forecast", "/insights/reorder", "/insights/basket", "/goals", "/alerts", "/compliance",
+        paths = [*self.open, "/insights/leaks", "/insights/forecast", "/insights/reorder", "/goals", "/alerts", "/compliance",
                  "/ws/suppliers", f"/ws/suppliers/{self.supplier}", "/ws/employees", "/ws/branches", "/ws/purchases", "/team",
-                 "/reports/summary", "/reports/catalog", "/reports/view/profitability?period=last_30"]
+                 "/reports/catalog", "/reports/view/profitability?period=last_30"]
         people = {role: await self.member(role) for role in FINANCE}
         for path in paths:
             db.cache_clear()
-            await self.ask("GET", path, self.till)      # a cashier was here first
+            await self.ask("GET", path, self.till)
             got = {role: await self.read(path, who) for role, who in people.items()}
             own = {"/org": "role", "/team": "my_role"}.get(path)
             if own:
                 for role in got:
                     self.assertEqual(got[role].pop(own), role)
             if "/reports/view" in path:
-                continue                                # carries the minute it was made
+                continue
             self.assertEqual(got["accountant"], got["owner"], path)
             self.assertEqual(got["manager"], got["owner"], path)
         org = await self.read("/org", people["accountant"])
@@ -293,80 +273,57 @@ class WhatIdrakAITellsACashier(CashierCase):
             res = await self.tool("navigate_to", {"path": path})
             opened = [e["path"] for e in self.said]
             base = path.split("?")[0]
-            may = base in ("/app", "/app/assistant", "/app/sales", "/app/products", "/app/customers") or base.startswith(("/app/products/", "/app/customers/"))
-            may = may and path not in ("/app/products?tab=reorder", "/app/products?tab=basket")
+            may = base in ("/app", "/app/assistant", "/app/sales", "/app/products", "/app/customers", "/app/notifications", "/app/settings") or base.startswith(("/app/products/", "/app/customers/"))
+            may = may and path not in ("/app/sales?tab=whatsapp", "/app/notifications?tab=rules")
             self.assertEqual(opened, [path] if may else [], path)
             self.assertEqual("error" in res, not may, path)
             self.assertNotIn("error", await self.tool("navigate_to", {"path": path}, "accountant"))
-        for query, lands in (("filter=below_cost", "/app/products"), ("tab=reorder", "/app/products"), ("filter=dead", "/app/products?filter=dead")):
+        for query, lands in (("filter=below_cost", "/app/products"), ("tab=other", "/app/products"), ("filter=dead", "/app/products?filter=dead")):
             await self.tool("navigate_to", {"path": "/app/products", "query": query})
             self.assertEqual(self.said, [{"type": "navigate", "path": lands}], query)
         await self.tool("navigate_to", {"path": "/app/products", "query": "filter=below_cost"}, "accountant")
         self.assertEqual(self.said[0]["path"], "/app/products?filter=below_cost")
 
     async def test_no_quick_command_reaches_the_model_or_a_closed_screen(self):
-        with patch.object(ai, "client", side_effect=AssertionError("the model was asked")), \
+        with patch.object(ai, "ask", side_effect=AssertionError("the model was asked")), \
                 patch.object(ai, "generate_json", side_effect=AssertionError("the model was asked")):
             for locale in ("en", "ar"):
                 for cmd in ("/report", "/leaks", "/reorder", "/forecast Tea", "/clean", "/LEAKS", "/goto reorder", "/goto leaks", "/goto suppliers",
-                            "/goto reports", "/goto settings", "/open team", "/go الخسائر", "/goto basket"):
+                            "/goto reports", "/goto connect", "/goto alerts", "/open team", "/go الخسائر", "/goto basket"):
                     text, events, _ = await self.say(cmd, locale=locale)
                     self.assertEqual(text, cashier.NOT_YOURS[locale], cmd)
                     self.assertEqual({e["type"] for e in events}, {"session", "text", "done"}, cmd)
-                for cmd, path in (("/goto sales", "/app/sales"), ("/goto stock", "/app/products?tab=inventory"), ("/goto الزبائن", "/app/customers?tab=customers")):
+                for cmd, path in (("/goto sales", "/app/sales"), ("/goto stock", "/app/products"), ("/goto الزبائن", "/app/customers"), ("/goto language", "/app/settings")):
                     _, events, _ = await self.say(cmd, locale=locale)
                     self.assertEqual([e["path"] for e in events if e["type"] == "navigate"], [path], cmd)
                 text, _, _ = await self.say("/help", locale=locale)
                 self.assertEqual(set(re.findall(r"`/(\w+)", text)), {"goto", "help"})
             _, events, _ = await self.say("/goto leaks", self.owner)
-            self.assertEqual([e["path"] for e in events if e["type"] == "navigate"], ["/app/insights?tab=leaks"])
+            self.assertEqual([e["path"] for e in events if e["type"] == "navigate"], ["/app/insights"])
             self.assertEqual((await self.say("/help", self.owner))[0], A.slash_help("en"))
 
     async def test_a_tool_the_model_names_anyway_is_answered_with_a_refusal(self):
-        """The whole loop, with a model that asks for the cost whatever it was offered."""
         asked = []
 
-        class Reply:
-            def __init__(self, blocks, stop):
-                self.content, self.stop_reason, self.model, self.usage = blocks, stop, "m", None
-
-        class Stream:
-            def __init__(self, **kw):
-                asked.append(json.loads(json.dumps({"tools": [t["name"] for t in kw["tools"]], "messages": [m for m in kw["messages"] if isinstance(m["content"], (str, list))]},
-                                                   default=lambda b: vars(b))))
-                n = len(asked)
-                self.reply = Reply([SimpleNamespace(type="tool_use", id="t1", name="query_business_data",
-                                                    input={"sql": "select cost from products", "purpose": "cost"})], "tool_use") if n == 1 \
-                    else Reply([SimpleNamespace(type="text", text="done")], "end_turn")
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *a):
-                return False
-
-            def __aiter__(self):
-                async def nothing():
-                    return
-                    yield
-                return nothing()
-
-            async def get_final_message(self):
-                return self.reply
+        async def model(models, system, contents, tools, on_text):
+            asked.append({"tools": [t["name"] for t in tools], "contents": json.loads(json.dumps(contents))})
+            reply = ai.Reply(models[0])
+            reply.finish = "STOP"
+            reply.parts = [{"functionCall": {"id": "t1", "name": "query_business_data", "args": {"sql": "select cost from products", "purpose": "cost"}}}] \
+                if len(asked) == 1 else [{"text": "done"}]
+            return reply
 
         async def nothing(*a, **k):
             return None
 
         async def in_scope(*a, **k):
             return {"label": "in_scope"}
-        client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(stream=lambda **kw: Stream(**kw))))
-        with patch.object(ai, "client", lambda: client), patch.object(ai, "available", lambda: True), patch.object(ai, "track", nothing), \
+        with patch.object(ai, "ask", model), patch.object(ai, "available", lambda: True), patch.object(ai, "track", nothing), \
                 patch.object(A, "classify", in_scope), patch.object(A, "_sql", side_effect=AssertionError("a cashier's SQL was run")):
             _, events, _ = await self.say("what does the tea cost us?")
         self.assertEqual([set(a["tools"]) for a in asked], [set(cashier.AI_TOOLS)] * 2)
-        result = asked[1]["messages"][-1]["content"][0]
-        self.assertTrue(result["is_error"])
-        self.assertEqual(json.loads(result["content"]), {"error": cashier.NOT_YOURS["en"]})
+        answer = asked[1]["contents"][-1]["parts"][0]["functionResponse"]
+        self.assertEqual((answer["id"], answer["response"]["result"]), ("t1", {"error": cashier.NOT_YOURS["en"]}))
         self.assertEqual([e["ok"] for e in events if e["type"] == "tool_end"], [False])
 
     async def test_chats_from_a_higher_role_do_not_come_down_with_the_person(self):
@@ -374,19 +331,18 @@ class WhatIdrakAITellsACashier(CashierCase):
         mid = await self.pool.fetchval("select id from memberships where org_id=$1 and user_id=$2", self.org, uuid.UUID(sara.id))
         old = await self.pool.fetchval("insert into chat_sessions(org_id,user_id,title) values($1,$2,'margins') returning id", self.org, uuid.UUID(sara.id))
         await self.pool.execute("insert into chat_messages(session_id,org_id,role,content,events) values($1,$2,'assistant','Profit was 15.166',null)", old, self.org)
-        self.assertEqual([s["id"] for s in await self.read("/assistant/sessions", sara)], [str(old)])
+        self.assertEqual([s["id"] for s in (await self.read("/assistant/sessions", sara))["items"]], [str(old)])
         self.assertEqual((await self.ask("PATCH", f"/team/{mid}", json={"role": "cashier"})).status_code, 200)
 
-        self.assertEqual(await self.read("/assistant/sessions", sara), [])
+        self.assertEqual(await self.read("/assistant/sessions", sara), {"total": 0, "items": []})
         self.assertEqual(await self.read(f"/assistant/sessions/{old}", sara), [])
         _, _, mine = await self.say("/help", sara, session=str(old))
-        self.assertNotEqual(mine, str(old))          # nor is it carried on, which would feed it to the model
-        self.assertEqual([s["id"] for s in await self.read("/assistant/sessions", sara)], [mine])
+        self.assertNotEqual(mine, str(old))
+        self.assertEqual([s["id"] for s in (await self.read("/assistant/sessions", sara))["items"]], [mine])
         self.assertEqual(len(await self.read(f"/assistant/sessions/{mine}", sara)), 2)
         self.assertEqual((await self.say("/goto sales", sara, session=mine))[2], mine)
-        # Somebody else's chat is no more open to a cashier than it was.
         self.assertEqual(await self.read(f"/assistant/sessions/{mine}", self.till), [])
         self.assertNotEqual((await self.say("/help", self.till, session=mine))[2], mine)
 
         self.assertEqual((await self.ask("PATCH", f"/team/{mid}", json={"role": "manager"})).status_code, 200)
-        self.assertEqual({s["id"] for s in await self.read("/assistant/sessions", sara)}, {str(old), mine})
+        self.assertEqual({s["id"] for s in (await self.read("/assistant/sessions", sara))["items"]}, {str(old), mine})

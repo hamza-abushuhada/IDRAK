@@ -1,4 +1,3 @@
-"""Opt-in cloud integration check. Refuses to run outside synthetic staging."""
 import json
 import os
 import time

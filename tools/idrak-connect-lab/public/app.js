@@ -18,13 +18,9 @@ async function api(path,options={}){
   if(!r.ok)throw new Error(data.error||`HTTP ${r.status}`);
   return data;
 }
-// The server chooses the shop. No credentials or shop selector are persisted here.
 fetch('/auth/session').then(r=>r.ok?r.json():null).then(session=>{
   if(!session)return;
   const nav=document.querySelector('.nav');
-  // Fail closed: owner controls need BOTH the server-rendered role and the
-  // session to say owner. Owner-only markup is already stripped server-side
-  // for cashiers and hidden by default in CSS; the server enforces every action.
   const owner=document.documentElement.dataset.role==='owner'&&session.role==='owner';
   if(!owner)document.querySelectorAll('[data-owner]').forEach(el=>el.remove());
   if(session.shops&&session.shops.length>1){
@@ -87,7 +83,6 @@ function setupApiKeys(nav){
         try{const r=await api('/api/keys/rotate',{method:'POST',body:JSON.stringify({key_id:b.dataset.rotate})});showKey(r.key);await list();}catch(err){toast(err.message,true);}});
     }catch(err){node.textContent=err.message;}
   }
-  // The key never stays in the page after the dialog closes.
   dialog.addEventListener('close',()=>dialog.replaceChildren());
   open.onclick=()=>{dialog.showModal();draw();};
 }

@@ -1,22 +1,3 @@
-"""What the cleaning engine may and may not join, across sectors.
-
-Run from api/:  python -m unittest app.cleaning.test_merge_safety
-
-A supermarket account had different milks proposed as one product — whole, low
-fat, skimmed, each a different thing to price, stock and sell. The names are
-close enough for fuzzy matching and the files carry no two spellings of one
-item, so every one of these is a merge that must not happen. The cases are
-synthetic and cover groceries, pharmacy, apparel, electronics and restaurants:
-the rules are the same for every organization and every sector, none of them
-reads a business's name.
-
-Three things are proved here:
-  * look-alike names that are different products stay apart,
-  * two spellings of one product still merge (the feature still works),
-  * what the file itself says a product is — barcode, item code, size, colour,
-    strength — overrules any resemblance between names.
-"""
-
 import unittest
 from collections import Counter
 
@@ -29,7 +10,6 @@ M = {"Invoice No": "invoice_number", "Date": "date", "Item": "product", "Barcode
 
 
 def groups(values, kind="product", identity=None):
-    """The values, grouped under the name each one would be written as."""
     out = cluster_values(Counter({v: 1 for v in values}), kind, identity)
     by_canon: dict[str, list[str]] = {}
     for v in values:
@@ -41,9 +21,11 @@ def merged(values, kind="product", identity=None) -> bool:
     return any(len(g) > 1 for g in groups(values, kind, identity))
 
 
-class DifferentProductsStayApart(unittest.TestCase):
-    """The 25 look-alike pairs, by sector. None of these may become one product."""
+def compatible(a, b):
+    return variants.sig_compatible(variants.signature(a), variants.signature(b))
 
+
+class DifferentProductsStayApart(unittest.TestCase):
     GROCERY = [
         ("milk fat, Arabic", ["حليب كامل الدسم 1 لتر", "حليب قليل الدسم 1 لتر", "حليب خالي الدسم 1 لتر"]),
         ("milk fat, English", ["Full Fat Milk 1L", "Low Fat Milk 1L", "Skimmed Milk 1L"]),
@@ -81,14 +63,10 @@ class DifferentProductsStayApart(unittest.TestCase):
                 self.assertFalse(merged(names), (label, groups(names)))
 
     def test_the_same_rules_hold_for_every_sector(self):
-        # Nothing here is keyed to a sector or an organization: the grocery cases and
-        # the pharmacy ones go through one code path.
         self.assertEqual(len(self.GROCERY) + len(self.OTHER_SECTORS), 26)
 
 
 class OneProductStillMerges(unittest.TestCase):
-    """The feature itself: two spellings of one item must still come together."""
-
     SAME = [
         ("Arabic-Indic digits", ["بيبسي 330 مل", "بيبسى 330 مل"]),
         ("the definite article", ["حليب كامل الدسم", "حليب كامل دسم"]),
@@ -102,18 +80,13 @@ class OneProductStillMerges(unittest.TestCase):
                 self.assertTrue(merged(names), (label, groups(names)))
 
     def test_one_strength_written_two_ways_is_one_product(self):
-        # Compatible as names; the grouping still needs the numbers to read the same,
-        # so "500mg" and "0.5 g" are only joined against a catalogue (Matcher).
-        self.assertTrue(variants.compatible("Panadol 500mg", "Panadol 0.5 g"))
+        self.assertTrue(compatible("Panadol 500mg", "Panadol 0.5 g"))
 
     def test_a_silent_side_does_not_block_a_merge(self):
-        # A catalogue that states the form meeting a till export that does not.
-        self.assertTrue(variants.compatible("Amoxil 500mg", "Amoxil tablets 500mg"))
+        self.assertTrue(compatible("Amoxil 500mg", "Amoxil tablets 500mg"))
 
 
 class IdentityOverrulesTheName(unittest.TestCase):
-    """Barcode, item code and attributes come from the file and decide the merge."""
-
     def test_two_barcodes_keep_two_look_alike_names_apart(self):
         ident = {"حليب كامل الدسم": {"barcode": {"6281000011"}},
                  "حليب كامل دسم": {"barcode": {"6281000099"}}}
@@ -144,8 +117,6 @@ class IdentityOverrulesTheName(unittest.TestCase):
         self.assertTrue(any(f["reason"] == "identity_conflict" for f in res["flags"]))
 
     def test_one_name_two_barcodes_is_reported_not_hidden(self):
-        # The name cannot tell these apart; the import creates two items and the user
-        # is told why.
         rows = [["1", "2026-01-05", "حليب 1 لتر", "6281000011", "", "1", "1.250", "1.250"],
                 ["2", "2026-01-05", "حليب 1 لتر", "6281000099", "", "1", "1.450", "1.450"]]
         res = engine.run(H, rows, M)
@@ -153,8 +124,6 @@ class IdentityOverrulesTheName(unittest.TestCase):
 
 
 class RealSaleLinesAreKept(unittest.TestCase):
-    """Identical rows are a question for the user, never a silent deletion."""
-
     ROWS = [["1001", "2026-01-05", "حليب كامل الدسم 1 لتر", "6281000011", "", "1", "1.250", "1.250"],
             ["1001", "2026-01-05", "حليب كامل الدسم 1 لتر", "6281000011", "", "1", "1.250", "1.250"]]
 
@@ -213,7 +182,7 @@ class SafetyTiers(unittest.TestCase):
                 ["1008", "2026-01-06", "بيبسي 330 مل", "", "", "2", "0.350", "0.700"]]
         res = engine.run(H, rows, M)
         fils = [c for c in res["changes"] if c["rule"] == "fils_detected"]
-        self.assertTrue(fils)  # it is still spotted and offered
+        self.assertTrue(fils)
         for c in fils:
             self.assertFalse(safety.applies(c["rule"], "proposed"))
 
@@ -238,8 +207,6 @@ class ValuesAreNotInvented(unittest.TestCase):
 class CustomersAreNotMergedByName(unittest.TestCase):
 
     def test_two_customers_of_the_same_name_are_not_joined_by_the_cleaner(self):
-        # The cleaner tidies spellings; who a customer IS comes from the phone at
-        # import (routers/data.py: same_person). Nothing here invents a link.
         g = groups(["محمد أحمد", "محمد احمد", "Mohammad Ahmad"], kind="person")
         self.assertIn(["محمد أحمد", "محمد احمد"], g)
         self.assertIn(["Mohammad Ahmad"], g)

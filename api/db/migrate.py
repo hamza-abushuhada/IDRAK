@@ -12,9 +12,6 @@ MIGRATIONS = Path(__file__).parent / "migrations"
 
 
 async def main(through: str | None = None) -> None:
-    """Apply what is missing, in order; with a prefix such as 030, stop after it.
-
-    Some migrations must follow the release that understands them, and say so."""
     conn = await asyncpg.connect(settings.database_url, statement_cache_size=0)
     try:
         await conn.execute("create table if not exists schema_migrations (name text primary key, applied_at timestamptz default now())")

@@ -4,7 +4,6 @@ import { keepOrg, orgOfTab, ownSignIn, stillOurs, wasDenied } from "./tab";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
-/** What is remembered beside a sign-in is kept where the sign-in is: in the browser, or in this tab alone. */
 export const besideSignIn = () => (ownSignIn(sessionStorage) ? sessionStorage : localStorage);
 
 export const getOrgId = () => (typeof window === "undefined" ? null : orgOfTab(sessionStorage, besideSignIn()));
@@ -16,13 +15,11 @@ export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-// رسالة بلغتين من الـ API ({en, ar}): بنعرض لغة الصفحة.
 export function inPageLanguage(m: { en: string; ar: string }): string {
   const ar = typeof document !== "undefined" && document.documentElement.lang.startsWith("ar");
   return ar ? m.ar : m.en;
 }
 
-// استخراج موحّد لرسالة الخطأ من استجابة فاشلة (كان مكرّراً في 4 دوال).
 async function errorFromResponse(res: Response): Promise<ApiError> {
   if (res.status === 403) wasDenied();
   let msg: unknown = res.statusText;
@@ -33,9 +30,8 @@ async function errorFromResponse(res: Response): Promise<ApiError> {
 
 async function headers(extra?: HeadersInit, json = true): Promise<Headers> {
   const h = new Headers(extra);
-  const org = getOrgId(); // before any wait: the business on screen when this was asked
+  const org = getOrgId();
   const { data, error } = await supabase().auth.getSession();
-  // A sign-in that could not be renewed for want of a connection is not a sign-out.
   if (!data.session && error) throw new ApiError(0, "network");
   if (!stillOurs(data.session?.user.id ?? null)) throw new ApiError(401, inPageLanguage({
     en: "This browser is signed in to another account now.", ar: "هاد المتصفح صار داخل بحساب تاني." }));
@@ -82,7 +78,6 @@ export async function streamApi(path: string, body: unknown, onEvent: (e: Record
 }
 
 export async function downloadFile(path: string, fallbackName = "download"): Promise<void> {
-  // نزّل عبر fetch مع التوكن، لأن <a href> لا يرسل Authorization.
   const res = await fetch(`${API_URL}${path}`, { headers: await headers(undefined, true) })
     .catch(() => { throw new ApiError(0, "network"); });
   if (!res.ok) throw await errorFromResponse(res);
@@ -98,6 +93,12 @@ export async function downloadFile(path: string, fallbackName = "download"): Pro
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+export async function fileUrl(path: string): Promise<string> {
+  const res = await fetch(`${API_URL}${path}`, { headers: await headers(undefined, false) }).catch(() => { throw new ApiError(0, "network"); });
+  if (!res.ok) throw await errorFromResponse(res);
+  return URL.createObjectURL(await res.blob());
 }
 
 export async function publicApi<T = unknown>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {

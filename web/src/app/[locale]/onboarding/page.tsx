@@ -38,7 +38,6 @@ export default function Onboarding() {
   useEffect(() => {
     supabase().auth.getSession().then(({ data }) => {
       if (!data.session) return router.replace(`/${locale}/login?next=/${locale}/onboarding`);
-      // Somebody who registered from an invitation came to join that business, not to make one.
       const token = registeredFrom(data.session.user.user_metadata);
       if (!token || new URLSearchParams(window.location.search).has("new")) return setReady(true);
       publicApi<Invitation>(`/invitations/${token}`).then((i) => inviteState(i) === "open", (e) => !(e instanceof ApiError && e.status === 404))
@@ -140,7 +139,7 @@ export default function Onboarding() {
               <div className="grid gap-3 sm:grid-cols-2">
                 <button disabled={loading} onClick={() => create("upload")} className="rounded-xl border border-ink bg-ink p-5 text-start text-paper hover:bg-ink-2">
                   <p className="font-serif text-lg">{tx("Upload my data", "ارفع بياناتي")}</p>
-                  <p className="mt-1 text-[13px] text-paper/70">{tx("Excel or CSV from your POS, Google Sheets, or a supplier list.", "ملف إكسل أو CSV من الكاشير، Google Sheets، أو قائمة مورد.")}</p>
+                  <p className="mt-1 text-[13px] text-paper/70">{tx("Excel or CSV from your POS, or a supplier list.", "ملف إكسل أو CSV من الكاشير، أو قائمة مورد.")}</p>
                 </button>
                 <button disabled={loading} onClick={() => create("app")} className="rounded-xl border border-line p-5 text-start hover:bg-sand">
                   <p className="font-serif text-lg text-ink">{tx("Open my empty workspace", "افتح مساحة شغلي فاضية")}</p>

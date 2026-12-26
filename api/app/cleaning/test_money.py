@@ -1,11 +1,3 @@
-"""Fils written inside dinar columns (cleaning/money.py) and how the engine shows them.
-
-Run from api/:  python -m unittest app.cleaning.test_money
-
-The cases come from a real restaurant export where ~10% of prices and costs
-were in fils (3950 next to 3.25), which made a sandwich "cost" 1,350 JD.
-"""
-
 import unittest
 
 from app.cleaning import engine
@@ -31,7 +23,6 @@ class Detect(unittest.TestCase):
         self.assertEqual((fixes["cost"], fixes["unit_price"]), ({2: 0.6}, {2: 1.75}))
 
     def test_real_dinar_amounts_are_left_alone(self):
-        # An 85 JD tin, a 125.5 JD item, a 200 JD cost sold at 260 JD.
         fixes, _ = detect({"cost": [5.2, 4.0, 85.0, 125.5, 200.0, 6.1],
                            "unit_price": [7.0, 6.0, 110.0, 160.0, 260.0, 8.0]})
         self.assertEqual(fixes["cost"], {})
@@ -42,7 +33,6 @@ class Detect(unittest.TestCase):
         self.assertEqual(fixes["total"], {1: 15.8})
 
     def test_returns_written_negative_in_fils_keep_their_sign(self):
-        # A return's total "-3250" read as dinars made a 183,155 JD "returns" figure.
         fixes, _ = detect({"unit_price": [3.25, 3.25, 3.25], "total": [3.25, -3250.0, 6.5]}, ["z", "z", "z"],
                           [1.0, -1.0, 2.0])
         self.assertEqual(fixes["total"], {1: -3.25})

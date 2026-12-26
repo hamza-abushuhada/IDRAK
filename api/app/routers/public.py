@@ -63,11 +63,6 @@ async def contact(c: Contact):
 @router.post("/health-check")
 async def health_check(file: UploadFile = File(...)):
     data = await file.read()
-    # حدود مقلّصة للمسار المجهول. cleaning/engine.cluster_values يقارن كل
-    # قيمة مميّزة بكل مجموعة متراكمة في ٦ أنواع أعمدة، أي O(n²) على عدد
-    # القيم المميّزة. حتى 5000 صفّ بقيم مميّزة تماماً يمكن أن تُكلّف ثواني
-    # على المعالج. 2MB / 1000 صفّ يبقيان الميزة عاملة لفحص صحّة البيانات
-    # السريع، ويرفعان حدّ أسوأ حالة إلى ما يستطيع حدّ المعدّل احتواءه فعلاً.
     if len(data) > 2 * 1024 * 1024:
         raise HTTPException(413, "File too large (max 2MB)")
     try:

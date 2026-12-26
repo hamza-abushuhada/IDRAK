@@ -1,17 +1,8 @@
-"""Cross-source identity, inventory authority and the cost policy on real PostgreSQL.
-
-Two connections in one business, the real pipeline, real transactions. What is
-being proved here is not that the happy path works but that the dangerous paths
-do not: that revenue is never counted twice, that a sale is never silently
-merged on weak evidence, that a non-authoritative source cannot move the stock
-of record, and that an unknown cost is recorded as unknown rather than as zero.
-"""
-
 import datetime as dt
 import uuid
 from decimal import Decimal
 
-from app.services.pos import dedup, identity, jobs, model, pipeline
+from app.services.pos import jobs, model, pipeline
 from app.services.pos.pg_support import ConnectPostgresCase
 
 WHEN = dt.datetime(2026, 5, 4, 12, 0, tzinfo=dt.timezone.utc)
@@ -36,8 +27,6 @@ def sale_event(external_id, *, store, when=WHEN, lines=None, invoice=None,
 
 
 class TwoSourceCase(ConnectPostgresCase):
-    """One business, a till and an online store, both mapped to one branch."""
-
     shares_orders = True
 
     async def asyncSetUp(self):
@@ -98,7 +87,7 @@ class DuplicateTests(TwoSourceCase):
         self.assertEqual(result['skipped'], 1)
         counts = await self.counts()
         self.assertEqual(counts['sales'], 1)
-        self.assertEqual(await self.revenue(), first)       # revenue not doubled
+        self.assertEqual(await self.revenue(), first)
         link = await self.pool.fetchrow(
             """select reason, reference_id, status, details from pos_conflicts
                where org_id=$1 and reason='cross_source_duplicate_linked'""", self.org)
@@ -106,7 +95,6 @@ class DuplicateTests(TwoSourceCase):
         self.assertEqual(link['status'], 'resolved')
         sale_id = await self.pool.fetchval('select id from sales where org_id=$1', self.org)
         self.assertEqual(link['reference_id'], str(sale_id))
-        # The duplicate is accounted for, pointing at the sale that does exist.
         self.assertEqual(str(await self.pool.fetchval(
             """select internal_id from pos_source_records
                where org_id=$1 and external_id='till-1'""", self.org)), str(sale_id))
@@ -123,7 +111,7 @@ class DuplicateTests(TwoSourceCase):
             await self.apply(self.till, [sale_event('till-1', store=TILL_STORE)])
         counts = await self.counts()
         self.assertEqual(counts['sales'], 1)
-        self.assertEqual(counts['pos_sale_identity'], 2)    # one claim, two time buckets
+        self.assertEqual(counts['pos_sale_identity'], 2)
         self.assertEqual(await self.pool.fetchval(
             """select count(*) from pos_conflicts where org_id=$1
                and reason='cross_source_duplicate_linked'""", self.org), 1)
@@ -137,7 +125,6 @@ class DuplicateTests(TwoSourceCase):
                and reason='cross_source_duplicate_linked'""", self.org), 0)
 
     async def test_a_link_pointing_at_a_sale_that_is_gone_does_not_swallow_the_order(self):
-        """If the first sale were removed, the second is a real sale, not a ghost."""
         await self.apply(self.online, [sale_event('woo-1', store=WOO_STORE)])
         await self.pool.execute('delete from sale_items where org_id=$1', self.org)
         await self.pool.execute('delete from sales where org_id=$1', self.org)
@@ -167,7 +154,7 @@ class SeparateSalesTests(TwoSourceCase):
                where org_id=$1 and reason='possible_cross_source_duplicate'""", self.org)
         self.assertIsNotNone(row)
         self.assertEqual((row['kind'], row['status']), ('sale', 'open'))
-        self.assertEqual((await self.counts())['sales'], 2)      # nothing merged
+        self.assertEqual((await self.counts())['sales'], 2)
 
     async def test_an_hour_apart_is_not_even_a_near_match(self):
         await self.apply(self.online, [sale_event('woo-1', store=WOO_STORE)])
@@ -187,8 +174,6 @@ class SeparateSalesTests(TwoSourceCase):
 
 
 class PolicyOffTests(TwoSourceCase):
-    """The default. Nothing is matched, nothing is flagged, both sales stand."""
-
     shares_orders = False
 
     async def test_deduplication_is_off_unless_the_owner_turns_it_on(self):
@@ -225,7 +210,6 @@ class TenantIsolationTests(TwoSourceCase):
                 'select * from pos_connections where id=$1', other_conn)),
             [sale_event('woo-1', store='https://theirs.example.test')], audit='pos.test')
 
-        # Identical evidence, different business: a real sale each, no link.
         self.assertEqual(await self.pool.fetchval(
             'select count(*) from sales where org_id=$1', other_org), 1)
         self.assertEqual((await self.counts())['sales'], 1)
@@ -244,8 +228,6 @@ class TenantIsolationTests(TwoSourceCase):
 
 
 class InventoryAuthorityTests(TwoSourceCase):
-    """T4.2 — one source owns a branch's stock; the rest are observers."""
-
     shares_orders = False
 
     def balance(self, qty='40'):
@@ -276,7 +258,7 @@ class InventoryAuthorityTests(TwoSourceCase):
         ev = self._balance_for(WOO_STORE)
         ev.payload.delta = Decimal('7')
         await self.apply(self.online, [ev])
-        self.assertEqual(await self.stock(), Decimal('100.000'))        # untouched
+        self.assertEqual(await self.stock(), Decimal('100.000'))
 
         observed = await self.pool.fetchrow(
             """select quantity, connection_id from pos_inventory_observed
@@ -295,7 +277,6 @@ class InventoryAuthorityTests(TwoSourceCase):
         await self.declare(self.till)
         await self.apply(self.online, [sale_event('woo-1', store=WOO_STORE)])
         self.assertEqual(await self.stock(), Decimal('100.000'))
-        # The sale is recorded in full all the same: revenue is never withheld.
         self.assertEqual(await self.revenue(), Decimal('18.000'))
 
     async def test_a_sale_from_the_authority_moves_the_stock(self):
@@ -313,7 +294,6 @@ class InventoryAuthorityTests(TwoSourceCase):
         self.assertEqual(str(rows[0]['connection_id']), str(self.online))
 
     async def test_an_observed_balance_never_reaches_a_report(self):
-        """Nothing joins pos_inventory_observed to stock, value or profit."""
         await self.declare(self.till)
         ev = self._balance_for(WOO_STORE)
         ev.payload.delta = Decimal('7')
@@ -324,8 +304,6 @@ class InventoryAuthorityTests(TwoSourceCase):
 
 
 class CostPolicyTests(TwoSourceCase):
-    """The approved cost_known policy, against the real tables."""
-
     shares_orders = False
 
     async def test_a_sale_whose_source_keeps_no_cost_is_recorded_as_unknown(self):
@@ -336,10 +314,9 @@ class CostPolicyTests(TwoSourceCase):
             'select unit_cost, cost_known, line_total from sale_items where org_id=$1', self.org)
         self.assertFalse(row['cost_known'])
         self.assertEqual(row['unit_cost'], Decimal('0.000'))
-        self.assertEqual(row['line_total'], Decimal('18.000'))      # revenue intact
+        self.assertEqual(row['line_total'], Decimal('18.000'))
 
     async def test_an_unknown_cost_never_overwrites_the_product_cost(self):
-        """Rule: a source that keeps no cost must not say the cost is zero."""
         ev = sale_event('woo-1', store=WOO_STORE, lines=[line(cost='0', cost_known=False)])
         await self.apply(self.online, [ev])
         self.assertEqual(await self.pool.fetchval(
@@ -352,19 +329,6 @@ class CostPolicyTests(TwoSourceCase):
         self.assertTrue(row['cost_known'])
         self.assertEqual(row['unit_cost'], Decimal('4.000'))
 
-    async def test_reports_count_an_unknown_cost_as_missing(self):
-        from app.services.reports import queries
-        await self.apply(self.online, [sale_event('woo-1', store=WOO_STORE,
-                                                  lines=[line(cost='0', cost_known=False)])])
-        await self.apply(self.till, [sale_event('till-1', store=TILL_STORE,
-                                                when=WHEN + dt.timedelta(hours=3),
-                                                email='b@example.com', phone=None)])
-        start, end = WHEN.date(), WHEN.date()
-        missing = await queries.missing_cost(str(self.org), start, end)
-        self.assertEqual(missing['lines_without_cost'], 1)
-        self.assertEqual(missing['total_lines'], 2)
-        self.assertEqual(missing['revenue_without_cost'], Decimal('18.000'))
-
     async def test_the_dashboard_says_profit_is_incomplete(self):
         from app.services import insights
         await self.apply(self.online, [sale_event('woo-1', store=WOO_STORE,
@@ -373,7 +337,7 @@ class CostPolicyTests(TwoSourceCase):
         self.assertTrue(head['profit_incomplete'])
         self.assertEqual(head['lines_without_cost'], 1)
         self.assertEqual(head['cost_coverage_pct'], 0.0)
-        self.assertEqual(head['revenue'], Decimal('18.000'))        # sales still reported
+        self.assertEqual(head['revenue'], Decimal('18.000'))
 
     async def test_a_sale_with_every_cost_known_is_not_called_incomplete(self):
         from app.services import insights
@@ -384,8 +348,6 @@ class CostPolicyTests(TwoSourceCase):
 
 
 class ExcelProtectionTests(TwoSourceCase):
-    """T4.3's guarantees, re-checked under the new paths."""
-
     async def test_an_excel_owned_sale_is_never_claimed_as_a_duplicate(self):
         sale_id = await self.pool.fetchval(
             """insert into sales(org_id,branch_id,invoice_number,sold_at,subtotal,discount,tax,total,
@@ -398,12 +360,10 @@ class ExcelProtectionTests(TwoSourceCase):
                values($1,$2,$3,2,9,0,18,4)""", self.org, sale_id, self.product)
 
         await self.apply(self.online, [sale_event('woo-1', store=WOO_STORE)])
-        # The file's sale is untouched and still has no owning connection.
         self.assertIsNone(await self.pool.fetchval(
             'select pos_connection_id from sales where id=$1', sale_id))
         self.assertEqual(await self.pool.fetchval(
             'select total from sales where id=$1', sale_id), Decimal('18.000'))
-        # And the online order is its own sale: it was never merged into the file's.
         self.assertEqual((await self.counts())['sales'], 2)
 
     async def test_a_historical_unit_cost_is_never_recomputed(self):

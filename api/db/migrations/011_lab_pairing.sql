@@ -1,6 +1,3 @@
--- Additive credential registry for paired Lab shops only. Existing connections
--- and data are unchanged. Review/apply separately; never run automatically.
--- One shop has one organization, including after connection disconnect/purge.
 CREATE TABLE IF NOT EXISTS pos_lab_bindings (
   shop_id text PRIMARY KEY CHECK (shop_id ~ '^[a-z0-9][a-z0-9-]{0,63}$'),
   org_id uuid NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,

@@ -1,28 +1,30 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "@/lib/router";
-import { useLocale, useTx } from "@/i18n";
-import { useApiQuery } from "@/lib/useApi";
-import { date, num } from "@/lib/format";
-import { AskIdrak, Chip, ErrorBox, Money, N, Section, Table, useName, type Col } from "@/components/app/kit";
+import { useTx } from "@/i18n";
+import { usePagedQuery } from "@/lib/usePaged";
+import { num } from "@/lib/format";
+import { ErrorBox, Money, N, Pager, Section, Stat, StatSkeleton, Table, useName, type Col } from "@/components/app/kit";
+import { ScreenFilters } from "@/components/app/ScreenFilters";
 import { useSession } from "@/components/app/session";
-import { Badge, Select } from "@/components/ui";
-import { qs, SearchBox, useDebounced, useHref, useQueryParams } from "@/components/workspace/common";
+import { Badge } from "@/components/ui";
+import { SearchBox, useDebounced, useHref, useQueryParams } from "@/components/workspace/common";
 import { productFlags, type ProductRow } from "@/components/workspace/products";
 
-export type ProductsResp = { items: ProductRow[]; categories: { id: string; name: string; name_ar: string | null }[] };
+type ProductsResp = {
+  items: ProductRow[]; total: number; categories: { id: string; name: string; name_ar: string | null }[];
+  counts: Record<string, number>; shelf?: { value: number; stuck: number; untracked: number; uncosted: number };
+};
 
 const FILTERS = [
-  { v: "below_cost", en: "Selling below cost", ar: "عم ينباع تحت الكلفة", id: "filter-below-cost" },
-  { v: "low_stock", en: "Low stock", ar: "المخزون قليل", id: "filter-low-stock" },
-  { v: "dead", en: "Dead stock", ar: "بضاعة واقفة", id: "filter-dead" },
-  { v: "expiring", en: "Expiring in 14 days", ar: "بتنتهي خلال 14 يوم", id: "filter-expiring" },
+  { v: "below_cost", en: "Selling below cost", ar: "عم ينباع تحت الكلفة" },
+  { v: "low_stock", en: "Low stock", ar: "المخزون قليل" },
+  { v: "dead", en: "Dead stock", ar: "بضاعة واقفة" },
+  { v: "expiring", en: "Expiring in 14 days", ar: "بتنتهي خلال 14 يوم" },
 ] as const;
 
-/** The product catalogue: what you sell, at what price, and what it earns. */
 export default function ProductsTab() {
   const tx = useTx();
-  const locale = useLocale();
   const name = useName();
   const href = useHref();
   const router = useRouter();
@@ -35,43 +37,49 @@ export default function ProductsTab() {
   const [search, setSearch] = useState("");
   const q = useDebounced(search.trim(), 300);
 
-  const { data, error, refetch, isFetching } = useApiQuery<ProductsResp>(`/ws/products${qs({ q, category_id: category, filter })}`, { placeholderData: (p) => p });
-  const all = useApiQuery<ProductsResp>("/ws/products");
-  const counts = useMemo(() => {
-    const c = { below_cost: 0, low_stock: 0, dead: 0 } as Record<string, number>;
-    for (const p of all.data?.items || []) {
-      const f = productFlags(p);
-      if (f.belowCost) c.below_cost++;
-      if (f.lowStock) c.low_stock++;
-      if (f.dead) c.dead++;
-    }
-    return c;
-  }, [all.data]);
-  const cats = data?.categories || all.data?.categories || [];
+  const { data, error, refetch, isFetching, paging } = usePagedQuery<ProductsResp>("/ws/products", { q, category_id: category, filter });
+  const shelf = data?.shelf;
+  const cover = (p: ProductRow) => (p.stock_known === false || p.sold30 <= 0 ? null : p.stock / (p.sold30 / 30));
+  const cats = data?.categories || [];
 
   const cols: Col<ProductRow>[] = [
     {
       key: "name", label: tx("Product", "الصنف"), render: (p) => (
-        <div className="min-w-[220px]">
+        <div className="min-w-[170px]">
           <span className="font-medium text-ink">{name(p.name, p.name_ar)}</span>
-          <span className="num block text-[11.5px] text-ink-3">{[p.sku, p.brand, p.size].filter(Boolean).join(" · ")}</span>
+          <span className="num block text-[11.5px] text-ink-3">{[p.category && name(p.category, p.category_ar), p.sku].filter(Boolean).join(" · ")}</span>
+          <Flags p={p} />
         </div>
       ),
     },
-    { key: "category", label: tx("Category", "الفئة"), render: (p) => <span className="whitespace-nowrap text-ink-2">{name(p.category, p.category_ar)}</span> },
     {
-      key: "stock", label: tx("Stock", "المخزون"), align: "end", render: (p) => p.stock_known === false ? (
+      key: "stock", label: tx("Stock", "المخزون"), render: (p) => p.stock_known === false ? (
         <span className="text-ink-3">—<span className="block text-[11px]">{tx("not tracked", "ما في جرد")}</span></span>
       ) : (
         <span className={productFlags(p).lowStock ? "font-medium text-danger" : ""}><N v={p.stock} /><span className="num block text-[11px] text-ink-3">{tx("reorder at", "اطلب عند")} {num(p.reorder_level)}</span></span>
       ),
     },
-    { key: "sold30", label: tx("Sold 30d", "مبيع 30 يوم"), align: "end", render: (p) => <N v={p.sold30} /> },
-    { key: "revenue30", label: tx("Net sales 30d", "صافي مبيعات 30 يوم"), align: "end", render: (p) => <Money v={p.revenue30} /> },
-    !finance ? { key: "price", label: tx("Price", "السعر"), align: "end", render: (p) => <Money v={p.price} /> }
-    : { key: "price", label: tx("Price / cost", "السعر / الكلفة"), align: "end", render: (p) => <span className="whitespace-nowrap"><Money v={p.price} /><span className="block text-[11.5px] text-ink-3">{p.cost ? <Money v={p.cost} /> : tx("no cost", "بلا تكلفة")}</span></span> },
+    {
+      key: "cover", label: tx("Lasts", "بيكفي"), render: (p) => {
+        const c = cover(p);
+        if (c === null) return <span className="text-ink-3">—</span>;
+        return <span className={`whitespace-nowrap ${c < 7 ? "font-medium text-danger" : c < 14 ? "text-[#8a5d0e]" : ""}`}><N v={c} /> {tx("days", "يوم")}</span>;
+      },
+    },
     ...(!finance ? [] : [{
-      key: "margin", label: tx("Margin", "الهامش"), align: "end" as const, render: (p: ProductRow) => productFlags(p).suspectCost ? (
+      key: "value", label: tx("Stock value", "قيمة المخزون"), className: "hidden xl:table-cell",
+      render: (p: ProductRow) => p.stock_known === false ? <span className="text-ink-3">—</span>
+        : p.cost_known === false ? <span className="text-[12px] text-ink-3">{tx("no cost", "بلا تكلفة")}</span> : <Money v={Math.max(0, p.stock) * p.cost} />,
+    }]),
+    {
+      key: "sold30", label: tx("Sold 30 days", "مبيع 30 يوم"), render: (p) => (
+        <span className="whitespace-nowrap"><N v={p.sold30} /><span className="block text-[11.5px] text-ink-3"><Money v={p.revenue30} /></span></span>
+      ),
+    },
+    !finance ? { key: "price", label: tx("Price", "السعر"), render: (p) => <Money v={p.price} /> }
+    : { key: "price", label: tx("Price / cost", "السعر / الكلفة"), render: (p) => <span className="whitespace-nowrap"><Money v={p.price} /><span className="block text-[11.5px] text-ink-3">{p.cost ? <Money v={p.cost} /> : tx("no cost", "بلا تكلفة")}</span></span> },
+    ...(!finance ? [] : [{
+      key: "margin", label: tx("Margin", "الهامش"), render: (p: ProductRow) => productFlags(p).suspectCost ? (
         <span className="whitespace-nowrap text-[12px] font-medium text-[#8a5d0e]"
           title={tx("The cost is far above the price: usually fils read as dinars, or a carton cost on one unit.",
                     "الكلفة أعلى بكثير من السعر: غالباً فلس انقرأ دينار، أو كلفة كرتونة على حبة وحدة.")}>
@@ -88,56 +96,35 @@ export default function ProductsTab() {
         </span>
       ),
     }]),
-    { key: "next_expiry", label: tx("Next expiry", "أقرب انتهاء"), render: (p) => p.next_expiry ? <span className="num whitespace-nowrap">{date(p.next_expiry, locale)}</span> : <span className="text-ink-3">—</span> },
-    {
-      key: "flags", label: "", render: (p) => {
-        const f = productFlags(p);
-        return (
-          <div className="flex flex-wrap gap-1">
-            {f.suspectCost ? <Badge tone="saffron">{tx("Check cost", "راجع الكلفة")}</Badge>
-              : f.belowCost && <Badge tone="danger">{tx("Below cost", "تحت الكلفة")}</Badge>}
-            {f.lowStock && <Badge tone="terra">{tx("Low", "قليل")}</Badge>}
-            {f.dead && <Badge tone="neutral">{tx("Not moving", "واقف")}</Badge>}
-            {f.expiring && <Badge tone="saffron">{f.expDays !== null && f.expDays < 0 ? tx("Expired", "منتهي") : tx(`${f.expDays}d left`, `باقي ${f.expDays} يوم`)}</Badge>}
-          </div>
-        );
-      },
-    },
   ];
 
   const active = FILTERS.find((f) => f.v === filter);
-  const ask = active?.v === "below_cost"
-    ? tx("Which products am I selling below cost, and what price should each be?", "شو الأصناف اللي عم أبيعها تحت الكلفة، وقديش لازم يكون سعر كل واحد؟")
-    : active?.v === "dead"
-      ? tx("How much cash is stuck in dead stock and what should I do with it?", "قديش مصاري واقفة ببضاعة ما بتتحرك، وشو أعمل فيها؟")
-      : active?.v === "expiring"
-        ? tx("Which items expire soon and how can I sell them before they do?", "شو الأصناف اللي قرّبت تنتهي، وكيف أبيعها قبل ما تخرب؟")
-        : tx("Which products should I reorder this week?", "شو الأصناف اللي لازم أطلبها هالأسبوع؟");
-
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-center gap-2.5">
-        <SearchBox id="product-search" value={search} onChange={setSearch} placeholder={tx("Name, SKU or barcode…", "الاسم، الرمز أو الباركود…")} />
-        <Select value={category} onChange={(e) => set({ category: e.target.value })} aria-label={tx("Category", "الفئة")}>
-          <option value="">{tx("All categories", "كل الفئات")}</option>
-          {cats.map((c) => <option key={c.id} value={c.id}>{name(c.name, c.name_ar)}</option>)}
-        </Select>
-        <AskIdrak q={ask} min="accountant" className="ms-auto" />
-      </div>
-      <div className="mb-5 flex flex-wrap gap-2">
-        <Chip active={!filter} onClick={() => set({ filter: null })}>{tx("All products", "كل الأصناف")}</Chip>
-        {filters.map((f) => (
-          <Chip key={f.v} id={f.id} active={filter === f.v} onClick={() => set({ filter: filter === f.v ? null : f.v })}
-            count={f.v === "expiring" ? (filter === f.v ? data?.items.length : undefined) : all.data ? counts[f.v] : undefined}>
-            {tx(f.en, f.ar)}
-          </Chip>
-        ))}
-      </div>
+      {finance && (
+        <div className="mb-5 grid gap-3 sm:grid-cols-2">
+          {shelf ? (
+            <>
+              <Stat tone="terra" label={tx("Stock value at cost", "قيمة المخزون بالكلفة")} value={<Money v={shelf.value} compact />}
+                hint={shelf.untracked || shelf.uncosted ? [
+                  shelf.untracked ? tx(`${num(shelf.untracked)} with no stock count`, `${num(shelf.untracked)} بدون جرد`) : "",
+                  shelf.uncosted ? tx(`${num(shelf.uncosted)} with no cost, left out`, `${num(shelf.uncosted)} بلا تكلفة ومش محسوبة`) : "",
+                ].filter(Boolean).join(" · ") : undefined} />
+              <Stat label={tx("Stuck in items that aren't selling", "واقفة ببضاعة ما عم تنباع")} value={<Money v={shelf.stuck} compact />} />
+            </>
+          ) : [0, 1].map((i) => <StatSkeleton key={i} />)}
+        </div>
+      )}
+      <ScreenFilters values={{ filter, category }} onApply={set} fields={[
+        { key: "filter", label: tx("Show", "اعرض"), options: [{ value: "", label: tx("All products", "كل الأصناف") }, ...filters.map((f) => ({ value: f.v, label: tx(f.en, f.ar), count: data?.counts[f.v] }))] },
+        { key: "category", label: tx("Category", "الفئة"), options: [{ value: "", label: tx("All categories", "كل الفئات") }, ...cats.map((c) => ({ value: c.id, label: name(c.name, c.name_ar) }))] },
+      ]} />
+      <div className="mb-4"><SearchBox id="product-search" value={search} onChange={setSearch} placeholder={tx("Name, SKU or barcode…", "الاسم، الرمز أو الباركود…")} /></div>
 
       {error ? <ErrorBox error={error} retry={refetch} /> : (
         <Section
           title={active ? tx(active.en, active.ar) : tx("All products", "كل الأصناف")}
-          subtitle={data ? tx(`${num(data.items.length)} products · sorted by net sales in the last 30 days`, `${num(data.items.length)} صنف · مرتّبة حسب صافي مبيعات آخر 30 يوم`) : " "}
+          subtitle={data ? tx(`${num(data.total)} products`, `${num(data.total)} صنف`) : " "}
           action={isFetching && data ? <span className="text-[12px] text-ink-3">{tx("Updating…", "عم نحدّث…")}</span> : undefined}
           bodyClass="p-0"
         >
@@ -148,10 +135,26 @@ export default function ProductsTab() {
             onRow={(p) => router.push(href(`/app/products/${p.id}`))}
             empty={filter || q || category
               ? tx("Nothing here — that's good news, or try another filter.", "ما في إشي هون — يا إما خبر حلو، يا جرّب فلتر ثاني.")
-              : tx("No products yet. Upload your product list from the Data hub.", "لسا ما في أصناف. ارفع قائمة الأصناف من صفحة البيانات.")}
+              : tx("No products yet. Upload your product list from Data.", "لسا ما في أصناف. ارفع قائمة الأصناف من صفحة البيانات.")}
           />
+          <Pager {...paging} />
         </Section>
       )}
     </div>
+  );
+}
+
+function Flags({ p }: { p: ProductRow }) {
+  const tx = useTx();
+  const f = productFlags(p);
+  if (!f.suspectCost && !f.belowCost && !f.lowStock && !f.dead && !f.expiring) return null;
+  return (
+    <span className="mt-1.5 flex flex-wrap gap-1">
+      {f.suspectCost ? <Badge tone="saffron">{tx("Check cost", "راجع الكلفة")}</Badge>
+        : f.belowCost && <Badge tone="danger">{tx("Below cost", "تحت الكلفة")}</Badge>}
+      {f.lowStock && <Badge tone="terra">{tx("Low", "قليل")}</Badge>}
+      {f.dead && <Badge tone="neutral">{tx("Not moving", "واقف")}</Badge>}
+      {f.expiring && <Badge tone="saffron">{f.expDays !== null && f.expDays < 0 ? tx("Expired", "منتهي") : tx(`${f.expDays}d left`, `باقي ${f.expDays} يوم`)}</Badge>}
+    </span>
   );
 }

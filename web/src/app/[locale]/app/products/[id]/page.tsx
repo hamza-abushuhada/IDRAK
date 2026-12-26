@@ -6,18 +6,16 @@ import { useLocale, useTx } from "@/i18n";
 import { useApiMutation, useApiQuery } from "@/lib/useApi";
 import { date, num } from "@/lib/format";
 import Chart, { axisStyle, PALETTE } from "@/components/app/Chart";
-import { AskIdrak, ErrorBox, LinkCell, Money, N, PageHeader, Section, Stat, useName } from "@/components/app/kit";
+import { ErrorBox, LinkCell, Money, N, PageHeader, Section, Stat, useName } from "@/components/app/kit";
 import { useSession } from "@/components/app/session";
 import { Badge, Button, Empty, Input, Label, ProgressBar } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import { BackLink, DetailSkeleton, RoleNote, useHref } from "@/components/workspace/common";
 import { daysUntil, listMargin, priceBeforeTax } from "@/components/workspace/products";
-import Simulator from "@/components/insights/Simulator";
 import type { ForecastBasis } from "@/components/insights/types";
 import { forecastGap } from "@/components/insights/common";
 
 type Product = {
-  // The 30 days the product list counts too, so both pages say the same.
   sold30: number; revenue30: number; profit30: number | null; margin30: number | null; cost_known: boolean;
   window: { start: string; end: string; days: number };
   id: string; sku: string | null; barcode: string | null; name: string; name_ar: string | null; brand: string | null; unit: string | null; size: string | null;
@@ -44,7 +42,6 @@ export default function ProductDetail() {
   const { can } = useSession();
   const editable = can("manager");
   const { data: p, error, refetch } = useApiQuery<Product>(`/ws/products/${id}`);
-  // A cashier is sent this product without its cost, supplier, forecast or learned names.
   const finance = can("accountant") && !!p?.aliases;
 
   const [price, setPrice] = useState("");
@@ -66,7 +63,6 @@ export default function ProductDetail() {
   const pNum = Number(price), cNum = Number(cost), rNum = Number(reorder);
   const valid = price !== "" && cost !== "" && reorder !== "" && pNum >= 0 && cNum >= 0 && Number.isInteger(rNum) && rNum >= 0;
   const dirty = !!p && (pNum !== p.price || cNum !== p.cost || rNum !== p.reorder_level);
-  // A cost of zero means nobody entered one, so there is no margin to show.
   const newMargin = listMargin(pNum, cNum, p?.tax_rate);
   const oldMargin = p ? listMargin(p.price, p.cost, p.tax_rate) : null;
   const unitProfit = priceBeforeTax(pNum, p?.tax_rate) - cNum;
@@ -137,17 +133,12 @@ export default function ProductDetail() {
   return (
     <div>
       <BackLink href={href("/app/products")}>{tx("All products", "كل الأصناف")}</BackLink>
-      <PageHeader
-        eyebrow={<>{name(p.category, p.category_ar)}{p.sku && <> <span className="num ms-1 normal-case tracking-normal text-ink-3">{p.sku}</span></>}</>}
-        title={name(p.name, p.name_ar)}
-        subtitle={<>
-          {[p.brand, p.size].filter(Boolean).join(" · ")}
-          {p.supplier && <>{(p.brand || p.size) && " · "}{tx("Supplier", "المورد")}: {p.supplier_id ? <LinkCell href={href(`/app/suppliers/${p.supplier_id}`)}>{p.supplier}</LinkCell> : p.supplier}</>}
-          {p.is_perishable && <Badge tone="saffron" className="ms-2">{tx("Perishable", "بيخرب")}</Badge>}
-          {!p.is_active && <Badge className="ms-2">{tx("Inactive", "موقوف")}</Badge>}
-        </>}
-        actions={<AskIdrak min="accountant" q={tx(`Is the price of ${p.name} right? What would happen if I changed it?`, `هل سعر ${p.name_ar || p.name} مزبوط؟ شو بصير لو غيّرته؟`)} />}
-      />
+      <PageHeader title={name(p.name, p.name_ar)} meta={<span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span>{[p.category && name(p.category, p.category_ar), p.sku, p.brand, p.size].filter(Boolean).join(" · ")}</span>
+        {p.supplier && (p.supplier_id && finance ? <LinkCell href={href(`/app/suppliers/${p.supplier_id}`)}>{p.supplier}</LinkCell> : <span>{p.supplier}</span>)}
+        {p.is_perishable && <Badge tone="saffron">{tx("Perishable", "بيخرب")}</Badge>}
+        {!p.is_active && <Badge>{tx("Inactive", "موقوف")}</Badge>}
+      </span>} />
 
       <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Stat label={tx("In stock (all branches)", "المخزون (كل الفروع)")} value={<N v={totalStock} />} hint={daysCover !== null ? tx(`≈ ${num(daysCover)} days of sales`, `بيكفي تقريباً ${num(daysCover)} يوم`) : undefined} tone={totalStock <= p.reorder_level ? "terra" : undefined} />
@@ -159,7 +150,7 @@ export default function ProductDetail() {
       </div>
 
       <div className="grid gap-5 lg:grid-cols-3">
-        <Section title={tx("Price & stock rules", "السعر وقواعد المخزون")} subtitle={tx("Changes apply to new sales and reorder suggestions.", "التغيير بيأثّر عالمبيعات الجاية واقتراحات الطلب.")}>
+        <Section title={tx("Price & stock rules", "السعر وقواعد المخزون")}>
           <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (valid && dirty && editable) save.mutate({ price: pNum, cost: cNum, reorder_level: rNum }); }}>
             <div data-basira="price-field">
               <Label>{tx("Selling price (JD, incl. tax)", "سعر البيع (د.أ، شامل الضريبة)")}</Label>
@@ -241,20 +232,7 @@ export default function ProductDetail() {
           ) : <p className="px-5 py-6 text-center text-[13px] text-ink-3">{p.is_perishable ? tx("No batches with stock left.", "ما في دفعات فيها مخزون.") : tx("This product doesn't expire.", "هالصنف ما إله تاريخ انتهاء.")}</p>}
         </Section>
 
-        {/* The price simulator, pinned to this product. It used to be its own
-            screen with a product picker; here the product is already chosen, so
-            the question it answers ("what would changing this price do?") sits
-            next to the price you would change. Same POST /insights/simulate. */}
-        {finance && <div className="min-w-0 lg:col-span-3">
-          <h2 className="mb-1 font-serif text-[20px] text-ink">{tx("Try a price change before you make it", "جرّب تغيير السعر قبل ما تعمله")}</h2>
-          <p className="mb-4 max-w-2xl text-[13.5px] text-ink-2">
-            {tx("What a price rise, a change in supplier cost or a discount would do to a month of this product's sales and profit.",
-              "شو بيصير بمبيعات وربح هالصنف لشهر لو رفعت السعر، أو تغيّرت تكلفة المورد، أو عملت خصم.")}
-          </p>
-          <Simulator fixedProduct={{ id: p.id, name: name(p.name, p.name_ar) }} />
-        </div>}
-
-        {finance && <Section className="lg:col-span-2" title={tx("Names Idrak has learned", "الأسماء اللي تعلّمها إدراك")} subtitle={tx("Spellings from your files that map to this product — used when cleaning new uploads.", "طرق كتابة من ملفاتك بتنربط بهالصنف — بنستعملها لما ننظّف الملفات الجديدة.")}>
+        {finance && <Section className="lg:col-span-2" title={tx("Names Idrak has learned", "الأسماء اللي تعلّمها إدراك")}>
           {p.aliases.length ? (
             <div className="flex flex-wrap gap-2">
               {p.aliases.map((a) => (

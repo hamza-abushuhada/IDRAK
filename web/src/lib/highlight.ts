@@ -34,7 +34,3 @@ export function highlight(target: string, message?: string, timeoutMs = 6000) {
   };
   tryFind();
 }
-
-export function visibleElements(): string[] {
-  return Array.from(document.querySelectorAll<HTMLElement>("[data-basira]")).map((e) => e.dataset.basira!).filter(Boolean).slice(0, 60);
-}

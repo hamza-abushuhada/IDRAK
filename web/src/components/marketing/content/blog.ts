@@ -5,7 +5,7 @@ export type Block =
   | { t: "note"; text: string }
   | { t: "quote"; text: string };
 
-export type Article = {
+type Article = {
   slug: string;
   date: string;
   minutes: number;

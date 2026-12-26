@@ -28,11 +28,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "api"))
-import asyncpg  # noqa: E402
+import asyncpg
 
-from app.config import settings  # noqa: E402
+from app.config import settings
 
-# Parents before children: the order rows go back in. They come out in reverse.
 ORDER = ["branches", "sales", "sale_items", "pos_sale_payments", "pos_sale_identity",
          "pos_source_records", "pos_entity_map", "inventory_levels", "pos_inventory_observed",
          "pos_inventory_authority"]

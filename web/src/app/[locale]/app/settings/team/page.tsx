@@ -3,8 +3,9 @@ import { useState } from "react";
 import { Check, Copy, Mail, Trash2, X } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { useApiMutation, useApiQuery } from "@/lib/useApi";
+import { usePagedRows } from "@/lib/usePaged";
 import { date } from "@/lib/format";
-import { AskIdrak, ErrorBox, PageHeader, Section, Table, type Col } from "@/components/app/kit";
+import { ErrorBox, PageHeader, Pager, Section, Table, type Col } from "@/components/app/kit";
 import { useSession, type Role } from "@/components/app/session";
 import { Badge, Button, Field, Input, Select } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
@@ -24,6 +25,8 @@ export default function TeamPage() {
   const { me, can } = useSession();
   const owner = can("owner");
   const { data, error, refetch } = useApiQuery<TeamResp>("/team");
+  const members = usePagedRows(data?.members);
+  const invites = usePagedRows(data?.invites, { size: 10 });
 
   const changeRole = useApiMutation<{ id: string; role: Role }>("PATCH", (b) => `/team/${b.id}`, {
     invalidate: ["/team"], errorTitle: tx("Couldn't change the role", "ما قدرنا نغيّر الصلاحية"),
@@ -62,9 +65,9 @@ export default function TeamPage() {
         );
       },
     },
-    { key: "created_at", label: tx("Joined", "انضم"), render: (m) => <span className="num whitespace-nowrap text-ink-2">{date(m.created_at, locale)}</span> },
+    { key: "created_at", className: "hidden xl:table-cell", label: tx("Joined", "انضم"), render: (m) => <span className="num whitespace-nowrap text-ink-2">{date(m.created_at, locale)}</span> },
     {
-      key: "actions", label: "", align: "end", render: (m) => {
+      key: "actions", label: "", render: (m) => {
         const self = m.email === me?.email;
         const lastOwner = m.role === "owner" && owners <= 1;
         if (!owner || self) return null;
@@ -80,25 +83,21 @@ export default function TeamPage() {
 
   return (
     <div>
-      <PageHeader
-        eyebrow={tx("Admin · Settings", "الإدارة · الإعدادات")}
-        title={tx("Team", "الفريق")}
-        subtitle={tx("Invite the people you work with and choose what each can do.", "ادعِ الناس اللي بتشتغل معهم واختار شو كل واحد بيقدر يعمل.")}
-        actions={<AskIdrak q={tx("What role should I give my branch supervisor?", "شو الصلاحية المناسبة لمشرف الفرع؟")} />}
-      />
+      <PageHeader title={tx("Settings", "الإعدادات")} />
       <SettingsNav />
 
       {error ? <ErrorBox error={error} retry={refetch} /> : (
         <div className="grid gap-5 lg:grid-cols-3">
           <div className="min-w-0 space-y-5 lg:col-span-2">
             <Section id="members-list" title={tx("Members", "الأعضاء")} subtitle={data ? tx(data.members.length === 1 ? "1 person" : `${data.members.length} people`, `عدد الأعضاء: ${data.members.length}`) : " "} bodyClass="p-0">
-              <Table<Member> rows={data?.members} cols={cols} empty={tx("Just you so far.", "لحد هلّق إنت بس.")} />
+              <Table<Member> rows={members.page} cols={cols} empty={tx("Just you so far.", "لحد هلّق إنت بس.")} />
+              <Pager {...members.paging} />
             </Section>
 
             {!!data?.invites.length && (
               <Section title={tx("Pending invitations", "دعوات بالانتظار")} bodyClass="p-0">
                 <ul className="divide-y divide-line/60">
-                  {data.invites.map((i) => (
+                  {invites.page?.map((i) => (
                     <li key={i.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
                       <div className="min-w-0">
                         <p className="flex items-center gap-2 text-[14px] text-ink"><Mail size={14} className="text-ink-3" /><span dir="ltr">{i.email}</span><Badge tone={ROLE_TONE[i.role]}>{roleLabel(i.role)}</Badge></p>
@@ -110,12 +109,13 @@ export default function TeamPage() {
                     </li>
                   ))}
                 </ul>
+                <Pager {...invites.paging} />
               </Section>
             )}
 
             <Section title={tx("What each role can do", "شو بتقدر تعمل كل صلاحية")} bodyClass="p-0">
               <div className="overflow-x-auto">
-                <table className="w-full text-[13.5px]">
+                <table className="idrak-cells w-full text-[13.5px]">
                   <tbody>
                     {ROLES.map((r) => (
                       <tr key={r.v} className="border-b border-line/60 last:border-0">
@@ -159,7 +159,7 @@ function InviteForm({ owner }: { owner: boolean }) {
   const valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 
   return (
-    <Section id="invite-form" title={tx("Invite someone", "ادعِ حدا")} subtitle={tx("They'll get a link to join this business.", "رح يوصله رابط لينضم لهالمشروع.")}>
+    <Section id="invite-form" title={tx("Invite someone", "ادعِ حدا")}>
       {!owner ? (
         <RoleNote>{tx("Only the owner can invite people or change roles.", "بس المالك بيقدر يدعي ناس أو يغيّر الصلاحيات.")}</RoleNote>
       ) : (

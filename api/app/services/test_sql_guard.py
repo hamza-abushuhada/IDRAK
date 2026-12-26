@@ -1,30 +1,14 @@
-"""Tests for sql_guard.validate — stdlib unittest only, no DB, no model, no deps.
-
-Run:  python -I -m unittest discover -s security-fixes -p 'test_*.py'
-  or: python -I security-fixes/api/app/services/test_sql_guard.py
-
-These are the regression cases the audit called for. The first class is the
-boundary: every string the old guard wrongly admitted must now be rejected.
-"""
-
-import os
-import sys
 import unittest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import sql_guard  # noqa: E402
-from sql_guard import SqlRejected, validate  # noqa: E402
+from app.services.sql_guard import SqlRejected, validate
 
 
 class TestRejectsTheAuditBypasses(unittest.TestCase):
-    """The strings the denylist let through. Each must now raise."""
-
     def test_set_config_bare(self):
         with self.assertRaises(SqlRejected):
             validate("select set_config('app.org_id','00000000-0000-0000-0000-000000000000',true)")
 
     def test_set_config_in_cte_joined_to_allowed_table(self):
-        # The working exploit shape: rebind and read co-located in one statement.
         with self.assertRaises(SqlRejected):
             validate("with x as (select set_config('app.org_id','0'::text,true)) "
                      "select * from v_sales, x")
@@ -34,7 +18,6 @@ class TestRejectsTheAuditBypasses(unittest.TestCase):
             validate("select current_setting('app.org_id')")
 
     def test_comma_join_smuggles_second_table(self):
-        # Old FROM/JOIN regex captured only the first identifier after FROM.
         with self.assertRaises(SqlRejected):
             validate("select * from v_sales, auth.users")
 
@@ -46,7 +29,6 @@ class TestRejectsTheAuditBypasses(unittest.TestCase):
                 validate(sql)
 
     def test_base_tables_no_longer_allowed(self):
-        # Allowlist narrowed to the five documented views.
         for t in ("sales", "customers", "employees", "purchases", "sale_items"):
             with self.subTest(table=t), self.assertRaises(SqlRejected):
                 validate(f"select count(*) from {t}")
@@ -75,8 +57,6 @@ class TestStillRejectsTheObviousBad(unittest.TestCase):
 
 
 class TestAdmitsLegitimateReporting(unittest.TestCase):
-    """The queries the assistant must still be able to run."""
-
     def test_simple_aggregate(self):
         validate("select sum(total) from v_sales where status='completed'")
 
@@ -107,8 +87,6 @@ class TestAdmitsLegitimateReporting(unittest.TestCase):
 
 
 class TestMappingMemoryStaysPrivate(unittest.TestCase):
-    """Migration 007's tables (votes from every org, per-org file memory) are never readable by the assistant."""
-
     def test_learning_tables_are_rejected(self):
         for sql in ("select * from mapping_votes",
                     "select header_key, count(*) from mapping_votes group by 1",

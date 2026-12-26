@@ -1,21 +1,3 @@
-"""Serve the Reports Centre from invented data, so it can be looked at.
-
-    cd api
-    python tools/report_preview_server.py            # http://127.0.0.1:8099
-
-Needs no database and reaches no organisation. It answers the centre's three
-routes by calling the REAL filter resolution, the REAL builders and the REAL
-renderers, with `samples.synthetic_business()` standing in for the query layer.
-That is enough to drive the web app against it and photograph the result in
-both languages, and to open a sample file straight from a browser.
-
-A development tool, and nothing else: it binds to loopback, serves one invented
-shop, and performs no authentication because there is nothing here to protect.
-The authenticated endpoints it stands in for are the ones in
-`app/routers/reports.py`, and their permission and isolation behaviour is
-covered by `app/routers/test_reports_integration.py` against a real database.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -23,13 +5,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import uvicorn                                                    # noqa: E402
-from fastapi import FastAPI, HTTPException, Response              # noqa: E402
-from fastapi.middleware.cors import CORSMiddleware                # noqa: E402
+import uvicorn
+from fastapi import FastAPI, HTTPException, Response
+from fastapi.middleware.cors import CORSMiddleware
 
-from app.services import reports as R                             # noqa: E402
-from app.services.reports import render_pdf, render_sheets        # noqa: E402
-from app.services.reports.samples import ORG, synthetic_business  # noqa: E402
+from app.services import reports as R
+from app.services.reports import render_pdf, render_sheets
+from app.services.reports.samples import ORG, synthetic_business
 
 PORT = 8099
 ORG_ID = "preview-org"
@@ -103,8 +85,6 @@ async def export(report_id: str, fmt: str, period: str = "last_30", compare: str
 
 
 def main() -> None:
-    # The branch ids above are invented, so the filter layer reads a branch back
-    # from this list instead of from a `branches` table it has no database for.
     from unittest import mock
 
     from app.services.reports import filters as F

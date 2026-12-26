@@ -1,11 +1,3 @@
-"""Cross-source sale fingerprints (T4.1) — pure, no database.
-
-The whole point of these tests is the direction the logic fails in. A wrong
-fingerprint hides a real sale, so every case here that is short of proof must
-produce **no** fingerprint, and the suite says so case by case rather than
-asserting that the happy path works.
-"""
-
 import datetime as dt
 import unittest
 from decimal import Decimal
@@ -31,7 +23,7 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(dedup.enabled(None))
         self.assertFalse(dedup.enabled({}))
         self.assertFalse(dedup.enabled({'shares_orders': False}))
-        self.assertFalse(dedup.enabled({'shares_orders': 'yes'}))   # only a real true counts
+        self.assertFalse(dedup.enabled({'shares_orders': 'yes'}))
         self.assertTrue(dedup.enabled({'shares_orders': True}))
 
 
@@ -55,7 +47,7 @@ class CrossReferenceTests(unittest.TestCase):
         b = dedup.fingerprints(sale(external_id='loy-999', customer_email=None,
                                     customer_phone=None, lines=[line(sku=None)]), cfg)
         self.assertEqual(a[0][1], dedup.STRONG_CROSS_REF)
-        self.assertEqual(a[0][0], b[0][0])      # the same order, whatever else differs
+        self.assertEqual(a[0][0], b[0][0])
 
 
 class ExactMatchTests(unittest.TestCase):
@@ -103,8 +95,6 @@ class ExactMatchTests(unittest.TestCase):
 
 
 class NotEnoughEvidenceTests(unittest.TestCase):
-    """Every way a sale can fail to be identifiable. All must produce nothing."""
-
     def test_a_walk_in_with_no_contact_is_never_matched(self):
         self.assertEqual(dedup.fingerprints(sale(customer_phone=None, customer_email=None)), [])
 
@@ -120,39 +110,17 @@ class NotEnoughEvidenceTests(unittest.TestCase):
         self.assertEqual(dedup.fingerprints(sale(lines=[])), [])
 
     def test_names_are_never_a_matching_key(self):
-        """Two different products that happen to share a name must not collide."""
         a = sale(lines=[line(sku='A-1', name='Olive soap')])
         b = sale(external_id='loy-5', lines=[line(sku='B-2', name='Olive soap')])
         self.assertFalse(set(f for f, _, _ in dedup.fingerprints(a))
                          & set(f for f, _, _ in dedup.fingerprints(b)))
 
 
-class NearMatchTests(unittest.TestCase):
-    def test_the_same_money_at_the_same_moment_shares_a_near_key(self):
-        other = sale(external_id='loy-5', lines=[line(sku='ZA-250', qty='1', price='18.000')],
-                     customer_phone=None, customer_email=None)
-        self.assertTrue(set(dedup.near_fingerprints(sale())) & set(dedup.near_fingerprints(other)))
-
-    def test_a_near_key_is_not_a_fingerprint(self):
-        """It cannot be mistaken for identity: the two namespaces never meet."""
-        strong = {f for f, _, _ in dedup.fingerprints(sale())}
-        self.assertFalse(strong & set(dedup.near_fingerprints(sale())))
-        self.assertTrue(all(f.startswith(dedup.NEAR_MATCH) for f in dedup.near_fingerprints(sale())))
-
-    def test_a_different_total_is_not_even_a_near_match(self):
-        other = sale(external_id='loy-5', discount=Decimal('1.000'))
-        self.assertFalse(set(dedup.near_fingerprints(sale())) & set(dedup.near_fingerprints(other)))
-
-
 class CostKnownTests(unittest.TestCase):
-    """The approved cost policy, at the level of the canonical model."""
-
     def test_a_line_states_a_known_cost_by_default(self):
         self.assertTrue(line().cost_known)
 
     def test_an_unknown_cost_is_not_part_of_the_content_fingerprint(self):
-        """So marking a cost unknown cannot make an already-imported sale look
-        changed, and no existing row is rewritten by this policy."""
         known = sale()
         unknown = sale(lines=[model.SaleLine(product=model.ProductRef(name='Olive soap', sku='SOAP-1'),
                                              quantity=Decimal('2'), unit_price=Decimal('9.000'),

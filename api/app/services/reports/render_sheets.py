@@ -1,15 +1,3 @@
-"""CSV and XLSX for a report document.
-
-Both read the SAME `Document` the screen renders, so a figure cannot differ
-between the two: nothing here computes, it only writes down what the builder
-already decided, with the same `format` tag choosing the decimals.
-
-A spreadsheet keeps numbers as numbers — a report you cannot sort or sum is not
-a report — and CSV defends against formula injection, because product names
-come from files a merchant uploaded and a cell starting with `=` is code to
-Excel.
-"""
-
 from __future__ import annotations
 
 import csv
@@ -22,16 +10,10 @@ from openpyxl.utils import get_column_letter
 
 from .document import Document, Section, Table, pick, raw_value, xlsx_number_format
 
-# Excel and Sheets treat a leading one of these as the start of a formula.
 _RISKY = ("=", "+", "-", "@", "\t", "\r")
 
 
 def csv_safe(v) -> str:
-    """A cell that spreadsheets will read as text, never as a formula.
-
-    The value is not mangled: a leading apostrophe is the documented escape,
-    and the number -5 stays -5 because it is written as a number, not text.
-    """
     if v is None:
         return ""
     if isinstance(v, (int, float)):
@@ -43,12 +25,11 @@ def csv_safe(v) -> str:
 
 
 def _fmt(row: dict, col):
-    """The kind of figure in this cell: a row that mixes kinds names its own."""
     return row["format"] if "format" in row and f"{col.key}_value" in row else col.fmt
 
 
 def _cell(row: dict, col, locale: str):
-    if _fmt(row, col) != col.fmt:       # worded for the screen, kept as a number for a spreadsheet
+    if _fmt(row, col) != col.fmt:
         return raw_value(row[f"{col.key}_value"], row["format"])
     v = row.get(col.key)
     if isinstance(v, dict) and ("en" in v or "ar" in v):
@@ -62,14 +43,7 @@ def _tables(doc: Document) -> list[tuple[Section, Table]]:
     return [(s, s.table) for s in doc.sections if s.table]
 
 
-# ── CSV ──────────────────────────────────────────────────────────────────────
-
 def to_csv(doc: Document, locale: str = "en") -> bytes:
-    """One file holding the report's header, its KPIs and every detail table.
-
-    UTF-8 with a BOM: without it Excel on Windows opens Arabic as mojibake, and
-    a report nobody can read is not an export.
-    """
     buf = io.StringIO(newline="")
     w = csv.writer(buf, lineterminator="\r\n")
     org = doc.org
@@ -91,14 +65,8 @@ def to_csv(doc: Document, locale: str = "en") -> bytes:
     w.writerow([csv_safe("Key figures / المؤشرات")])
     w.writerow(["Measure / المؤشر", "Value / القيمة", "Change % / التغير"])
     for k in doc.kpis:
-        # The figure goes in as a NUMBER, exactly as the detail tables below do
-        # and as the workbook does, so the file can be summed and so no
-        # precision is lost to the rounding the screen uses for reading. The
-        # currency is named once in the header block above.
         value = (pick(k.unavailable, locale) if k.unavailable is not None
                  else raw_value(k.value, k.fmt))
-        # The delta goes through as a number, not a string: csv_safe would
-        # otherwise escape "-3.2" as a formula and leave a stray apostrophe.
         w.writerow([csv_safe(pick(k.label, locale)), csv_safe(value),
                     "" if k.delta is None else csv_safe(k.delta)])
     w.writerow([])
@@ -128,8 +96,6 @@ def to_csv(doc: Document, locale: str = "en") -> bytes:
     return b"\xef\xbb\xbf" + buf.getvalue().encode("utf-8")
 
 
-# ── XLSX ─────────────────────────────────────────────────────────────────────
-
 _HEAD_FILL = PatternFill("solid", fgColor="2B211B")
 _HEAD_FONT = Font(color="FFFCF7", bold=True, size=11)
 _TITLE_FONT = Font(bold=True, size=15, color="2B211B")
@@ -139,7 +105,6 @@ _BORDER = Border(bottom=_THIN)
 
 
 def _sheet_name(used: set[str], raw: str) -> str:
-    """Excel: 31 characters, and none of : \\ / ? * [ ]."""
     clean = "".join(ch for ch in raw if ch not in ':\\/?*[]')[:31].strip() or "Sheet"
     name, i = clean, 2
     while name.lower() in used:
@@ -259,14 +224,14 @@ def to_xlsx(doc: Document, locale: str = "en") -> bytes:
                 if nf and isinstance(cell.value, (int, float)):
                     cell.number_format = nf
                 cell.border = _BORDER
-                if fmt in ("text", "date"):
-                    cell.alignment = Alignment(horizontal="right" if rtl else "left")
+                cell.alignment = Alignment(horizontal="center")
             row += 1
         if table.totals_row:
             for ci, col in enumerate(table.columns, start=1):
                 v = _cell(table.totals_row, col, locale)
                 cell = sh.cell(row, ci, raw_value(v, col.fmt))
                 cell.font = Font(bold=True)
+                cell.alignment = Alignment(horizontal="center")
                 nf = xlsx_number_format(col.fmt, col.decimals)
                 if nf and isinstance(cell.value, (int, float)):
                     cell.number_format = nf

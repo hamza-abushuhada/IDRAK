@@ -1,30 +1,3 @@
--- 027 — connections that were importing fine stop refusing every sale.
---
--- Before 054aab5 a connection resolved a source store to a branch by matching
--- their names. That commit made config.branch_map authoritative and, where a
--- store has no entry, raises unmapped_store instead of guessing — which is
--- right, and which silently broke every connection made before it. branch_map
--- is written while connecting, and connecting deliberately skips a store that
--- already has history under the older scheme so as not to split it, so no
--- existing connection had one. On production the Loyverse connection in
--- "central" had imported eight receipts into the branch named central and then
--- refused the next two with unmapped_store, and the owner had no way to fix it:
--- the mapping endpoint's jsonb_set could not create the missing object.
---
--- For a connection that reports exactly one store and whose entire imported
--- history sits in exactly one branch, the answer is not a guess. It is what the
--- shop's own books already say, and it is the same answer the owner would give.
--- So it is recorded, once, here.
---
--- Deliberately narrow. A connection reporting two or more stores is left alone,
--- because one branch of history cannot say which store belongs to it. A
--- connection whose history spans several branches is left alone. A connection
--- with no sales is left alone — there is nothing to read — and its owner is
--- asked through the mapping screen, as intended. A store that already has an
--- entry keeps it. Nothing writes to sales, sale_items, products,
--- inventory_levels or any financial column: this only records where sales were
--- already going.
-
 create schema if not exists connect_repair;
 revoke all on schema connect_repair from public, anon, authenticated;
 
@@ -75,9 +48,6 @@ update pos_connections c
  where c.id = s.id
    and c.id in (select connection_id from recorded);
 
--- The conflicts and the recorded errors those refusals raised can close: the
--- store they complained about now has an answer, and the next pass over the
--- same receipts will find them already imported rather than import them twice.
 update pos_conflicts k
    set status = 'resolved', resolved_at = now()
   from connect_repair.branch_map_backfill_027 b

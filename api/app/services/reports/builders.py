@@ -1,17 +1,6 @@
-"""The ten reports.
-
-Each builder returns a `Document`: the same object the screen renders, the PDF
-prints and the spreadsheet writes. A builder's only job is to ask the shared
-queries for figures and arrange them; it never re-derives revenue, profit,
-discounts or returns, and it never turns a missing figure into a zero. Where a
-metric cannot be computed from what IDRAK holds, the builder records it with
-`add_unavailable(...)` and the renderers print the reason in its place.
-"""
-
 from __future__ import annotations
 
 import asyncio
-import datetime as dt
 
 from ... import db
 from .. import insights as I
@@ -23,7 +12,6 @@ from .registry import BY_ID
 
 PAGE_SIZE = 50
 
-# The sentence that keeps "gross profit" from being read as "profit".
 GROSS_PROFIT_NOTE = t(
     "Profit here is GROSS profit: net sales minus the cost of the goods sold. "
     "IDRAK holds no record of rent, wages, utilities or tax, so this is not an "
@@ -31,7 +19,6 @@ GROSS_PROFIT_NOTE = t(
     "الربح هنا ربح إجمالي: صافي المبيعات ناقص تكلفة البضاعة المباعة. إدراك لا "
     "يحتفظ ببيانات الإيجار والرواتب والمصاريف والضرائب، فهذا ليس صافي ربح محاسبي.")
 
-# One definition of net sales, printed on every report that shows the figure.
 NET_SALES_NOTE = t(
     "Net sales are after discounts and returns and BEFORE sales tax. Tax is collected for "
     "the state, and delivery charges are shown apart, so neither is counted as sales.",
@@ -44,13 +31,6 @@ RETURNS_NOTE = t(
     "الأرقام الصافية بعد المرتجعات. المرتجع مسجّل كمستند مستقل، فيُخصم مرة واحدة فقط.")
 
 def _cost_coverage_note(cur: dict) -> dict | None:
-    """Say it wherever profit is shown, not only in the profitability report.
-
-    A link to a platform that keeps no cost of goods — WooCommerce core keeps
-    none — brings sales whose profit equals their revenue because nobody
-    recorded the cost, not because the sale was pure margin. Those lines are left
-    out of profit and margin; this says how much of the business that is.
-    """
     without = cur.get("lines_without_cost") or 0
     lines = cur.get("cost_lines") or 0
     if not without or not lines:
@@ -75,8 +55,6 @@ HISTORICAL_COST_NOTE = t(
     "تكلفة البضاعة مأخوذة من التكلفة المسجّلة على كل سطر بيع وقت البيع، لا من تكلفة الصنف الحالية.")
 
 
-# The same words the Sales screen uses, so a merchant reading both sees one
-# vocabulary rather than the raw column values.
 PAYMENT_LABELS = {
     "cash": t("Cash", "كاش"), "card": t("Card", "بطاقة"), "cliq": t("CliQ", "كليك"),
     "wallet": t("E-wallet", "محفظة إلكترونية"), "credit": t("On account", "دين"),
@@ -91,8 +69,6 @@ def _name(row: dict, en_key: str = "name", ar_key: str = "name_ar") -> dict:
 
 
 def _bilingual_rows(rows: list[dict], label_from: tuple[str, str] = ("name", "name_ar")) -> list[dict]:
-    """Rows carry both names so the PDF, the screen and the sheet agree in
-    either language without a second query."""
     out = []
     for r in rows:
         d = dict(r)
@@ -148,8 +124,6 @@ def _share(rows: list[dict], key: str = "revenue") -> list[dict]:
     return rows
 
 
-# ── 1. Business Overview ─────────────────────────────────────────────────────
-
 async def business_overview(org_id: str, f: Filters, **_) -> Document:
     org = await _org_row(org_id)
     d = _doc("business_overview", org, f)
@@ -201,7 +175,6 @@ async def business_overview(org_id: str, f: Filters, **_) -> Document:
                          Col("tx", t("Receipts", "الفواتير"), "int")],
                 rows=_bilingual_rows(brs))))
 
-    # Risks and opportunities, each one carrying the figure it rests on.
     tied = [l for l in leaks if l["kind"] in ("dead_stock", "expiring")]
     monthly = [l for l in leaks if l["kind"] not in ("dead_stock", "expiring", "shrinkage")]
     def _finding(leak, basis):
@@ -237,18 +210,10 @@ async def _none_headline() -> dict:
 
 
 def _n(v) -> float:
-    """A figure for a sentence. A missing aggregate reads as nothing.
-
-    PostgreSQL returns NULL, not 0, for a sum over no rows. In a KPI that NULL
-    has to stay a NULL so the renderers can print "no data" — but inside a
-    sentence that is only written when there IS data, reading it as 0 is safe
-    and keeps one missing column from taking the whole report down.
-    """
     return float(v or 0)
 
 
 def _nothing_sold(cur: dict) -> bool:
-    """No counted sale in the window at all — not a quiet one, an empty one."""
     return not (cur.get("tx") or 0) and not (cur.get("revenue") or 0)
 
 
@@ -293,8 +258,6 @@ def _overview_summary(cur, prev, f: Filters, best, monthly_leaks) -> list[dict]:
                      f"يُقدَّر تسرّب حوالي {total:,.0f} د.أ شهرياً — انظر المخاطر أدناه."))
     return out
 
-
-# ── 2. Sales Performance ─────────────────────────────────────────────────────
 
 async def sales_performance(org_id: str, f: Filters, granularity: str = "day",
                             page: int = 1, **_) -> Document:
@@ -401,7 +364,6 @@ async def sales_performance(org_id: str, f: Filters, granularity: str = "day",
 
 
 def _ar_days(n: int) -> str:
-    """Arabic counts one, two, three to ten, and the rest each in its own way."""
     if n == 1:
         return "يوم واحد"
     if n == 2:
@@ -420,10 +382,6 @@ def _comparison_section(cur: dict, prev: dict, f: Filters) -> Section:
             ("profit", t("Gross profit", "الربح الإجمالي"), "money"),
             ("tx", t("Receipts", "الفواتير"), "int"),
             ("basket", t("Average basket", "متوسط السلة"), "money3")]
-    # Each row carries a different kind of figure — money, a count, a basket to
-    # three decimals — and one column cannot hold one format for all of them.
-    # So the two value columns are pre-formatted here, in both languages, for the
-    # screen and the PDF; a spreadsheet takes the number itself and its format.
     from .document import fmt_value
     rows = []
     for k, lbl, fmt in keys:
@@ -446,8 +404,6 @@ def _comparison_section(cur: dict, prev: dict, f: Filters) -> Section:
                                rows=rows))
 
 
-# ── 3. Profitability ─────────────────────────────────────────────────────────
-
 async def profitability(org_id: str, f: Filters, page: int = 1, **_) -> Document:
     org = await _org_row(org_id)
     d = _doc("profitability", org, f)
@@ -463,8 +419,6 @@ async def profitability(org_id: str, f: Filters, page: int = 1, **_) -> Document
         Q.branches(org_id, f.period.start, f.period.end),
         Q.below_cost(org_id, f.period.start, f.period.end, f.branch_id),
     )
-    # Cost and profit are both of the sales that carry a cost, so the two add up to
-    # the revenue they came from; nothing costed means neither can be stated.
     def _cogs(h):
         return None if h.get("profit") is None else (h.get("costed_revenue") or 0) - h["profit"]
     cogs, prev_cogs = _cogs(cur), _cogs(prev)
@@ -555,8 +509,6 @@ async def profitability(org_id: str, f: Filters, page: int = 1, **_) -> Document
                         "صافي ربح محاسبي من هذه البيانات."))
     return d.prune()
 
-
-# ── 4. Inventory (a snapshot of now, never of a past date) ───────────────────
 
 async def inventory(org_id: str, f: Filters, stock_view: str = "all", page: int = 1, **_) -> Document:
     org = await _org_row(org_id)
@@ -677,8 +629,6 @@ async def inventory(org_id: str, f: Filters, stock_view: str = "all", page: int 
     return d.prune()
 
 
-# ── 5. Customers ─────────────────────────────────────────────────────────────
-
 async def customers(org_id: str, f: Filters, page: int = 1, **_) -> Document:
     org = await _org_row(org_id)
     d = _doc("customers", org, f)
@@ -770,8 +720,6 @@ async def customers(org_id: str, f: Filters, page: int = 1, **_) -> Document:
     return d.prune()
 
 
-# ── 6. Branch Performance ────────────────────────────────────────────────────
-
 async def branch_performance(org_id: str, f: Filters, **_) -> Document:
     org = await _org_row(org_id)
     d = _doc("branch_performance", org, f)
@@ -848,8 +796,6 @@ async def _empty_list() -> list:
     return []
 
 
-# ── 7. Employee Performance ──────────────────────────────────────────────────
-
 async def employee_performance(org_id: str, f: Filters, **_) -> Document:
     org = await _org_row(org_id)
     d = _doc("employee_performance", org, f)
@@ -924,8 +870,6 @@ async def employee_performance(org_id: str, f: Filters, **_) -> Document:
     return d.prune()
 
 
-# ── 8. Suppliers ─────────────────────────────────────────────────────────────
-
 async def suppliers(org_id: str, f: Filters, **_) -> Document:
     org = await _org_row(org_id)
     d = _doc("suppliers", org, f)
@@ -995,8 +939,6 @@ async def suppliers(org_id: str, f: Filters, **_) -> Document:
     return d.prune()
 
 
-# ── 9. Money Leaks (the existing engine, presented without mixing figures) ───
-
 async def money_leaks(org_id: str, f: Filters, **_) -> Document:
     org = await _org_row(org_id)
     d = _doc("money_leaks", org, f)
@@ -1004,9 +946,6 @@ async def money_leaks(org_id: str, f: Filters, **_) -> Document:
 
     items = await I.leaks(org_id)
     TIED = ("dead_stock", "expiring")
-    # `shrinkage` is off at the engine (SHRINKAGE_ENABLED is False) and is a
-    # measured past loss even when on — never a monthly rate, never tied-up
-    # capital. It is kept out of both totals here for the same reason.
     MEASURED = ("shrinkage",)
     monthly = [i for i in items if i["kind"] not in TIED + MEASURED]
     tied = [i for i in items if i["kind"] in TIED]
@@ -1084,7 +1023,6 @@ async def money_leaks(org_id: str, f: Filters, **_) -> Document:
     return d.prune()
 
 
-# What a finding's rows are about, when that is not a product.
 LEAK_SUBJECTS = {"cashier_anomaly": t("Employee", "الموظف"), "supplier_price": t("Supplier", "المورد")}
 
 
@@ -1125,10 +1063,9 @@ def _leak_table(item: dict) -> Table:
     return Table(columns=cols, rows=out_rows)
 
 
-# ── 10. Sales Channels ───────────────────────────────────────────────────────
-
 CHANNEL_LABELS = {
     "in_store": t("In store", "داخل المحل"),
+    "whatsapp": t("WhatsApp orders", "طلبات واتساب"),
     "online": t("Online store", "متجر إلكتروني"),
     "other": t("Other channel", "قناة أخرى"),
     "direct": t("Not classified", "غير مصنّفة"),
@@ -1167,9 +1104,6 @@ async def sales_channels(org_id: str, f: Filters, **_) -> Document:
 
     unclassified = next((c for c in chans if c["channel"] in ("direct", "unknown")), None)
     classified_rev = sum(c["revenue"] or 0 for c in chans if c["channel"] not in ("direct", "unknown"))
-    # The denominator is the channel rows' OWN total, not the headline figure.
-    # Every counted sale appears in exactly one of these rows, so the share is a
-    # share of something by construction and can never read above 100%.
     channel_rev = sum(c["revenue"] or 0 for c in chans)
 
     d.kpis = [

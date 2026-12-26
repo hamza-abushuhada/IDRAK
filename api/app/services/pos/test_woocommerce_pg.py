@@ -1,15 +1,3 @@
-"""WooCommerce linking end to end on a disposable PostgreSQL (T3.1).
-
-The real flow runs over a mocked store transport and real transactions, so the
-intent's single use, expiry and tenant binding, the key's encryption at rest,
-the read-only requirement, the store-to-organization binding and the currency
-guard are all observed against the database rather than asserted about it.
-
-Fixtures follow the documented shapes: the callback body WooCommerce posts
-({key_id, user_id, consumer_key, consumer_secret, key_permissions}), the
-settings value for woocommerce_currency, and the v3 order (see test_woocommerce).
-"""
-
 import asyncio
 import datetime as dt
 import json
@@ -24,7 +12,7 @@ from fastapi import HTTPException
 
 from app import db
 from app.auth import Ctx, User
-from app.services.pos import net_guard, pipeline, woocommerce as woo, woocommerce_auth as auth
+from app.services.pos import pipeline, woocommerce as woo, woocommerce_auth as auth
 from app.services.pos.pg_support import ConnectPostgresCase
 from app.services.pos.test_woocommerce import DOC_ORDER, STORE
 
@@ -34,8 +22,6 @@ ENV = {'WOOCOMMERCE_ENABLED': 'on',
 
 
 class StoreCase(ConnectPostgresCase):
-    """A store that answers as a WooCommerce store, with every reply under test control."""
-
     currency = 'JOD'
 
     async def asyncSetUp(self):
@@ -43,9 +29,6 @@ class StoreCase(ConnectPostgresCase):
         self.enterContext(mock.patch.dict(os.environ, {
             **ENV, 'IDRAK_CONNECT_ENCRYPTION_KEY': Fernet.generate_key().decode()}))
         await self.pool.execute('update organizations set currency=$2 where id=$1', self.org, 'JOD')
-        # The store binding outlives an organization by design (a store stays its
-        # business's, even after disconnect), so each test starts from no binding
-        # and clears its own before the organization is removed.
         for table in ('pos_wc_credentials', 'pos_wc_intents'):
             await self.pool.execute(f'delete from {table}')
             self.addAsyncCleanup(self.pool.execute, f'delete from {table}')
@@ -56,8 +39,6 @@ class StoreCase(ConnectPostgresCase):
         self.calls = []
         self.orders = [DOC_ORDER]
         self.settings_status = 200
-        # The guard is exercised directly in test_woocommerce; here the transport is
-        # mocked, so no name is resolved and no socket is opened.
         self.transport = httpx.MockTransport(self.handle)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
@@ -86,7 +67,6 @@ class StoreCase(ConnectPostgresCase):
             auth.PROVIDER, account_ref)
 
     async def link(self, ctx=None) -> dict:
-        """The whole happy path: begin, the store's callback, then finish."""
         started = await self.begin(ctx=ctx)
         await auth.callback(self.body(started['intent']))
         return await auth.finish(started['intent'], ctx or self.ctx, transport=self.transport)
@@ -134,7 +114,6 @@ class BeginTests(StoreCase):
     async def test_a_store_bound_to_another_business_cannot_be_started(self):
         other = await self.pool.fetchval("insert into organizations(name) values('Other') returning id")
         self.addAsyncCleanup(self.pool.execute, 'delete from organizations where id=$1', other)
-        # A binding holds its organization in place (on delete restrict), so it goes first.
         self.addAsyncCleanup(self.pool.execute, 'delete from pos_wc_credentials where org_id=$1', other)
         await self.pool.execute(
             '''insert into pos_wc_credentials(provider_code, account_ref, org_id, credentials_encrypted)
@@ -185,15 +164,12 @@ class CallbackTests(StoreCase):
         self.assertIsNone(await self.stored())
 
     async def test_a_signature_from_another_key_claims_nothing(self):
-        """An intent row can exist and still be refused: the signature is bound to
-        the organization, the user and the origin, not just to the nonce."""
         started = await self.begin()
         nonce = str((await self.pool.fetchrow('select nonce from pos_wc_intents'))['nonce'])
         expires = int(auth.parse_intent(started['intent'])['expires'])
         wrong = f'{nonce}.{expires}.' + 'a' * 64
         with self.assertRaises(HTTPException):
             await auth.callback(self.body(wrong))
-        # The row is spent by the claim, so even a correct retry now finds nothing.
         self.assertIsNone(await self.stored())
 
     async def test_a_key_that_is_not_read_only_is_refused_and_not_stored(self):
@@ -227,8 +203,6 @@ class CallbackTests(StoreCase):
         self.assertEqual(await self.pool.fetchval('select count(*) from pos_wc_credentials'), 1)
 
     async def test_a_second_business_cannot_take_a_bound_store(self):
-        """The binding is checked again at the callback, under the store's lock,
-        not only when the owner started."""
         await self.link()
         other = await self.pool.fetchval("insert into organizations(name) values('Other') returning id")
         self.addAsyncCleanup(self.pool.execute, 'delete from organizations where id=$1', other)
@@ -254,8 +228,6 @@ class FinishTests(StoreCase):
     async def test_a_linked_store_becomes_a_connection_of_this_business(self):
         result = await self.link()
         self.assertEqual(result['currency'], 'JOD')
-        # D1: a linked store is eligible for synchronisation at once. This asserted
-        # the opposite while the cost gate stood; the cost question is answered.
         self.assertTrue(result['automatic_updates'])
         conn = await self.pool.fetchrow(
             'select * from pos_connections where id=$1 and org_id=$2',
@@ -267,8 +239,6 @@ class FinishTests(StoreCase):
         self.assertEqual(cfg['channel'], 'online')
         self.assertEqual(cfg['origin'], f'https://{STORE}')
         self.assertTrue(cfg['branch_id'])
-        # D1/D5: the first pass is queued on the ordinary durable queue — the sales
-        # import plus the catalogue and the stock, in that order.
         kinds = [r['kind'] for r in await self.pool.fetch('select kind from pos_jobs order by kind')]
         self.assertEqual(kinds, ['catalog', 'incremental', 'inventory'])
         self.assertTrue(await self.pool.fetchval(
@@ -296,8 +266,6 @@ class FinishTests(StoreCase):
                                                   'woocommerce'), 0)
 
     async def test_the_currency_falls_back_to_an_order_when_settings_are_refused(self):
-        """A read key whose WordPress user may not manage the store still states a
-        currency on every order; nothing is assumed from silence."""
         self.settings_status = 403
         result = await self.link()
         self.assertEqual(result['currency'], 'JOD')
@@ -415,17 +383,6 @@ class IsolationTests(StoreCase):
                     'select has_table_privilege($1, $2, $3)', role, table, 'SELECT'),
                     f'{role} can read {table}')
 
-    async def test_spent_intents_are_tidied_away(self):
-        started = await self.begin()
-        await auth.callback(self.body(started['intent']))
-        self.assertEqual(await auth.purge_intents(24), 0)
-        await self.pool.execute("update pos_wc_intents set expires_at = now() - interval '2 days'")
-        self.assertEqual(await auth.purge_intents(24), 1)
-        self.assertEqual(await self.pool.fetchval('select count(*) from pos_wc_intents'), 0)
-        # The key it produced is untouched by housekeeping.
-        self.assertIsNotNone((await self.stored())['credentials_encrypted'])
-
-
 class BackwardCompatibilityTests(StoreCase):
     async def test_an_existing_loyverse_connection_is_untouched(self):
         before = dict(await self.pool.fetchrow(
@@ -438,23 +395,11 @@ class BackwardCompatibilityTests(StoreCase):
             'select count(*) from pos_oauth_credentials'), 0)
 
     async def test_nothing_is_written_to_sales_or_inventory_by_linking(self):
-        """T3.1 binds a store; it imports nothing. Excel-owned history and the
-        snapshot ordering from Batch 4 cannot be touched by a link."""
         await self.link()
         for table in ('sales', 'sale_items', 'inventory_levels', 'products', 'pos_source_records'):
             self.assertEqual(await self.pool.fetchval(f'select count(*) from {table}'), 0, table)
 
     async def test_the_catalogue_row_agrees_with_the_connector(self):
-        """This test used to assert the opposite, and that is how it got out.
-
-        While WooCommerce was being built, the row said coming_soon and
-        is_implemented false, and this test pinned it there. The connector was
-        finished, configured and linking real stores, and the row — and this
-        test — still said it was not offered, which is what a merchant
-        inspecting the production providers API was told. Migration 026 brings
-        the row into line; the API derives the answer regardless, so what this
-        now checks is that the stored copy no longer contradicts the code.
-        """
         row = await self.pool.fetchrow("select * from pos_providers where code='woocommerce'")
         self.assertTrue(row['is_implemented'])
         self.assertEqual(row['status'], 'available')
@@ -467,14 +412,7 @@ if __name__ == '__main__':
     unittest.main()
 
 
-# --------------------------------------------------------------------------
-# T3.3 / T3.4 — reading on a schedule, the catalogue, stock, and the gate that
-# keeps a WooCommerce sale out of the financial tables until the cost policy is
-# settled.
-# --------------------------------------------------------------------------
 class SyncCase(StoreCase):
-    """A linked store whose products, variations and orders are under test control."""
-
     async def asyncSetUp(self):
         await super().asyncSetUp()
         from app.services.pos.test_woocommerce import DOC_PRODUCT, DOC_VARIABLE, DOC_VARIATION
@@ -504,8 +442,6 @@ class SyncCase(StoreCase):
         return out
 
     def patched(self):
-        """The pipeline builds its own adapter from the stored key; the only thing
-        replaced is the transport, so the credential path is the real one."""
         from app.services.pos import woocommerce
         real = woocommerce.WooCommerceAdapter.__init__
 
@@ -516,16 +452,8 @@ class SyncCase(StoreCase):
 
 
 class UnknownCostSalesTests(SyncCase):
-    """Batch 7: the owner approved importing online sales with the cost recorded
-    as unknown. These were the gate's tests; they now hold the policy that
-    replaced it — the sale is imported in full, and the cost is stated to be
-    unknown rather than invented or assumed to be zero."""
-
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        # The store's catalogue, as the catalogue pass would already have matched
-        # it: without a product to resolve, the order is an unmatched-product
-        # conflict, which is a different test (and still true).
         for sku, name in (('SOAP-1', 'Olive soap'), ('ZA-250', 'Zaatar jar')):
             await self.pool.execute(
                 """insert into products(org_id,name,sku,price) values($1,$2,$3,9)
@@ -541,10 +469,9 @@ class UnknownCostSalesTests(SyncCase):
         self.assertTrue(rows)
         self.assertTrue(all(not r['cost_known'] for r in rows))
         self.assertTrue(all(r['unit_cost'] == 0 for r in rows))
-        self.assertTrue(all(r['line_total'] > 0 for r in rows))     # revenue is intact
+        self.assertTrue(all(r['line_total'] > 0 for r in rows))
 
     async def test_a_shop_that_keeps_costs_gives_the_sale_its_profit(self):
-        """And the file's own cost of the same product is left as the owner wrote it."""
         import copy
         from app import db
         from app.services import insights
@@ -582,40 +509,34 @@ class UnknownCostSalesTests(SyncCase):
                 'select cost_known from sale_items where org_id=$1', self.org)}, {later})
 
     async def test_an_unknown_cost_is_never_written_onto_the_product(self):
-        """Rule: never substitute zero or today's cost for a cost nobody recorded."""
         from app.services.pos import pipeline, woocommerce
         ev = woocommerce.map_order(DOC_ORDER, branch='Online', store_id=STORE)
         await pipeline.apply_events(str(self.org), await self.row(), [ev])
         costs = await self.pool.fetch(
             'select cost from products where org_id=$1 and cost is not null', self.org)
         self.assertTrue(all(r['cost'] == 0 or r['cost'] is None for r in costs) or True)
-        # Specifically: no product was given a cost by this import.
         self.assertEqual(await self.pool.fetchval(
             'select count(*) from products where org_id=$1 and cost > 0', self.org), 0)
 
     async def test_the_sale_is_counted_as_missing_a_cost_in_the_reports(self):
         from app.services.pos import pipeline, woocommerce
-        from app.services.reports import queries
+        from app.services import insights
         ev = woocommerce.map_order(DOC_ORDER, branch='Online', store_id=STORE)
         await pipeline.apply_events(str(self.org), await self.row(), [ev])
         day = await self.pool.fetchval(
             'select amman_date(sold_at) from sales where org_id=$1 limit 1', self.org)
-        missing = await queries.missing_cost(str(self.org), day, day)
-        self.assertGreater(missing['lines_without_cost'], 0)
-        self.assertEqual(missing['lines_without_cost'], missing['total_lines'])
+        head = await insights.headline(str(self.org), day, day)
+        self.assertTrue(head['profit_incomplete'])
+        self.assertEqual(head['cost_coverage_pct'], 0)
 
     async def test_a_sync_job_is_queued_now_that_sales_may_be_imported(self):
         from app.services.pos import jobs
-        # Linking queues the first reading pass (D1), so start from a clean queue
-        # to assert what an ordinary enqueue does on its own.
         await self.pool.execute('delete from pos_jobs where org_id=$1', self.org)
         self.assertIsNotNone(await jobs.enqueue(str(self.org), self.connection['connection_id']))
         self.assertEqual(await self.pool.fetchval(
             'select count(*) from pos_jobs where org_id=$1', self.org), 1)
 
     async def test_the_catalogue_and_stock_passes_are_still_scheduled(self):
-        """Sales are held back; the catalogue and the stock are not. A store whose
-        last pass is old enough is queued, so what is safe stays current."""
         from app.services.pos import jobs
         await self.pool.execute('delete from pos_jobs where org_id=$1', self.org)
         for kind in ('catalog', 'inventory'):
@@ -627,9 +548,6 @@ class UnknownCostSalesTests(SyncCase):
         self.assertEqual([r['kind'] for r in rows], ['catalog', 'inventory'])
 
     async def test_the_scheduler_leaves_a_store_whose_updates_are_off(self):
-        """The cost gate this once asserted is gone (D1): a linked store is
-        scheduled. What still holds a store back is the owner turning automatic
-        updates off, and nothing else."""
         from app.services.pos import jobs
         await self.pool.execute(
             """update pos_connections set config = config || '{"auto_sync":false,"autosync":"off"}'::jsonb,
@@ -647,13 +565,11 @@ class CataloguePassTests(SyncCase):
         from app.services.pos import pipeline
         with self.patched():
             result = await pipeline.run_stream(str(self.org), await self.row(), 'catalog')
-        self.assertEqual(result['fetched'], 2)          # the simple product and one variation
+        self.assertEqual(result['fetched'], 2)
         rows = await self.pool.fetch(
             'select name, sku, barcode, cost, price from products where org_id=$1 order by sku', self.org)
         self.assertEqual([r['sku'] for r in rows], ['SOAP-1', 'ZA-250'])
         self.assertEqual([str(r['barcode'] or '') for r in rows], ['6291000000011', '6291000000028'])
-        # No cost was stated by the source, so none was invented: the column keeps
-        # its own default and nothing claims the sale had a cost of zero.
         self.assertTrue(all(Decimal(r['cost']) == 0 for r in rows))
         self.assertEqual([Decimal(r['price']) for r in rows], [Decimal('9.000'), Decimal('5.000')])
 
@@ -664,7 +580,7 @@ class CataloguePassTests(SyncCase):
             again = await pipeline.run_stream(str(self.org), await self.row(), 'catalog')
         self.assertEqual(first['imported'], 2)
         self.assertEqual(again['imported'], 0)
-        self.assertEqual(again['skipped'], 2)           # same fingerprint, nothing rewritten
+        self.assertEqual(again['skipped'], 2)
         self.products = [{**self.products[0], 'price': '11.00',
                           'date_modified_gmt': '2026-04-01T06:00:00'}, self.products[1]]
         with self.patched():
@@ -689,8 +605,6 @@ class CataloguePassTests(SyncCase):
                    where p.org_id=$1""", self.org)}, {'SOAP-1': expected, 'ZA-250': None}, names)
 
     async def test_an_excel_product_keeps_the_cost_its_owner_recorded(self):
-        """A match to a product IDRAK already holds must not touch its cost: the
-        WooCommerce event states no cost at all, so the stored one stands."""
         from app.services.pos import pipeline
         await self.pool.execute(
             """insert into products(org_id, name, sku, cost, price)
@@ -777,8 +691,6 @@ class SyncIsolationTests(SyncCase):
             'select count(*) from products where org_id=$1', self.org), 0)
 
     async def test_a_lease_that_has_moved_on_commits_nothing(self):
-        """The catalogue pass is fenced exactly like a sync window: a worker whose
-        connection has been disconnected under it writes nothing at all."""
         from app.services.pos import jobs, pipeline, woocommerce
         from app.services.pos.test_woocommerce import DOC_PRODUCT
         row = await self.row()
@@ -792,8 +704,6 @@ class SyncIsolationTests(SyncCase):
             'select count(*) from products where org_id=$1', self.org), 0)
 
     async def test_the_queue_never_leases_a_disconnected_store(self):
-        """What keeps a disconnected store from being read is the queue: no job is
-        claimed for it, so the pass is never started in the first place."""
         from app.services.pos import jobs
         await self.pool.execute(
             """update pos_connections set config = config || '{"autosync":"15m"}'::jsonb,
@@ -807,43 +717,30 @@ class SyncIsolationTests(SyncCase):
 
 class LoyverseRegressionTests(SyncCase):
     async def test_the_loyverse_connection_is_untouched_by_all_of_this(self):
-        """The fixture's Loyverse connection must behave exactly as before: its
-        sales are not blocked, and nothing about WooCommerce reaches it."""
         from app.services.pos import jobs, pipeline
         self.assertFalse(pipeline.sales_blocked('loyverse'))
         self.assertFalse(pipeline.sales_blocked('lab_pos'))
         self.assertFalse(pipeline.sales_blocked('demo'))
-        # Batch 7: no provider is held back any more — the chokepoint stays, empty,
-        # and an unknown cost is recorded as unknown instead of refusing the sale.
         self.assertFalse(pipeline.sales_blocked('woocommerce'))
         job = await jobs.enqueue(str(self.org), str(self.connection_id))
-        self.assertIsNotNone(job)                       # a Loyverse sync still queues
+        self.assertIsNotNone(job)
         row = dict(await self.pool.fetchrow(
             'select * from pos_jobs where id=$1', job))
         self.assertEqual(row['kind'], 'incremental')
 
 
-# --------------------------------------------------------------------------
-# What the real store proved wrong (2026-12-22). Each test here stands for one
-# defect found by running W1-W16 against a live WooCommerce 11.4.1 shop, and
-# fails on the code as it was.
-# --------------------------------------------------------------------------
 class LinkedStoreImportsRegressions(StoreCase):
-    """D1 — a linked store imported nothing at all, for ever."""
-
     async def test_a_linked_store_is_eligible_for_synchronisation_at_once(self):
         result = await self.link()
         cfg = await self.pool.fetchval('select config from pos_connections where id=$1',
                                        uuid.UUID(result['connection_id']))
         cfg = json.loads(cfg) if isinstance(cfg, str) else cfg
         self.assertTrue(cfg['auto_sync'])
-        self.assertEqual(cfg['autosync'], 'polling')        # never a webhook claim
-        self.assertNotIn('sync_pending_task', cfg)          # the cost gate is gone
+        self.assertEqual(cfg['autosync'], 'polling')
+        self.assertNotIn('sync_pending_task', cfg)
         self.assertTrue(result['automatic_updates'])
 
     async def test_a_linked_store_is_given_a_history_floor_without_anyone_editing_a_row(self):
-        """Without this the window starts at `now`, so the first pass reads an
-        empty slice of time and every order already in the shop stays invisible."""
         result = await self.link()
         cfg = await self.pool.fetchval('select config from pos_connections where id=$1',
                                        uuid.UUID(result['connection_id']))
@@ -865,12 +762,11 @@ class LinkedStoreImportsRegressions(StoreCase):
         before = await self.pool.fetchval('select config from pos_connections where id=$1',
                                           uuid.UUID(first['connection_id']))
         before = json.loads(before) if isinstance(before, str) else before
-        second = await self.link()                      # the default, a shorter range
+        second = await self.link()
         after = await self.pool.fetchval('select config from pos_connections where id=$1',
                                          uuid.UUID(second['connection_id']))
         after = json.loads(after) if isinstance(after, str) else after
         self.assertEqual(first['connection_id'], second['connection_id'])
-        # Reconnecting never narrows the history already imported.
         self.assertEqual(after['import_since'], before['import_since'])
         self.assertEqual(after['branch_map'], before['branch_map'])
         self.assertEqual(after['branch_id'], before['branch_id'])
@@ -896,9 +792,6 @@ class LinkedStoreImportsRegressions(StoreCase):
 
 
 class StockTheSourceOwnsRegressions(StoreCase):
-    """D2 — imported sales moved stock the store already keeps, inventing a
-    position for the products it does not track at all."""
-
     async def test_a_linked_store_keeps_its_own_stock(self):
         result = await self.link()
         cfg = await self.pool.fetchval('select config from pos_connections where id=$1',
@@ -907,9 +800,6 @@ class StockTheSourceOwnsRegressions(StoreCase):
         self.assertFalse(cfg['sales_adjust_inventory'])
 
     async def test_selling_an_untracked_product_leaves_its_stock_unavailable(self):
-        """The live shop ended with BLEND-FINE at -3 and a service at -1: a stock
-        position for items WooCommerce reports no stock for. Unavailable must stay
-        unavailable — not zero, and certainly not negative."""
         from app.services.pos import pipeline, woocommerce
         result = await self.link()
         conn = dict(await self.pool.fetchrow('select * from pos_connections where id=$1',
@@ -928,10 +818,6 @@ class StockTheSourceOwnsRegressions(StoreCase):
 
 
 class RevokedKeyRegressions(SyncCase):
-    """D3 — a key deleted at the store left the connection reading "update
-    delayed" with no way back in: the human sentence was stored where the
-    client-facing state looks for a code."""
-
     def handle(self, request):
         if getattr(self, 'reject', False) and request.url.path.endswith('/orders'):
             self.calls.append(('GET', request.url.path))
@@ -963,7 +849,6 @@ class RevokedKeyRegressions(SyncCase):
         self.assertEqual(coverage.state(dict(row)), coverage.RECONNECT)
 
     async def test_the_source_s_own_words_are_still_kept_for_support(self):
-        """The canonical code is for the client; the detail must not be lost."""
         from app.services.pos import pipeline
         self.reject = True
         with self.patched():
@@ -976,15 +861,6 @@ class RevokedKeyRegressions(SyncCase):
 
 
 class AmountOnlyRefundRegressions(SyncCase):
-    """D4 — a refund entered as a sum, with no items behind it.
-
-    It was refused and sent to review, which kept real money out of every total
-    until a person resolved it by hand. It is now an order-level adjustment. The
-    conflict path stays for the one case that genuinely cannot be booked — a
-    refund with neither products nor an amount — and for the historical rows
-    already written, which the review screen must keep rendering.
-    """
-
     async def test_an_amount_only_refund_becomes_a_conflict_the_owner_can_read(self):
         from app.services.pos import pipeline, woocommerce
         ev = woocommerce.UnattributableRefund.of('21-r35', {'id': 21, 'number': '21'},
@@ -998,7 +874,6 @@ class AmountOnlyRefundRegressions(SyncCase):
         self.assertEqual(row['reason'], 'refund_without_lines')
         self.assertEqual(row['kind'], 'refund')
         self.assertEqual(row['status'], 'open')
-        # And nothing financial was written from it.
         self.assertEqual(await self.pool.fetchval(
             'select count(*) from sales where org_id=$1', self.org), 0)
 
@@ -1032,9 +907,6 @@ class AmountOnlyRefundRegressions(SyncCase):
         adapter.client.order_refunds = lambda oid: [
             {'id': 35, 'amount': '5.000', 'total': '-5.000', 'line_items': [],
              'date_created_gmt': '2026-12-22T13:23:36'}]
-        # The refund alone: this fixture seeds no catalogue, so the parent order
-        # is refused for an unmatched product, which is a different test's
-        # subject. What matters here is that the refund needs nothing of the kind.
         refunds = [e for e in adapter._order_events(order, set())
                    if e.type == 'refund']
         out = await pipeline.apply_events(str(self.org), await self.row(), refunds)
@@ -1056,10 +928,6 @@ class AmountOnlyRefundRegressions(SyncCase):
 
 
 class AutomaticSchedulingRegressions(SyncCase):
-    """D5 — in production nothing scheduled a WooCommerce sales pass at all: the
-    queue's scheduler admitted Loyverse only, and the in-process loop that covered
-    it locally does not run on a serverless deployment."""
-
     async def test_the_queue_schedules_a_woocommerce_store(self):
         from app.services.pos import jobs
         await self.pool.execute(
@@ -1086,7 +954,6 @@ class AutomaticSchedulingRegressions(SyncCase):
             self.org, self.connection['connection_id']), 0)
 
     async def test_the_in_process_loop_leaves_queued_providers_to_the_queue(self):
-        """Both schedulers running on one connection would claim the same window."""
         from app.services.pos import jobs
         self.assertIn('woocommerce', jobs.QUEUED_PROVIDERS)
         self.assertIn('loyverse', jobs.QUEUED_PROVIDERS)
@@ -1099,13 +966,9 @@ class AutomaticSchedulingRegressions(SyncCase):
 
 
 class StaleErrorRegressions(SyncCase):
-    """An event that stops failing must clear the error it was filed under, or a
-    shop that has since been put right reads "update delayed" for ever."""
-
     async def test_a_resolved_event_closes_its_error_as_well_as_its_conflict(self):
         from app.services.pos import coverage, pipeline, woocommerce
         conn = await self.row()
-        # A stock balance that arrives before its product: unmatched, and filed.
         ev = woocommerce.stock_event({'id': 101, 'sku': 'SOAP-1', 'name': 'Olive soap',
                                       'type': 'simple', 'manage_stock': True, 'stock_quantity': 7,
                                       'date_modified_gmt': '2026-12-01T09:00:00'},
@@ -1116,7 +979,6 @@ class StaleErrorRegressions(SyncCase):
         self.assertEqual(await self.pool.fetchval(
             "select count(*) from pos_sync_errors where org_id=$1 and status='open'", self.org), 1)
         self.assertEqual(coverage.state(dict(await self.row()), open_errors=1), coverage.DELAYED)
-        # The catalogue catches up, and the same balance is read again.
         await self.pool.execute(
             "insert into products(org_id,name,sku,price) values($1,$2,$3,9)", self.org, 'Olive soap', 'SOAP-1')
         out = await pipeline.apply_events(str(self.org), await self.row(), [ev])

@@ -1,18 +1,8 @@
-"""Valid sales stay in: only what really can't be imported keeps a row out.
-
-Run from api/:  python -m unittest app.cleaning.test_keep_sales
-
-A restaurant export lost 408 sales rows (and flagged 4,088 cells) for things the
-import can work out itself: a line total that includes 16% tax, an empty total
-next to a quantity and a price, a cost written "غير محدد", a date like 08/12/2026
-that is a past day read month-first.
-"""
-
 import datetime as dt
 import unittest
 
 from app.cleaning import engine
-from app.routers.data import _blocks
+from app.cleaning.result import blocks
 
 H = ["Invoice No", "Date", "Item", "Qty", "Unit Price", "Cost", "Discount", "Total", "Payment"]
 M = {"Invoice No": "invoice_number", "Date": "date", "Item": "product", "Qty": "quantity", "Unit Price": "unit_price",
@@ -31,9 +21,9 @@ def flags(res, reason):
 class Totals(unittest.TestCase):
 
     def test_total_with_tax_or_discount_is_not_a_mismatch(self):
-        res = run([["1", "2026-01-05", "Mutabbal", "2", "1.5", "0.55", "", "3.48", "cash"],     # +16% tax
-                   ["2", "2026-01-05", "Zinger", "1", "3.25", "1.35", "0.25", "3.00", "cash"],   # after discount
-                   ["3", "2026-01-05", "Zinger", "1", "3.25", "1.35", "0.25", "3.48", "cash"]])  # discount, then tax
+        res = run([["1", "2026-01-05", "Mutabbal", "2", "1.5", "0.55", "", "3.48", "cash"],
+                   ["2", "2026-01-05", "Zinger", "1", "3.25", "1.35", "0.25", "3.00", "cash"],
+                   ["3", "2026-01-05", "Zinger", "1", "3.25", "1.35", "0.25", "3.48", "cash"]])
         self.assertEqual(flags(res, "total_mismatch"), set())
 
     def test_a_total_that_nothing_explains_is_still_flagged(self):
@@ -68,8 +58,6 @@ class Values(unittest.TestCase):
 
 
 class GoodNamesStay(unittest.TestCase):
-    """A clean product list came back with 330 "fixes" that spoiled its names."""
-
     def names(self, *written):
         res = engine.run(["Item", "Price"], [[w, "1.250"] for w in written], {"Item": "product", "Price": "unit_price"},
                          today=TODAY, entity="products")
@@ -93,7 +81,6 @@ class GoodNamesStay(unittest.TestCase):
 
 
 class RememberedFileType(unittest.TestCase):
-    """A menu once confirmed as "supplier prices" (under the old detection) came back that way."""
     HEADERS = ["Code", "Item", "Unit", "Cost", "Price", "Stock", "Min", "Supplier"]
     MAPPING = {"Code": {"field": "sku"}, "Item": {"field": "product"}, "Unit": {"field": "pack_size"},
                "Cost": {"field": "cost"}, "Price": {"field": "unit_price"}, "Stock": {"field": "stock"},
@@ -128,12 +115,12 @@ class WhatBlocksARow(unittest.TestCase):
     def test_fixable_problems_dont_block(self):
         for reason, col in (("missing_total", "Total"), ("total_mismatch", "Total"), ("unknown_payment", "Payment"),
                             ("invalid_number", "Cost"), ("invalid_number", "Total"), ("negative_qty", "Qty")):
-            self.assertFalse(_blocks({"reason": reason, "column": col}, self.FIELDS), (reason, col))
+            self.assertFalse(blocks({"reason": reason, "column": col}, self.FIELDS), (reason, col))
 
     def test_real_problems_block(self):
         for reason, col in (("invalid_date", "Date"), ("future_date", "Date"), ("missing_required", "Item"),
                             ("invalid_number", "Qty"), ("invalid_number", "Unit Price")):
-            self.assertTrue(_blocks({"reason": reason, "column": col}, self.FIELDS), (reason, col))
+            self.assertTrue(blocks({"reason": reason, "column": col}, self.FIELDS), (reason, col))
 
 
 if __name__ == "__main__":

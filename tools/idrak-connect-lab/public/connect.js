@@ -1,9 +1,4 @@
 'use strict';
-// Consent screen for linking a shop to IDRAK. The request arrives in the URL
-// fragment (never sent to any server or log), is moved to this tab's
-// sessionStorage so it survives signing in, and is removed once used.
-// Everything that matters is decided on the server: ownership of the chosen
-// shop, the single-use request and the fixed address IDRAK is reached at.
 const KEY = 'idrak_connect';
 const $ = (id) => document.getElementById(id);
 let lang = 'ar', ctx = null, pending = null, timer = null;
@@ -22,7 +17,7 @@ function readPending() {
 async function post(path, body) {
   const response = await fetch(path, { method: 'POST', cache: 'no-store', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   let data = {};
-  try { data = await response.json(); } catch { /* empty */ }
+  try { data = await response.json(); } catch { }
   return { status: response.status, data };
 }
 
@@ -119,7 +114,6 @@ function render() {
 }
 
 function leave(url) {
-  // Only ever to the IDRAK address the server is configured with.
   if (typeof url !== 'string' || !url.startsWith(ctx.idrak_origin + '/')) return failure(503);
   sessionStorage.removeItem(KEY);
   clearInterval(timer);

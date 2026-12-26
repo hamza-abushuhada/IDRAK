@@ -3,10 +3,12 @@ import { Suspense, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
+import { usePagedRows } from "@/lib/usePaged";
 import { num } from "@/lib/format";
-import { AskIdrak, ErrorBox, Money, N, Section, Stat, StatSkeleton, Table, useName, type Col } from "@/components/app/kit";
+import { ErrorBox, Money, N, Pager, Section, Stat, StatSkeleton, Table, useName, type Col } from "@/components/app/kit";
+import { ScreenFilters } from "@/components/app/ScreenFilters";
 import { useSession } from "@/components/app/session";
-import { Badge, Card, Tabs } from "@/components/ui";
+import { Badge, Card } from "@/components/ui";
 import { useQueryParams, useScrollToHighlighted } from "@/components/workspace/common";
 
 type Emp = {
@@ -20,7 +22,6 @@ const JOBS: Record<string, [string, string]> = {
   stocker: ["Stock keeper", "أمين مستودع"], butcher: ["Butcher", "لحّام"], baker: ["Baker", "خبّاز"], pharmacist: ["Pharmacist", "صيدلاني"],
 };
 
-/** How each person sells, and where discounts or voids look unusual. Was /app/employees. */
 export default function EmployeesTab() {
   return <Suspense><Employees /></Suspense>;
 }
@@ -33,6 +34,7 @@ function Employees() {
   const highlight = get("highlight");
   const [days, setDays] = useState<"7" | "30" | "90">("30");
   const { data, error, refetch, isFetching } = useApiQuery<Emp[]>(`/ws/employees?days=${days}`, { placeholderData: (p) => p });
+  const { page, paging } = usePagedRows(data, { focus: (e) => e.id === highlight });
   useScrollToHighlighted("employees-table", highlight, !!data);
 
   const active = data?.filter((e) => e.tx > 0) || [];
@@ -53,12 +55,12 @@ function Employees() {
       ),
     },
     { key: "branch", label: tx("Branch", "الفرع"), render: (e) => <span className="whitespace-nowrap">{name(e.branch, e.branch_ar)}</span> },
-    { key: "tx", label: tx("Transactions", "العمليات"), align: "end", render: (e) => <N v={e.tx} /> },
-    { key: "revenue", label: tx("Revenue", "المبيعات"), align: "end", render: (e) => <Money v={e.revenue} /> },
-    { key: "basket", label: tx("Avg basket", "معدّل السلة"), align: "end", render: (e) => <Money v={e.basket} /> },
-    { key: "discount_rate", label: tx("Discount rate", "نسبة الخصم"), align: "end", render: (e) => <span className={`num ${e.flag && e.discount_rate > 2 ? "font-medium text-danger" : ""}`}>{e.discount_rate.toFixed(2)}%</span> },
-    { key: "void_rate", label: tx("Void rate", "نسبة الإلغاء"), align: "end", render: (e) => <span className={`num ${e.void_rate > 1.5 ? "font-medium text-danger" : ""}`}>{e.void_rate.toFixed(2)}%<span className="block text-[11px] font-normal text-ink-3">{tx(`${e.voids} voids`, `${e.voids} إلغاء`)}</span></span> },
-    ...(can("accountant") ? [{ key: "monthly_salary", label: tx("Salary / mo", "الراتب الشهري"), align: "end" as const, render: (e: Emp) => <Money v={e.monthly_salary} /> }] : []),
+    { key: "tx", label: tx("Transactions", "العمليات"), render: (e) => <N v={e.tx} /> },
+    { key: "revenue", label: tx("Revenue", "المبيعات"), render: (e) => <Money v={e.revenue} /> },
+    { key: "basket", className: "hidden xl:table-cell", label: tx("Avg basket", "معدّل السلة"), render: (e) => <Money v={e.basket} /> },
+    { key: "discount_rate", label: tx("Discount rate", "نسبة الخصم"), render: (e) => <span className={`num ${e.flag && e.discount_rate > 2 ? "font-medium text-danger" : ""}`}>{e.discount_rate.toFixed(2)}%</span> },
+    { key: "void_rate", label: tx("Void rate", "نسبة الإلغاء"), render: (e) => <span className={`num ${e.void_rate > 1.5 ? "font-medium text-danger" : ""}`}>{e.void_rate.toFixed(2)}%<span className="block text-[11px] font-normal text-ink-3">{tx(`${e.voids} voids`, `${e.voids} إلغاء`)}</span></span> },
+    ...(can("accountant") ? [{ key: "monthly_salary", label: tx("Salary / mo", "الراتب الشهري"), render: (e: Emp) => <Money v={e.monthly_salary} /> }] : []),
     { key: "flag", label: "", render: (e) => e.flag ? <Badge tone="danger"><AlertTriangle size={11} />{tx("Review", "راجِع")}</Badge> : null },
   ];
 
@@ -66,13 +68,8 @@ function Employees() {
 
   return (
     <div>
-      <p className="mb-4 max-w-2xl text-[14px] text-ink-2">
-        {tx("How each person sells — and where discounts or voids look unusual.", "كيف كل موظف عم يبيع — ووين الخصومات أو الإلغاءات مش طبيعية.")}
-      </p>
-      <div className="mb-5 flex flex-wrap items-center gap-3">
-        <Tabs value={days} onChange={setDays} items={[{ value: "7", label: tx("7 days", "7 أيام") }, { value: "30", label: tx("30 days", "30 يوم") }, { value: "90", label: tx("90 days", "90 يوم") }]} />
-        <AskIdrak className="ms-auto" q={tx("Is any cashier giving too many discounts or voiding too many sales?", "في كاشير عم يعطي خصومات كثير أو يلغي فواتير أكثر من اللازم؟")} />
-      </div>
+      <ScreenFilters values={{ days }} onApply={(v) => setDays(v.days as typeof days)} fields={[{ key: "days", base: "30", label: tx("Period", "الفترة"), options: [
+        { value: "7", label: tx("7 days", "7 أيام") }, { value: "30", label: tx("30 days", "30 يوم") }, { value: "90", label: tx("90 days", "90 يوم") }] }]} />
 
       <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {data ? (
@@ -109,11 +106,12 @@ function Employees() {
           action={isFetching && data ? <span className="text-[12px] text-ink-3">{tx("Updating…", "عم نحدّث…")}</span> : undefined}>
           <Table<Emp>
             id="employees-table"
-            rows={data}
+            rows={page}
             cols={cols}
             highlightRow={(e) => e.id === highlight}
             empty={tx("No employees yet. Cashier names come in with your sales files.", "لسا ما في موظفين. أسماء الكاشيرية بتيجي مع ملفات المبيعات.")}
           />
+          <Pager {...paging} />
           {data && <p className="border-t border-line px-4 py-2.5 text-[12px] text-ink-3">{tx(`${num(txs)} transactions in total`, `${num(txs)} عملية بالمجموع`)}</p>}
         </Section>
       )}

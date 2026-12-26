@@ -1,10 +1,3 @@
-"""Sending an order to a supplier, against a real PostgreSQL.
-
-The product's cost comes back from the database as a Decimal and the quantity
-arrives as a float. Multiplying the two raised, so no order could be sent by
-any shop: the reorder planner answered every one with an error.
-"""
-
 from decimal import Decimal as D
 from unittest.mock import AsyncMock, patch
 
@@ -34,7 +27,7 @@ class SendingAnOrder(MoneyCase):
         dates = await self.product("Dates per kg", cost="3.100")
         res, out = await self.send([(flour, 12), (dates, 2.5)])
         po = res["purchase_orders"][0]
-        self.money(po["total"], "22.810")                      # 15.060 + 7.750
+        self.money(po["total"], "22.810")
         self.money(await self.pool.fetchval("select total from purchases where id=$1::uuid", po["id"]), "22.810")
         rows = await self.pool.fetch(
             "select unit_cost, line_total from purchase_items where purchase_id=$1::uuid order by line_total desc", po["id"])

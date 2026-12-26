@@ -1,7 +1,6 @@
 'use strict';
 const AFTER_LOGIN = new URLSearchParams(location.search).get('next') === 'connect' ? '/connect' : '/pos';
 if (AFTER_LOGIN === '/connect') document.getElementById('connect-hint').hidden = false;
-// Credentials are sent once over HTTPS and never stored in the page or browser storage.
 async function signIn(body, errorEl, button, fields) {
   errorEl.textContent = '';
   button.disabled = true;

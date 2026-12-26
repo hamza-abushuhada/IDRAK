@@ -1,5 +1,3 @@
-"""Synthetic Connect fixtures on an isolated, loopback-only PostgreSQL server."""
-
 import asyncio
 import unittest
 import uuid

@@ -1,8 +1,3 @@
-"""Independent recomputation of IDRAK synthetic dataset financials.
-
-Reads the QA CSVs with stdlib csv + Decimal only. No IDRAK code involved.
-Usage: python -I compute_expected.py <dataset_dir> <out_json>
-"""
 import csv
 import json
 import sys
@@ -57,14 +52,13 @@ def main(base, out_path):
         "by_customer": {},
     }
 
-    # ---------- sales ----------
     invoices = set()
     lines = 0
-    gross = D0           # qty * unit_price
-    disc_total = D0      # resolved discount amount
+    gross = D0
+    disc_total = D0
     tax_total = D0
-    cost_total = D0      # historical cost on the sale line
-    total_col = D0       # the file's own `total` column
+    cost_total = D0
+    total_col = D0
     pct_disc_lines = 0
     abs_disc_lines = 0
     branch = defaultdict(lambda: {"gross": D0, "disc": D0, "tax": D0, "cost": D0,
@@ -183,16 +177,15 @@ def main(base, out_path):
         "gross_incl_tax": str(q3(gross - disc_total + tax_total)),
     }
 
-    # ---------- returns ----------
     r_inv, r_lines, r_val, r_cost, r_tax = set(), 0, D0, D0, D0
     r_by_branch = defaultdict(lambda: D0)
     r_by_month = defaultdict(lambda: D0)
     for r in read_rows(f"{base}/11_returns.csv"):
-        qty = dec(r["quantity"])          # negative
+        qty = dec(r["quantity"])
         up = dec(r["unit_price"])
         r_inv.add(r["invoice_number"])
         r_lines += 1
-        r_val += -(qty * up)              # positive magnitude
+        r_val += -(qty * up)
         r_cost += -(qty * dec(r["cost"]))
         r_tax += dec(r["tax"])
         r_by_branch[r["branch"]] += -(qty * up)
@@ -209,7 +202,6 @@ def main(base, out_path):
     agg["sales"]["net_after_discount_and_returns_ex_tax"] = str(
         q3(gross - disc_total - r_val))
 
-    # ---------- purchases ----------
     p_inv, p_lines, p_val = set(), 0, D0
     p_by_supplier = defaultdict(lambda: {"value": D0, "invoices": set(), "lines": 0})
     p_by_branch = defaultdict(lambda: D0)
@@ -235,7 +227,6 @@ def main(base, out_path):
         "by_branch": {k: str(q3(v)) for k, v in sorted(p_by_branch.items())},
     }
 
-    # ---------- breakdowns ----------
     agg["by_branch"] = {
         k: {"gross": str(q3(v["gross"])), "discounts": str(q3(v["disc"])),
             "net": str(q3(v["gross"] - v["disc"])), "tax": str(q3(v["tax"])),
@@ -271,7 +262,6 @@ def main(base, out_path):
         for k, v in sorted(payment.items())
     }
 
-    # products: loss-makers, top sellers, multi-cost SKUs
     prod_out = {}
     for sku, v in product.items():
         net = v["gross"] - v["disc"]
@@ -290,7 +280,6 @@ def main(base, out_path):
     agg["top_products_by_net"] = sorted(
         prod_out.items(), key=lambda t: Decimal(t[1]["net"]), reverse=True)[:15]
 
-    # customers: loyal / dormant
     cust_out = {k: {"gross": str(q3(v["gross"])), "invoices": len(v["invoices"]),
                     "first": v["first"], "last": v["last"]}
                 for k, v in customer.items()}

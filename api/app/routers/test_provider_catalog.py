@@ -1,18 +1,3 @@
-"""What the connector catalogue is allowed to claim.
-
-A merchant inspecting production found both real connectors reported as
-`status: coming_soon`, `is_implemented: false`, `inventory: false`, and a wizard
-that said online stores could not be connected from this deployment — while the
-connectors were built, configured and working. Every one of those claims came
-from a column somebody had to remember to update, and the migrations that
-introduced Loyverse and WooCommerce could not update them, because they wrote
-ON CONFLICT DO NOTHING against rows that already existed.
-
-These tests fix the shape of the answer, not the contents of a table: the
-catalogue is derived, so a stale row cannot hide a working connector and a
-seeded flag cannot promise one this deployment is not configured for.
-"""
-
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -40,7 +25,6 @@ ROWS = [
     {"code": "cloud_api", "name": "Cloud POS", "name_ar": None, "category": "cloud_api",
      "status": "coming_soon", "is_implemented": False, "capabilities": {}, "description": None,
      "description_ar": None, "sort": 10},
-    # Exactly as production had them: stale, and wrong in three ways at once.
     {"code": "loyverse", "name": "Loyverse POS", "name_ar": None, "category": "cloud_api",
      "status": "coming_soon", "is_implemented": False,
      "capabilities": {"inventory": False, "initial_import": True}, "description": None,
@@ -70,7 +54,6 @@ class AStaleRowCannotHideAWorkingConnector(unittest.TestCase):
             self.assertTrue(by_code[code]["is_implemented"], code)
 
     def test_capabilities_come_from_the_adapter_not_the_row(self):
-        """The row said Loyverse keeps no stock; migration 025 gave it authority over stock."""
         by_code = {p["code"]: p for p in _catalog()}
         self.assertTrue(by_code["loyverse"]["capabilities"]["inventory"])
         self.assertTrue(by_code["woocommerce"]["capabilities"]["webhook"])
@@ -81,11 +64,9 @@ class AStaleRowCannotHideAWorkingConnector(unittest.TestCase):
 class ASeededFlagCannotPromiseWhatTheBuildCannotDo(unittest.TestCase):
 
     def test_an_unconfigured_deployment_reports_coming_soon(self):
-        """Honest in the other direction: no credentials here, so no promise here."""
         by_code = {p["code"]: p for p in _catalog(loyverse=False, woo=False)}
         self.assertEqual(by_code["loyverse"]["status"], "coming_soon")
         self.assertEqual(by_code["woocommerce"]["status"], "coming_soon")
-        # Still implemented — the code exists; it is this server that is not set up.
         self.assertTrue(by_code["loyverse"]["is_implemented"])
 
     def test_a_provider_with_no_adapter_stays_coming_soon(self):
@@ -109,7 +90,6 @@ class InternalToolingDoesNotReachAMerchant(unittest.TestCase):
         self.assertFalse(by_code["loyverse"]["internal"])
 
     def test_the_set_is_a_property_of_the_connector_not_of_an_organization(self):
-        """No organization id anywhere near it, so every tenant gets one answer."""
         self.assertEqual(registry.INTERNAL, frozenset({"demo", "lab_pos", "lab_web"}))
         for code in registry.INTERNAL:
             self.assertTrue(registry.is_internal(code))
@@ -118,8 +98,6 @@ class InternalToolingDoesNotReachAMerchant(unittest.TestCase):
 
 
 class TheTwoSurfacesCannotDisagree(unittest.TestCase):
-    """/status said available while /providers said coming soon. One function now."""
-
     def test_status_and_the_catalogue_read_the_same_gate(self):
         import asyncio
         for loyverse, woo in ((True, True), (True, False), (False, True), (False, False)):

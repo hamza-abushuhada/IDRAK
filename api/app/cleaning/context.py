@@ -3,7 +3,6 @@ from .arabic import match_key
 from .engine import Context
 
 
-# cleaning_rules.column_kind values written by older code -> the engine's column kind.
 KIND_ALIAS = {"payment_method": "payment", "product": "product", "branch": "branch", "city": "city", "cashier": "person", "area": "area"}
 
 

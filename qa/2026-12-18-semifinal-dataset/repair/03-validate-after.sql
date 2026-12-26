@@ -1,9 +1,4 @@
--- 03 — POST-REPAIR VALIDATION.  READ ONLY.
--- Run after the backfill, with the same :org, and compare to 02's output.
---    psql -v org="'<uuid>'" -f 03-validate-after.sql
-
 \echo '=== A. nothing but unit_cost may have moved ==='
--- Re-run 02''s relationship counts. Every number must be IDENTICAL to before.
 select
   (select count(*) from sales        where org_id = :org)                          sales,
   (select count(*) from sale_items   where org_id = :org)                          sale_items,
@@ -17,7 +12,6 @@ select
   (select count(*) from purchases    where org_id = :org)                          purchases;
 
 \echo '=== B. revenue must not have moved at all ==='
--- The repair touches cost only. If any of these differ from 02, stop and roll back.
 select
   count(*) filter (where s.status='completed')                                sales,
   count(*) filter (where s.status='returned')                                 returns,
@@ -48,7 +42,7 @@ select count(*) pos_lines_in_backup
 from sale_items_unit_cost_backup b
 join sale_items si on si.id = b.sale_item_id
 join sales s on s.id = si.sale_id
-where s.pos_connection_id is not null;      -- must be 0
+where s.pos_connection_id is not null;
 
 \echo '=== F. the figures the dashboard will now show ==='
 select round(sum((s.subtotal - s.discount)

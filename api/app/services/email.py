@@ -1,3 +1,4 @@
+import base64
 import html
 import os
 
@@ -15,7 +16,8 @@ def layout(title: str, body_html: str, locale: str = "ar", cta: tuple[str, str] 
     return page(preheader=preheader or title, title_ar=title if rtl else None, title_en=None if rtl else title, body=body)
 
 
-async def send(to: str | list[str], subject: str, html_body: str, reply_to: str | None = None) -> dict:
+async def send(to: str | list[str], subject: str, html_body: str, reply_to: str | None = None,
+               files: list[tuple[str, bytes]] | None = None) -> dict:
     if not settings.resend_api_key:
         return {"ok": False, "error": "RESEND_API_KEY not configured"}
     to_list = [to] if isinstance(to, str) else to
@@ -26,6 +28,8 @@ async def send(to: str | list[str], subject: str, html_body: str, reply_to: str 
     payload = {"from": f"Idrak <{settings.resend_from}>", "to": real, "subject": subject, "html": html_body}
     if reply_to:
         payload["reply_to"] = reply_to
+    if files:
+        payload["attachments"] = [{"filename": name, "content": base64.b64encode(body).decode()} for name, body in files]
     try:
         async with httpx.AsyncClient(timeout=20) as cx:
             r = await cx.post("https://api.resend.com/emails", json=payload, headers={"Authorization": f"Bearer {settings.resend_api_key}"})

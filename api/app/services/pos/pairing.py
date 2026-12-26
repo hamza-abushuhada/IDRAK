@@ -1,4 +1,3 @@
-"""Server-only pairing and encrypted Lab credentials. No caller-supplied origins."""
 import base64
 import hashlib
 import hmac
@@ -17,11 +16,8 @@ from fastapi import HTTPException
 
 from ... import db
 
-# The published Lab. Used when IDRAK_LAB_ORIGIN is unset, which is how
-# production must be configured.
 LAB_ORIGIN = 'https://idrak-connect-lab.vercel.app'
 TTL = 300
-# The redirect flow lets the owner sign in to their POS first; the code itself still lives TTL.
 REDIRECT_TTL = 600
 LOCALES = ('ar', 'en')
 _STATE_RE = re.compile(r'[A-Za-z0-9_-]{43}')
@@ -30,11 +26,6 @@ _RESERVED_SUFFIXES = ('.localhost', '.local', '.internal', '.test', '.invalid', 
 
 
 def _canonical_origin(value):
-    """Return 'https://host' for a bare public HTTPS origin, else raise ValueError.
-
-    No credentials, path, query, fragment, non-443 port, IP literal or
-    local/reserved hostname, so the server can only ever call a named host.
-    """
     if not isinstance(value, str) or len(value) > 300 or value != value.strip():
         raise ValueError()
     parts = urlsplit(value)
@@ -49,8 +40,7 @@ def _canonical_origin(value):
     except ValueError:
         pass
     else:
-        raise ValueError()  # IP literals are never allowed
-    # The top-level label must contain a letter: blocks shorthand IPs like 127.1 or 2130706433.
+        raise ValueError()
     if (not _HOST_RE.fullmatch(host) or host == 'localhost' or host.endswith(_RESERVED_SUFFIXES)
             or not re.search('[a-z]', host.rsplit('.', 1)[-1])):
         raise ValueError()
@@ -58,13 +48,6 @@ def _canonical_origin(value):
 
 
 def lab_origin():
-    """The single Lab origin this server may contact.
-
-    Unset → the published Lab. Otherwise IDRAK_LAB_ORIGIN must exactly match the
-    published Lab or an origin listed in IDRAK_LAB_ALLOWED_ORIGINS (comma
-    separated, exact origins, no wildcards), e.g. a dedicated staging Lab.
-    Any invalid value fails closed; it never falls back to another origin.
-    """
     configured = os.environ.get('IDRAK_LAB_ORIGIN', '')
     if not configured:
         return LAB_ORIGIN
@@ -80,15 +63,6 @@ LOOPBACK_HOSTS = ('127.0.0.1', 'localhost')
 
 
 def legacy_lab_base_url(stored):
-    """Validate the stored base_url of an UNPAIRED (local-demo) Lab connection.
-
-    Allowed: a plain-HTTP loopback Lab for local development (never on a
-    serverless host, where loopback is meaningless and only an SSRF risk), or
-    exactly the active configured Lab origin. Anything else, including the
-    published Lab whenever a different Lab origin is configured, raises
-    ValueError before any request is made. Paired connections are validated
-    separately against lab_origin().
-    """
     from . import lab
     value = stored or lab.DEFAULT_BASE_URL
     if not isinstance(value, str):
@@ -139,7 +113,6 @@ def _sign(data):
 
 
 def linking_available():
-    """True only when this server can really link a Lab shop (keys, encryption, Lab origin)."""
     try:
         key()
         cipher()
@@ -150,8 +123,8 @@ def linking_available():
 
 
 def new_intent(org_id, user_id):
-    cipher()  # Fail before issuing a request that cannot be persisted securely.
-    configured_origin()  # ...or redeemed against a valid Lab origin.
+    cipher()
+    configured_origin()
     data = {'aud': 'idrak-lab-pairing-v1', 'org': str(org_id), 'user': str(user_id),
             'nonce': str(uuid4()), 'exp': int(time.time()) + TTL}
     return {'intent': _sign(data), 'expires_at': data['exp']}
@@ -165,10 +138,6 @@ def clean_name(value, limit=80):
 
 
 def new_authorization(org_id, user_id, locale, org_name=''):
-    """Start the redirect flow: a signed request bound to this org + user and to
-    sha256(state). Returns the Lab address to send the browser to; the request
-    and state travel only in the URL fragment (never sent to servers or logs).
-    The browser keeps intent + state for the callback; the server re-checks both."""
     cipher()
     origin = configured_origin()
     state = secrets.token_urlsafe(32)
@@ -198,8 +167,6 @@ def validate_intent(value, org_id, user_id, state=None):
         if type(data['exp']) is not int or not time.time() < data['exp'] <= time.time() + ttl + 5:
             raise ValueError()
         UUID(data['nonce'])
-        # Redirect requests are redeemable only with the state they were issued with;
-        # manual pairing requests never take one.
         if redirect != (state is not None):
             raise ValueError()
         if redirect and (not isinstance(state, str) or not _STATE_RE.fullmatch(state) or not hmac.compare_digest(
@@ -237,7 +204,6 @@ async def exchange_remote(code, intent, origin):
             raise ValueError()
         return response.json()
     except (httpx.HTTPError, ValueError):
-        # Never include upstream bodies, headers, credentials or exception strings.
         raise HTTPException(502, 'Lab pairing service unavailable; request a new pairing code') from None
 
 
@@ -264,7 +230,7 @@ async def redeem(code, intent, ctx, state=None):
             row = await c.fetchrow('''SELECT id FROM pos_connections WHERE org_id=$1 AND provider_code=$2
                                       AND account_ref=$3 ORDER BY created_at LIMIT 1 FOR UPDATE''', ctx.org_id, provider, shop)
             config = {'paired_lab': True, 'channel': channel, 'sales_adjust_inventory': False,
-                      'auto_sync': True, 'base_url': origin}  # binds these credentials to this Lab
+                      'auto_sync': True, 'base_url': origin}
             if row:
                 cid = row['id']
                 await c.execute("UPDATE pos_connections SET status='connected',config=$3,updated_at=now() WHERE id=$1 AND org_id=$2",

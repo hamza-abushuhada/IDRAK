@@ -1,7 +1,3 @@
-"""Reading uploaded files by what they contain, not what they're called.
-
-Run from api/:  python -m unittest app.cleaning.test_io
-"""
 import gzip
 import io
 import unittest

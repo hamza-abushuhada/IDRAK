@@ -17,7 +17,6 @@ recv=defaultdict(D)
 for r in rows("12_purchases.csv"):
     nm=r["product"].strip(); b=r["branch"].strip()
     q=D(r["quantity"].strip()); recv[(b,nm)]+=q
-    # importer: piece price = total/qty updates products.cost each time
     per=(D(r["total"].strip())/q).quantize(D("0.001"))
     last_purchase_cost[nm]=per
 
@@ -29,9 +28,8 @@ for fn in sorted(os.listdir(base)):
             if q>0: sold[(r["branch"].strip(), r["product"].strip())]+=q
 for r in rows("11_returns.csv"):
     q=D(r["quantity"].strip())
-    if q<0: sold[(r["branch"].strip(), r["product"].strip())]+=q   # SIGN=-1 -> subtracts
+    if q<0: sold[(r["branch"].strip(), r["product"].strip())]+=q
 
-# IDRAK: expected = recv - sold ; actual = opening ; loss = (expected-actual)*p.cost ; only where diff>=2
 for label, costmap in (("post-purchase cost (products.cost after file 12)", last_purchase_cost),
                        ("catalogue cost (file 02)", cost_cat)):
     per_branch=defaultdict(D); n=0
@@ -48,7 +46,6 @@ for label, costmap in (("post-purchase cost (products.cost after file 12)", last
         print(f"  {b:28s} loss={v:12,.0f}   /12 = {v/12:10,.0f} per month")
     print(f"  TOTAL loss = {tot:,.0f}   monthly = {tot/12:,.0f}   'per year' = {tot:,.0f}")
 
-# correct: opening + recv - sold = expected closing ; actual unknown (never counted again)
 tr=sum(recv.values()); ts=sum(sold.values()); to=sum(opening.values())
 print(f"\ntotal opening units={to}  received={tr}  sold(net)={ts}")
 print(f"expected closing units = opening+recv-sold = {to+tr-ts}")

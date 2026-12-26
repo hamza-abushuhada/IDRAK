@@ -1,17 +1,4 @@
-"""What the import refuses to write, on a fake database.
-
-Run from api/:  python -m unittest app.routers.test_import_safety
-
-The same export, renamed, used to import every sale a second time; a merge
-nobody had opened was applied because "Apply & import" counted as a yes to all
-of them; a phone number shared by two people hung one person's sale on the
-other; and undo left a product list's stock exactly as the import had set it.
-
-The data here is synthetic and sector-neutral. FakeConn answers the queries the
-import asks by matching on the statement, so these run with no database.
-"""
-
-import types
+import datetime as dt
 import unittest
 import uuid
 from decimal import Decimal
@@ -20,8 +7,9 @@ from unittest import mock
 import asyncpg
 from fastapi import HTTPException
 
-from app.cleaning.fields import ENTITY_KEY, field_signature
 from app.routers import data
+from app.services.imports import apply, uploads
+from app.services.imports.values import same_person, sku_key, valid_barcode
 from app.routers.test_import_apply import CTX, FakeConn, _Tx, mapping_of
 
 H = ["Invoice No", "Date", "Branch", "Item", "Qty", "Unit Price", "Cost", "Phone", "Customer"]
@@ -32,13 +20,11 @@ ROWS = [["1", "2026-01-05", "Main", "Whole Milk 1L", "2", "1.250", "0.900", "+96
 
 
 class Answering(FakeConn):
-    """A FakeConn that can be told what a lookup returns."""
-
     def __init__(self, *, twin=None, sales=(), customers=(), locked=True):
         super().__init__()
         self._twin = twin
-        self._sales = list(sales)          # (invoice_number, date, branch_id) already in the data
-        self._customers = list(customers)  # dicts with id, phone, full_name
+        self._sales = list(sales)
+        self._customers = list(customers)
         self._locked = locked
         self.advisory = []
 
@@ -67,7 +53,7 @@ async def run_import(conn, rows=ROWS, headers=H, fields=F, entity="sales", chang
     run_row = {"columns": headers, "mapping": mapping, "entity": entity, "stats": {"entity": entity},
                "imported_at": None, "reverted_at": None, "upload_id": str(uuid.uuid4()), "file_name": "f.csv",
                "batch_id": None, "score_before": {"score": 50}, "score_after": {"score": 90},
-               "content_hash": data.content_hash(headers, rows) if content else None}
+               "content_hash": uploads.content_hash(headers, rows) if content else None}
     fetchrow = mock.AsyncMock(side_effect=[run_row, {"raw_rows": rows}])
     with mock.patch.object(data.db, "fetchrow", fetchrow), \
             mock.patch.object(data.db, "fetch", mock.AsyncMock(return_value=list(changes))), \
@@ -86,65 +72,58 @@ def change(row, column, old, new, rule, status="proposed", group=None):
 class ContentFingerprint(unittest.TestCase):
 
     def test_the_same_rows_hash_the_same_whatever_the_file_is_called(self):
-        self.assertEqual(data.content_hash(H, ROWS), data.content_hash(H, [list(r) for r in ROWS]))
+        self.assertEqual(uploads.content_hash(H, ROWS), uploads.content_hash(H, [list(r) for r in ROWS]))
 
     def test_stray_spaces_and_number_types_do_not_change_the_fingerprint(self):
         padded = [[" 1 ", "2026-01-05", "Main", "Whole Milk 1L", 2, "1.250", "0.900", "+962791234567", "Ali"],
                   ROWS[1]]
-        self.assertEqual(data.content_hash(H, padded), data.content_hash(H, ROWS))
+        self.assertEqual(uploads.content_hash(H, padded), uploads.content_hash(H, ROWS))
 
     def test_a_changed_cell_changes_the_fingerprint(self):
         other = [ROWS[0][:4] + ["3"] + ROWS[0][5:], ROWS[1]]
-        self.assertNotEqual(data.content_hash(H, other), data.content_hash(H, ROWS))
+        self.assertNotEqual(uploads.content_hash(H, other), uploads.content_hash(H, ROWS))
 
     def test_a_different_column_order_is_a_different_file(self):
-        self.assertNotEqual(data.content_hash(list(reversed(H)), ROWS), data.content_hash(H, ROWS))
+        self.assertNotEqual(uploads.content_hash(list(reversed(H)), ROWS), uploads.content_hash(H, ROWS))
 
 
 class BeforeTheMigration(unittest.IsolatedAsyncioTestCase):
-    """Released ahead of migration 017, the app must still take files.
-
-    An INSERT naming uploads.content_hash on a database without the column fails, and
-    with it every upload. The column is asked for once instead, the insert leaves it
-    out while it is missing, and the duplicate-file guard waits.
-    """
-
     def setUp(self):
-        data._HASH_COLUMN = None
+        uploads._HASH_COLUMN = None
 
     def tearDown(self):
-        data._HASH_COLUMN = None
+        uploads._HASH_COLUMN = None
 
     async def test_the_insert_leaves_the_column_out_until_it_exists(self):
-        fetchval = mock.AsyncMock(side_effect=[None, "u1"])  # the column is not there, then the insert
+        fetchval = mock.AsyncMock(side_effect=[None, "u1"])
         with mock.patch.object(data.db, "fetchval", fetchval):
-            self.assertFalse(await data.uploads_have_hash())
-            cols = "with hash" if await data.uploads_have_hash() else "without"
+            self.assertFalse(await uploads.uploads_have_hash())
+            cols = "with hash" if await uploads.uploads_have_hash() else "without"
         self.assertEqual(cols, "without")
 
     async def test_a_missing_column_is_re_checked_so_the_guard_starts_by_itself(self):
         with mock.patch.object(data.db, "fetchval", mock.AsyncMock(return_value=None)):
-            self.assertFalse(await data.uploads_have_hash())
-        data._HASH_COLUMN = (False, data.time.monotonic() - data._HASH_RECHECK - 1)
+            self.assertFalse(await uploads.uploads_have_hash())
+        uploads._HASH_COLUMN = (False, uploads.time.monotonic() - uploads._HASH_RECHECK - 1)
         with mock.patch.object(data.db, "fetchval", mock.AsyncMock(return_value=1)):
-            self.assertTrue(await data.uploads_have_hash())
+            self.assertTrue(await uploads.uploads_have_hash())
 
     async def test_the_import_runs_with_no_hash_and_writes_the_sales(self):
         conn = Answering()
         res = await run_import(conn, content=False)
         self.assertEqual(res["imported"]["sales"], 2)
-        self.assertEqual(conn.advisory, [])  # no guard, and no error either
+        self.assertEqual(conn.advisory, [])
 
     def test_the_run_is_read_through_to_jsonb_so_one_statement_fits_both_schemas(self):
         import inspect
-        src = inspect.getsource(data.apply_run)
+        src = inspect.getsource(apply._read_run)
         self.assertIn("to_jsonb(u) ->> 'content_hash'", src)
 
 
 class TheSameFileTwice(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_file_already_imported_is_refused_and_writes_nothing(self):
-        twin = {"file_name": "sales-january.xlsx", "imported_at": data.dt.datetime(2026, 2, 1)}
+        twin = {"file_name": "sales-january.xlsx", "imported_at": dt.datetime(2026, 2, 1)}
         conn = Answering(twin=twin)
         with self.assertRaises(HTTPException) as cm:
             await run_import(conn)
@@ -158,7 +137,7 @@ class TheSameFileTwice(unittest.IsolatedAsyncioTestCase):
         await run_import(conn)
         self.assertEqual(len(conn.advisory), 1)
         self.assertTrue(conn.advisory[0].startswith(f"{CTX.org_id}:"))
-        self.assertIn(data.content_hash(H, ROWS), conn.advisory[0])
+        self.assertIn(uploads.content_hash(H, ROWS), conn.advisory[0])
 
     async def test_a_second_request_mid_import_is_refused_without_writing(self):
         class Busy(Answering):
@@ -174,17 +153,12 @@ class TheSameFileTwice(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(conn.copies, {})
 
     async def test_a_file_from_another_organization_is_not_this_one_s_twin(self):
-        # The lookup is scoped by org_id; a twin only comes back for this org.
         conn = Answering(twin=None)
         res = await run_import(conn)
         self.assertEqual(res["imported"]["sales"], 2)
 
 
 class PartialOverlap(unittest.IsolatedAsyncioTestCase):
-    """Two files that share a few days: the shared days are skipped, not doubled."""
-
-    # No branch column, so the invoices this organization already has are keyed by
-    # number and day alone — as they are for a single-branch shop.
     H1 = [h for h in H if h != "Branch"]
     F1 = {h: f for h, f in F.items() if h != "Branch"}
     R1 = [[v for i, v in enumerate(r) if H[i] != "Branch"] for r in ROWS]
@@ -193,30 +167,26 @@ class PartialOverlap(unittest.IsolatedAsyncioTestCase):
         return await run_import(Answering(sales=sales), rows=self.R1, headers=self.H1, fields=self.F1)
 
     async def test_an_invoice_already_in_the_data_is_skipped_with_its_reason(self):
-        res = await self._apply([("1", data.dt.date(2026, 1, 5), None)])
+        res = await self._apply([("1", dt.date(2026, 1, 5), None)])
         self.assertEqual(res["imported"]["sales"], 1)
         self.assertEqual(res["imported"]["already_imported"], 1)
         self.assertIn("already in your data", res["skipped"]["sample"][0]["reason"])
 
     async def test_the_same_number_on_another_day_still_imports(self):
-        res = await self._apply([("1", data.dt.date(2025, 12, 5), None)])
+        res = await self._apply([("1", dt.date(2025, 12, 5), None)])
         self.assertEqual(res["imported"]["sales"], 2)
 
     async def test_the_same_number_at_another_branch_still_imports(self):
-        res = await self._apply([("1", data.dt.date(2026, 1, 5), uuid.uuid4())])
+        res = await self._apply([("1", dt.date(2026, 1, 5), uuid.uuid4())])
         self.assertEqual(res["imported"]["sales"], 2)
 
 
 class ApprovalIsNotImplied(unittest.IsolatedAsyncioTestCase):
-    """A merge or a row drop is written only where the user approved it."""
-
     async def _items(self, changes):
         conn = Answering()
         await run_import(conn, changes=changes)
         return [i for i in conn.copies.get("sale_items", [])], conn.copies.get("products", [])
 
-    # A misspelling of the item on the second row, which the cleaner proposes merging
-    # into the first. The two names are distinct to the import's own name lookup.
     TYPO = [ROWS[0], ROWS[1][:3] + ["Wohle Milk 1L"] + ROWS[1][4:]]
 
     async def test_an_unapproved_merge_is_not_written(self):
@@ -251,7 +221,6 @@ class ApprovalIsNotImplied(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([p["name"] for p in conn.copies["products"]], ["Whole Milk 1L"])
 
     async def test_an_unanswered_fils_question_stops_the_import(self):
-        """Left open it used to go in as written: 8950 fils became JD 8,950."""
         conn = Answering()
         with self.assertRaises(HTTPException) as stopped:
             await run_import(conn, changes=[change(0, "Unit Price", "8950", "8.950", "fils_detected")])
@@ -265,9 +234,6 @@ class ApprovalIsNotImplied(unittest.IsolatedAsyncioTestCase):
 
 
 class FilsIsOneUnitPerLine(unittest.IsolatedAsyncioTestCase):
-    """A line's amounts move to dinars together, or stay as the file wrote them."""
-
-    # 2 x 1250 fils = 2500: price, cost and total all written in fils on row 0.
     ROWS = [["1", "2026-01-05", "Main", "Whole Milk 1L", "2", "1250", "900", "", ""]]
 
     def _fils(self, status_price, status_cost):
@@ -310,18 +276,18 @@ class FilsIsOneUnitPerLine(unittest.IsolatedAsyncioTestCase):
 class CustomerIdentity(unittest.TestCase):
 
     def test_a_blank_or_placeholder_name_never_contradicts(self):
-        self.assertTrue(data.same_person(None, "Ali", "+962791234567"))
-        self.assertTrue(data.same_person("+962791234567", "Ali", "+962791234567"))
-        self.assertTrue(data.same_person("Ali", "", "+962791234567"))
+        self.assertTrue(same_person(None, "Ali", "+962791234567"))
+        self.assertTrue(same_person("+962791234567", "Ali", "+962791234567"))
+        self.assertTrue(same_person("Ali", "", "+962791234567"))
 
     def test_a_longer_form_or_a_spelling_slip_is_the_same_person(self):
-        self.assertTrue(data.same_person("Ali Hassan", "Ali Hassan Omar"))
-        self.assertTrue(data.same_person("محمد أحمد", "محمد احمد"))
-        self.assertTrue(data.same_person("Mohammad Ahmad", "Mohamad Ahmad"))
+        self.assertTrue(same_person("Ali Hassan", "Ali Hassan Omar"))
+        self.assertTrue(same_person("محمد أحمد", "محمد احمد"))
+        self.assertTrue(same_person("Mohammad Ahmad", "Mohamad Ahmad"))
 
     def test_two_different_names_are_two_customers(self):
-        self.assertFalse(data.same_person("Ali Hassan", "Rana Khaled"))
-        self.assertFalse(data.same_person("مؤسسة النور", "سامر العلي"))
+        self.assertFalse(same_person("Ali Hassan", "Rana Khaled"))
+        self.assertFalse(same_person("مؤسسة النور", "سامر العلي"))
 
 
 class SharedPhone(unittest.IsolatedAsyncioTestCase):
@@ -331,7 +297,6 @@ class SharedPhone(unittest.IsolatedAsyncioTestCase):
         conn = Answering(customers=[known])
         res = await run_import(conn)
         self.assertEqual(res["customer_conflicts"]["count"], 1)
-        # A customer of its own, and the invoice points at it, not at Rana.
         made = conn.copies["customers"]
         self.assertEqual([cu["full_name"] for cu in made], ["Ali"])
         linked = {s["customer_id"] for s in conn.copies["sales"] if s["customer_id"]}
@@ -351,15 +316,15 @@ class ProductIdentityAtImport(unittest.TestCase):
     def test_placeholder_item_codes_identify_nothing(self):
         for v in ("", "0", "000", "NA", "N/A", "-", "none", " "):
             with self.subTest(v):
-                self.assertEqual(data._sku_key(v), "")
+                self.assertEqual(sku_key(v), "")
 
     def test_a_real_item_code_is_read_whatever_its_spacing(self):
-        self.assertEqual(data._sku_key(" mlk-full 1l "), "MLK-FULL1L")
+        self.assertEqual(sku_key(" mlk-full 1l "), "MLK-FULL1L")
 
     def test_a_barcode_must_look_like_one(self):
-        self.assertTrue(data._valid_barcode("6281000011"))
-        self.assertFalse(data._valid_barcode("12"))
-        self.assertFalse(data._valid_barcode("00000000"))
+        self.assertTrue(valid_barcode("6281000011"))
+        self.assertFalse(valid_barcode("12"))
+        self.assertFalse(valid_barcode("00000000"))
 
 
 class UndoPutsBackWhatItOverwrote(unittest.IsolatedAsyncioTestCase):
@@ -367,7 +332,7 @@ class UndoPutsBackWhatItOverwrote(unittest.IsolatedAsyncioTestCase):
     BID = str(uuid.uuid4())
 
     def _run(self, stats):
-        return {"id": "r1", "imported_at": data.dt.datetime(2026, 2, 1), "reverted_at": None,
+        return {"id": "r1", "imported_at": dt.datetime(2026, 2, 1), "reverted_at": None,
                 "upload_id": str(uuid.uuid4()), "stats": stats}
 
     async def _undo(self, stats, conn=None):
@@ -384,7 +349,7 @@ class UndoPutsBackWhatItOverwrote(unittest.IsolatedAsyncioTestCase):
         sql = [q for q, _ in conn.executed if "inventory_levels" in q]
         self.assertTrue(any("update inventory_levels" in q for q in sql))
         args = next(a for q, a in conn.executed if "update inventory_levels" in q)
-        self.assertEqual(args[3:], (12.0, 40.0))  # back to 12, and only while it is still 40
+        self.assertEqual(args[3:], (12.0, 40.0))
 
     async def test_a_stock_row_the_import_created_is_removed(self):
         _, conn = await self._undo({"old_stock": [[self.BID, self.PID, None, 40.0]]})
@@ -405,8 +370,6 @@ class UndoPutsBackWhatItOverwrote(unittest.IsolatedAsyncioTestCase):
     async def test_a_cost_corrected_after_the_import_is_left_alone(self):
         _, conn = await self._undo({"old_costs": [[self.PID, 0.9, 1.1]]})
         sql, args = next((q, a) for q, a in conn.executed if "set cost" in q)
-        # Only while the import's own value is still there — compared with a
-        # tolerance, because what the run recorded comes back as a float.
         self.assertIn("abs(cost - $4::numeric) < 0.0005", sql)
         self.assertEqual(args[1:], (0.9, CTX.org_id, 1.1))
 
@@ -440,7 +403,7 @@ class UndoPutsBackWhatItOverwrote(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_run_already_undone_is_refused(self):
         run = self._run({})
-        run["reverted_at"] = data.dt.datetime(2026, 2, 2)
+        run["reverted_at"] = dt.datetime(2026, 2, 2)
         with mock.patch.object(data.db, "fetchrow", mock.AsyncMock(return_value=run)):
             with self.assertRaises(HTTPException) as cm:
                 await data.undo_run("r1", CTX)

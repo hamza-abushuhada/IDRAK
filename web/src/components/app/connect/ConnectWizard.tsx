@@ -17,34 +17,27 @@ import { friendlyError, HISTORY_CHOICES, internalTools, PHASES, phaseOf, type Pr
 import { savePending } from "./pending";
 import { VendorLogo } from "./vendors";
 
-type SystemType = "pos" | "store";
+export type SystemType = "pos" | "store";
 export type Choice = "lab" | "loyverse" | "storekey" | "woocommerce";
 type Check = { name: string; ok: boolean };
 type TestResult = { ok: boolean; checks: Check[] };
 
-// The manual pairing-code method stays as an admin fallback, reachable only with ?pairing=manual.
 const manualPairing = () => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("pairing") === "manual";
 
-export default function ConnectWizard({ open, onOpenChange, providers, labLinking, loyverseAvailable = false, storeKeyAvailable = false, wooAvailable = false, initialChoice, initialShopUrl = "", onConnected }: {
+export default function ConnectWizard({ open, onOpenChange, providers, labLinking, loyverseAvailable = false, storeKeyAvailable = false, wooAvailable = false, initialChoice, initialType, initialShopUrl = "", onConnected }: {
   open: boolean; onOpenChange: (o: boolean) => void; providers: Provider[] | undefined;
-  /** The server can really link a Lab shop here (true on Staging). Demo POS never depends on it. */
   labLinking: boolean;
-  /** Hidden until a real Loyverse integration is proven (server flag + registered app). */
   loyverseAvailable?: boolean;
-  /** Online store by API key (IDRAK Connect Lab store), only where the server enables it. */
   storeKeyAvailable?: boolean;
-  /** WooCommerce can really be linked here (server flag + callback URLs configured). */
   wooAvailable?: boolean;
-  initialChoice?: Choice | null; onConnected: () => void;
-  /** The shop being approved again, so its owner does not have to type it. */
+  initialType?: SystemType; initialChoice?: Choice | null; onConnected: () => void;
   initialShopUrl?: string;
 }) {
   const tx = useTx();
   const { session, me } = useSession();
-  const [step, setStep] = useState<WizardStep>(initialChoice ? "connect" : "type");
-  // T2.4: the owner chooses how far back the first import reaches.
+  const [step, setStep] = useState<WizardStep>(initialChoice ? "connect" : initialType ? "provider" : "type");
   const [months, setMonths] = useState<number>(3);
-  const [type, setType] = useState<SystemType>("pos");
+  const [type, setType] = useState<SystemType>(initialType ?? "pos");
   const [choice, setChoice] = useState<Choice | null>(initialChoice ?? null);
   const [connIds, setConnIds] = useState<string[]>([]);
   const [name, setName] = useState("");
@@ -53,19 +46,12 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
   const [test, setTest] = useState<{ id: string; channel: string; result: TestResult | null; error?: string }[]>([]);
   const [store, setStore] = useState({ url: "", key: "" });
   const [checked, setChecked] = useState<{ name: string; elsewhere: boolean } | null>(null);
-  // The merchant's own shop address, for WooCommerce. Not a credential: the key
-  // never touches this browser — WooCommerce posts it to the server itself.
   const [shopUrl, setShopUrl] = useState(initialShopUrl);
-  // WooCommerce lets an app be told about a sale as it happens only with a wider
-  // permission than reading. The owner sees what that is, and may keep to reading.
   const [instant, setInstant] = useState(true);
 
-  // Only systems that can really be linked here are offered. Nothing "coming soon" is selectable.
   const has = (code: string) => !!providers?.some((p) => p.code === code && p.is_implemented);
   const internal = internalTools(me);
   const labAvailable = internal && labLinking && has("lab_pos") && has("lab_web") && !!LAB_LOGIN_URL;
-  // Demo POS is not offered to merchants for new links (its backend and existing connections stay).
-  // Exactly two platforms reach a merchant: Loyverse under POS, WooCommerce under Online Store.
   const options = {
     lab: labAvailable,
     loyverse: type === "pos" && loyverseAvailable,
@@ -75,7 +61,7 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
 
   function reset(o: boolean) {
     if (!o) {
-      setStep(initialChoice ? "connect" : "type"); setChoice(initialChoice ?? null); setConnIds([]); setName("");
+      setStep(initialChoice ? "connect" : initialType ? "provider" : "type"); setType(initialType ?? "pos"); setChoice(initialChoice ?? null); setConnIds([]); setName("");
       setError(""); setTest([]); setBusy(false); setStore({ url: "", key: "" }); setChecked(null); setShopUrl(initialShopUrl); setInstant(true);
     }
     onOpenChange(o);
@@ -92,11 +78,10 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
       if (!org || !user) throw new ApiError(401, "no session");
       const r = await api<{ authorize_url: string; intent: string; state: string; expires_at: number }>(
         "/integrations/lab/authorize", { method: "POST", json: { locale: tx.isAr ? "ar" : "en" } });
-      // Only ever leave for the configured Lab's consent page.
       const target = new URL(r.authorize_url);
       if (!LAB_LOGIN_URL || target.origin !== new URL(LAB_LOGIN_URL).origin || target.pathname !== "/connect" || target.search) throw new ApiError(503, "lab origin");
       savePending({ intent: r.intent, state: r.state, org, user, expires_at: r.expires_at });
-      window.location.assign(r.authorize_url); // busy stays on while the browser leaves
+      window.location.assign(r.authorize_url);
     } catch (e) { fail(e); setBusy(false); }
   }
 
@@ -121,7 +106,6 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
       if (!org || !user) throw new ApiError(401, "no session");
       const r = await api<{ authorize_url: string; intent: string; store: string; expires_at: number }>(
         "/integrations/woocommerce/begin", { method: "POST", json: { store_url: shopUrl.trim(), locale: tx.isAr ? "ar" : "en", instant } });
-      // Only ever leave for the merchant's own store, on its own authorize path.
       const target = new URL(r.authorize_url);
       if (target.protocol !== "https:" || !target.pathname.includes("/wc-auth/")) throw new ApiError(503, "store origin");
       savePending({ intent: r.intent, state: r.intent, org, user, expires_at: r.expires_at, store: r.store }, "woocommerce");
@@ -151,7 +135,7 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
     try {
       const r = await api<{ connection: { id: string } }>(
         "/integrations/store-key/connect", { method: "POST", json: { store_url: store.url.trim(), api_key: store.key.trim() } });
-      setStore({ url: "", key: "" }); // the key never stays in the page after linking
+      setStore({ url: "", key: "" });
       setConnIds([r.connection.id]); onConnected(); go("name");
     } catch (e) { storeFail(e); } finally { setBusy(false); }
   }
@@ -469,7 +453,6 @@ export default function ConnectWizard({ open, onOpenChange, providers, labLinkin
   );
 }
 
-/** Honest answer for systems we can't connect yet: no fake form, no fake connector. */
 function NotListed() {
   const tx = useTx();
   return (

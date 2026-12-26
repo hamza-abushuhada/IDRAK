@@ -7,7 +7,6 @@ import { Button } from "@/components/ui";
 export type BatchFile = { id: string; file_name: string; entity: string; row_count: number; status: string; last_run_id?: string | null };
 type Batch = { link_report: { recommended_order?: string[] }; uploads: BatchFile[] };
 
-/** Where a file of a batch continues from: its review page once cleaned, its column mapping before that. */
 export const batchFileHref = (locale: string, f: BatchFile) =>
   f.last_run_id && (f.status === "cleaned" || f.status === "imported")
     ? `/${locale}/app/data/runs/${f.last_run_id}`
@@ -16,7 +15,6 @@ export const batchFileHref = (locale: string, f: BatchFile) =>
 export const inImportOrder = (files: BatchFile[], order: string[] = []) =>
   [...files].sort((a, z) => order.indexOf(a.id) - order.indexOf(z.id));
 
-/** The way from one file to the rest: without it a finished file is a dead end. */
 export default function BatchNav({ batchId, uploadId, done }: { batchId?: string | null; uploadId: string; done: boolean }) {
   const tx = useTx();
   const locale = useLocale();

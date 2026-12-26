@@ -1,6 +1,3 @@
-"""Store orders never wait for IDRAK: notifications are sent after the response, API-key
-notifications are bounded (5 s, one attempt), one subscription per store, approval-link
-notifications unchanged. Temporary SQLite only; the network is replaced by a fake opener."""
 import asyncio
 import base64
 import importlib.util
@@ -26,7 +23,6 @@ NOTIFY = 'https://api.idrak.example.com/integrations/lab/notify'
 
 
 class Opener:
-    """Fake network: records each call (url, timeout, time); behavior per test."""
     def __init__(self, behavior='ok', delay=0.0):
         self.calls, self.behavior, self.delay = [], behavior, delay
 
@@ -55,7 +51,7 @@ class NotifyTests(unittest.TestCase):
         for p in self.patches:
             p.start()
         self.old_delivery = lab.post_signed
-        lab.post_signed = lambda url, payload: 200  # local simulator receiver not under test
+        lab.post_signed = lambda url, payload: 200
         lab.init_db()
         spec = importlib.util.spec_from_file_location('notify_test_app', Path(pg.__file__).with_name('serverless_app.py'))
         self.mod = importlib.util.module_from_spec(spec)
@@ -77,12 +73,11 @@ class NotifyTests(unittest.TestCase):
         return key, p.user_id
 
     def pair(self):
-        with lab.connect(lab.SOURCE_DB) as db:  # an approval-link (paired) shop, as created by pairing.exchange
+        with lab.connect(lab.SOURCE_DB) as db:
             db.execute('INSERT INTO lab_bindings(shop_id,org_id,integration_token_hash,created_at) VALUES(?,?,?,?)',
                        (self.shop, '11111111-1111-1111-1111-111111111111', '0' * 64, lab.iso_now()))
 
     def order_via_web_entrypoint(self, opener):
-        """Raw ASGI call to the serverless app: records when the response body is sent."""
         auth = 'Basic ' + base64.b64encode(f'lab:{PASSWORD}'.encode()).decode()
         body = json.dumps({'items': [{'sku': 'BRG-001', 'quantity': 1}], 'payment_method': 'demo_card'}).encode()
         scope = {'type': 'http', 'asgi': {'version': '3.0'}, 'http_version': '1.1', 'method': 'POST', 'scheme': 'https',
@@ -113,7 +108,7 @@ class NotifyTests(unittest.TestCase):
 
     def test_slow_idrak_does_not_delay_the_order_response(self):
         self.subscribe(); self.pair()
-        opener = Opener(delay=1.5)  # IDRAK answers slowly
+        opener = Opener(delay=1.5)
         ev, start = self.order_via_web_entrypoint(opener)
         self.assertEqual(ev['status'], 200)
         self.assertEqual(json.loads(ev['body'])['status'], 'completed')
@@ -132,7 +127,7 @@ class NotifyTests(unittest.TestCase):
             ev, _ = self.order_via_web_entrypoint(Opener(behavior))
             self.assertEqual(ev['status'], 200)
         up = Opener('ok')
-        ev, _ = self.order_via_web_entrypoint(up)   # IDRAK is back: the next change notifies again
+        ev, _ = self.order_via_web_entrypoint(up)
         self.assertEqual((ev['status'], len(up.calls)), (200, 1))
         self.assertEqual(self.orders(), ['WEB-000001', 'WEB-000002', 'WEB-000003', 'WEB-000004'])
         self.assertEqual(api_keys.subscribers(self.shop), [kid], 'a failed notification never drops the subscription')
@@ -143,7 +138,7 @@ class NotifyTests(unittest.TestCase):
         self.assertEqual(idrak_notify.notify_store_keys(self.shop, o), [0])
         self.assertEqual([t for _, t, _ in o.calls], [5])
         o = Opener('503')
-        self.assertEqual(idrak_notify.notify(self.shop, 'pos', o), 503)   # approval-link path
+        self.assertEqual(idrak_notify.notify(self.shop, 'pos', o), 503)
         self.assertEqual([t for _, t, _ in o.calls], [20, 20], 'paired notifications keep 20 s and one retry')
 
     def test_one_active_subscription_per_store(self):

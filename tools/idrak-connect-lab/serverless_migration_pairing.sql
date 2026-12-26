@@ -1,5 +1,3 @@
--- Additive Lab-only migration. Apply explicitly to the isolated Lab database.
--- No updates to existing shops, products, orders, events or credentials.
 CREATE TABLE IF NOT EXISTS idrak_lab_source.lab_pairing_codes (
   code_hash TEXT PRIMARY KEY, shop_id TEXT NOT NULL REFERENCES idrak_lab_source.shops(shop_id),
   org_id TEXT NOT NULL, user_id TEXT NOT NULL, intent_hash TEXT NOT NULL,

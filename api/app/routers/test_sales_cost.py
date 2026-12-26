@@ -1,23 +1,3 @@
-"""What a sale line records as its cost, and why it must be the row's own.
-
-Run from api/:  python -m unittest app.routers.test_sales_cost
-
-sale_items.unit_cost is the cost of the goods on THAT sale. It is what every
-profit figure subtracts, so if the import stores the product's current cost
-instead, a product whose cost later moved has its whole sales history re-valued
-at the new cost — and the figure changes again the next time a purchase file
-moves the catalogue cost.
-
-The resolver used to return the product master's cost for any product it already
-knew, throwing away the cost the file gave on the row. These tests pin the rule
-down: the row's cost wins, the product's cost is only the fallback, a sale is
-never dropped over an unreadable cost, and what gets stored no longer depends on
-the catalogue or on the order the files were imported in.
-
-POS sources already do this correctly (pipeline writes line.unit_cost straight
-from the event) and must keep doing it; there is a guard for that too.
-"""
-
 import io
 import pathlib
 import types
@@ -28,6 +8,7 @@ from unittest import mock
 
 from app.cleaning.fields import ENTITY_KEY, field_signature
 from app.routers import data
+from app.services.imports import uploads
 
 CTX = types.SimpleNamespace(org_id=str(uuid.uuid4()), role="owner",
                             user=types.SimpleNamespace(id=str(uuid.uuid4())), can=lambda perm: True)
@@ -35,8 +16,6 @@ D = Decimal
 
 
 class FakeConn:
-    """Records what the import writes. `catalog` is the products already there."""
-
     def __init__(self, catalog=()):
         self.catalog = [dict(p) for p in catalog]
         self.copies: dict[str, list[dict]] = {}
@@ -96,10 +75,7 @@ async def import_sales(rows, catalog=(), headers=H, fields=F):
     run_row = {"columns": headers, "mapping": mapping, "entity": "sales", "stats": {"entity": "sales"},
                "imported_at": None, "reverted_at": None, "upload_id": str(uuid.uuid4()), "file_name": "f.csv",
                "batch_id": None, "score_before": {"score": 50}, "score_after": {"score": 90},
-               "content_hash": data.content_hash(headers, rows)}
-    # Dispatch on the statement, not on call order: apply_run's preamble changes
-    # with the importer, and a positional list quietly feeds the wrong row to
-    # the wrong call (it did, when an organization lookup was dropped upstream).
+               "content_hash": uploads.content_hash(headers, rows)}
     async def fetchrow(sql, *a):
         if "cleaning_runs" in sql:
             return run_row
@@ -122,28 +98,16 @@ def costs(items):
 
 
 def created_costs(conn):
-    """{product name: the cost it was created with}.
-
-    Two writers, because a big file defers product creation and bulk-copies it:
-    a per-row `insert ... returning id`, and a copy of pending rows. Read both,
-    so this does not quietly go blind when the importer switches between them.
-    """
     out = {}
     for table, args, sql in conn.inserts:
         if table == "products":
-            out[args[1]] = D(str(args[5]))                     # (org, name, sku, barcode, price, cost, ...)
+            out[args[1]] = D(str(args[5]))
     for r in conn.copies.get("products", []):
         out[r["name"]] = D(str(r["cost"]))
     return out
 
 
-# --------------------------------------------------------------------------
-# the rule
-# --------------------------------------------------------------------------
 class RowCostWins(unittest.IsolatedAsyncioTestCase):
-    """The catalogue says this yoghurt costs 4.545 today. The sale happened when
-    it cost 4.058, and the file says so."""
-
     CATALOG = [product("Yoghurt", "4.545", "6.136")]
     ROWS = [["1", "2026-02-01", "Khalda", "Yoghurt", "2", "6.136", "4.058", "cash"]]
 
@@ -157,15 +121,12 @@ class RowCostWins(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(costs(self.items), [D("4.545")])
 
     async def test_the_catalogue_is_left_alone(self):
-        """A sales file reports history; it does not restate the product."""
         touched = [sql for sql, _ in self.conn.executed
                    if isinstance(sql, str) and "update products" in sql and "cost" in sql]
         self.assertEqual(touched, [])
 
 
 class CostChangesOverTime(unittest.IsolatedAsyncioTestCase):
-    """The defect in one test: the same product sold twice at two costs."""
-
     CATALOG = [product("Yoghurt", "4.545", "6.136")]
     ROWS = [["1", "2026-01-10", "Khalda", "Yoghurt", "1", "6.136", "4.058", "cash"],
             ["2", "2026-06-10", "Khalda", "Yoghurt", "1", "6.136", "4.545", "cash"]]
@@ -178,18 +139,15 @@ class CostChangesOverTime(unittest.IsolatedAsyncioTestCase):
 
     async def test_total_cost_of_goods_is_the_historical_one(self):
         cogs = sum((D(str(i["unit_cost"])) * D(str(i["quantity"])) for i in self.items), D("0"))
-        self.assertEqual(cogs, D("8.603"))      # not 9.090, which is 2 x today's cost
+        self.assertEqual(cogs, D("8.603"))
 
     async def test_profit_is_right_for_the_period(self):
         revenue = sum((D(str(s["subtotal"])) - D(str(s["discount"])) for s in self.sales), D("0"))
         cogs = sum((D(str(i["unit_cost"])) * D(str(i["quantity"])) for i in self.items), D("0"))
         self.assertEqual(revenue, D("12.272"))
-        self.assertEqual(revenue - cogs, D("3.669"))   # the old code gave 3.182
+        self.assertEqual(revenue - cogs, D("3.669"))
 
 
-# --------------------------------------------------------------------------
-# fallbacks — unchanged behaviour, pinned so it stays unchanged
-# --------------------------------------------------------------------------
 class WhenTheRowHasNoCost(unittest.IsolatedAsyncioTestCase):
     CATALOG = [product("Yoghurt", "4.545", "6.136")]
     ROWS = [["1", "2026-02-01", "Khalda", "Yoghurt", "1", "6.136", "", "cash"]]
@@ -206,8 +164,6 @@ class WhenTheRowHasNoCost(unittest.IsolatedAsyncioTestCase):
 
 
 class WhenTheRowCostIsUnreadable(unittest.IsolatedAsyncioTestCase):
-    """A bad cost must never cost us the sale."""
-
     CATALOG = [product("Yoghurt", "4.545", "6.136")]
     ROWS = [["1", "2026-02-01", "Khalda", "Yoghurt", "1", "6.136", "n/a", "cash"],
             ["2", "2026-02-02", "Khalda", "Yoghurt", "1", "6.136", "-3.000", "cash"]]
@@ -224,8 +180,6 @@ class WhenTheRowCostIsUnreadable(unittest.IsolatedAsyncioTestCase):
 
 
 class NewProducts(unittest.IsolatedAsyncioTestCase):
-    """Nothing here changes: a product the file introduces is created from it."""
-
     ROWS = [["1", "2026-02-01", "Khalda", "Tea", "1", "2.000", "1.250", "cash"],
             ["2", "2026-02-02", "Khalda", "Soap", "1", "3.000", "", "cash"]]
 
@@ -245,8 +199,6 @@ class NewProducts(unittest.IsolatedAsyncioTestCase):
 
 
 class Returns(unittest.IsolatedAsyncioTestCase):
-    """A return gives goods back at what they cost when they were sold."""
-
     CATALOG = [product("Yoghurt", "4.545", "6.136")]
     ROWS = [["1", "2026-02-01", "Khalda", "Yoghurt", "2", "6.136", "4.058", "cash"],
             ["2", "2026-02-05", "Khalda", "Yoghurt", "-1", "6.136", "4.058", "cash"]]
@@ -266,14 +218,7 @@ class Returns(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(net, D("4.058"))
 
 
-# --------------------------------------------------------------------------
-# the ordering problem
-# --------------------------------------------------------------------------
 class ImportOrderNoLongerChangesTheNumbers(unittest.IsolatedAsyncioTestCase):
-    """A purchases file rewrites products.cost. While sale lines took their cost
-    from the catalogue, importing purchases before or after the sales produced
-    different profit for identical data. With the row's cost it cannot."""
-
     ROWS = [["1", "2026-01-10", "Khalda", "Yoghurt", "1", "6.136", "4.058", "cash"],
             ["2", "2026-06-10", "Khalda", "Yoghurt", "1", "6.136", "4.545", "cash"]]
 
@@ -290,9 +235,6 @@ class ImportOrderNoLongerChangesTheNumbers(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(costs(items), [D("4.058"), D("4.545")])
 
 
-# --------------------------------------------------------------------------
-# POS is already right and must stay right
-# --------------------------------------------------------------------------
 class PosKeepsItsOwnCost(unittest.TestCase):
     def test_the_pipeline_writes_the_events_cost_not_the_catalogue(self):
         src = _read("services/pos/pipeline.py")
@@ -307,18 +249,12 @@ class PosKeepsItsOwnCost(unittest.TestCase):
         self.assertEqual(line.canonical()["unit_cost"], "4.058")
 
     def test_a_source_that_sends_no_cost_still_records_zero(self):
-        """Known gap, deliberately left alone: a POS event without a cost books
-        the whole line as profit. Fixing it means changing POS behaviour, which
-        is not part of this change."""
         from app.services.pos import model
         line = model.SaleLine(product=model.ProductRef(name="Yoghurt"), quantity=D("1"),
                               unit_price=D("6.136"))
         self.assertEqual(line.unit_cost, D("0"))
 
 
-# --------------------------------------------------------------------------
-# guard
-# --------------------------------------------------------------------------
 def _read(rel):
     root = pathlib.Path(__file__).resolve().parents[1]
     with io.open(root / rel, encoding="utf-8") as f:
@@ -327,9 +263,8 @@ def _read(rel):
 
 class ResolverFollowsTheRule(unittest.TestCase):
     def test_the_known_product_branch_consults_the_row_before_the_catalogue(self):
-        """The catalogue cost may be the fallback, never the only answer."""
         import ast
-        tree = ast.parse(_read("routers/data.py"))
+        tree = ast.parse(_read("services/imports/records.py"))
         fn = next(n for n in ast.walk(tree)
                   if isinstance(n, ast.AsyncFunctionDef) and n.name == "product_id")
         branch = next(n for n in fn.body if isinstance(n, ast.If)
@@ -346,9 +281,9 @@ class ResolverFollowsTheRule(unittest.TestCase):
                         "must record what the goods cost on that sale.")
 
     def test_the_sales_path_still_consumes_the_resolved_cost(self):
-        src = _read("routers/data.py")
-        self.assertIn("pid, cost = await product_id(name, price, cost,", src)
-        self.assertIn("rpid, rcost = await product_id(name, rprice,", src)
+        src = _read("services/imports/sales.py")
+        self.assertIn("pid, cost = await self._product(row, name, each, cost)", src)
+        self.assertIn("pid, cost = await self._product(row, name, each, abs(cost)", src)
 
 
 if __name__ == "__main__":

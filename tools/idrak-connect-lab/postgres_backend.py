@@ -1,7 +1,3 @@
-"""Durable PostgreSQL backend for the existing standalone Lab domain logic.
-
-Only IDRAK_LAB_DATABASE_URL is accepted. No IDRAK application database fallback.
-"""
 from contextlib import contextmanager
 import os
 import re
@@ -36,7 +32,7 @@ class Connection:
 
     def execute(self, sql, args=()):
         if sql == 'BEGIN IMMEDIATE':
-            return None  # Transaction and lock already acquired by connect().
+            return None
         sql = sql.replace('?', '%s').replace('status="completed"', "status='completed'")
         returning = None
         if re.match(r'INSERT INTO source_events\(', sql, re.I):
@@ -46,7 +42,6 @@ class Connection:
         if returning:
             cursor = self.conn.execute(sql + ' RETURNING ' + returning, args)
             value = cursor.fetchone()[returning]
-            # Keep the small SQLite cursor interface used by the domain model.
             return type('Inserted', (), {'lastrowid': value})()
         return self.conn.execute(sql, args)
 
@@ -58,23 +53,18 @@ def connect(path):
         conn.execute('SET LOCAL statement_timeout = 10000')
         conn.execute('SET LOCAL lock_timeout = 5000')
         conn.execute('SET LOCAL search_path TO ' + schema + ', public')
-        # Serialize source stock/order transitions and receiver idempotency within
-        # each database transaction, including across serverless instances.
         conn.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', (schema,))
         yield Connection(conn)
 
 
 def install():
-    database_url()  # Validate isolation before replacing the local backend.
+    database_url()
     lab.connect = connect
 
 
 def initialize():
-    """Explicit setup command; never run automatically on a request/cold start."""
     from pathlib import Path
     with psycopg.connect(database_url()) as conn:
-        # Base (original) layout, then the idempotent multi-shop upgrade; a fresh
-        # database and an existing one take the same path.
         conn.execute((Path(__file__).with_name('serverless_schema.sql')).read_text(encoding='utf-8'))
         conn.execute((Path(__file__).with_name('serverless_migration_shops.sql')).read_text(encoding='utf-8'))
         conn.execute((Path(__file__).with_name('serverless_migration_pairing.sql')).read_text(encoding='utf-8'))

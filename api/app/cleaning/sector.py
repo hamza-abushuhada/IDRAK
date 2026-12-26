@@ -1,19 +1,3 @@
-"""Which kind of business a file comes from, and what that changes in cleaning.
-
-The same cleaning rules cannot serve a grocery, a restaurant, a pharmacy and a
-clothes shop: a grocery's 3250 next to 3.25 is fils, a jacket's 150 is dinars; an
-expiry date missing from a pharmacy sale is a problem, from a shirt it is normal.
-detect() reads the headers and the first rows and names the sector; the user can
-change it before cleaning. PACKS holds what each sector switches on.
-
-  fils     "statistical": each amount is judged against its product's other rows
-           (a grocery's mixed units); "explicit": nothing is converted unless the
-           cell says fils or the import setting does; suspicious amounts are only
-           flagged, never changed.
-  expiry   a missing expiry date is a quality problem (pharmacy, supermarket).
-
-"general" keeps the pre-sector behaviour exactly.
-"""
 from __future__ import annotations
 
 import re
@@ -22,15 +6,15 @@ from dataclasses import dataclass
 from .arabic import clean_text, is_null, match_key, to_western_digits
 
 SECTORS = ("supermarket", "restaurant", "pharmacy", "clothing", "general")
-SECTOR_KEY = "__idrak_sector__"  # inside uploads.mapping, like the confirmed file type
+SECTOR_KEY = "__idrak_sector__"
 LABELS = {"supermarket": ("Supermarket / grocery", "سوبرماركت / بقالة"), "restaurant": ("Restaurant / café", "مطعم / كافيه"),
           "pharmacy": ("Pharmacy", "صيدلية"), "clothing": ("Clothing & shoes", "ألبسة وأحذية"),
           "general": ("General trade", "تجارة عامة")}
 SAMPLE_ROWS = 25
-OWN_TYPE = "own_type"  # signal: taken from the shop's settings, not from the file
-MIN_SCORE = 3.0   # below this nothing is clear enough: general
-MARGIN = 1.0      # the winner must lead the runner-up by this much
-STRONG = 5.0      # what a file needs to be read as another type than the shop's own
+OWN_TYPE = "own_type"
+MIN_SCORE = 3.0
+MARGIN = 1.0
+STRONG = 5.0
 
 
 @dataclass(frozen=True)
@@ -56,8 +40,6 @@ def from_industry(industry: str | None) -> str | None:
     return INDUSTRY_SECTOR.get((industry or "").strip().lower())
 
 
-# ── Signals ──────────────────────────────────────────────────────────────────
-# Header words (match_key form, no leading "ال"), per sector, with weights.
 HEADER_WORDS: dict[str, dict[str, float]] = {
     "clothing": {"مقاس": 3, "قياس": 2, "size": 3, "لون": 2, "color": 2, "colour": 2, "موسم": 2, "season": 2, "موديل": 1.5},
     "restaurant": {"طاوله": 3, "table": 3, "نوع طلب": 3, "order type": 3, "وجبه": 2, "meal": 2, "مطبخ": 2, "kitchen": 2,
@@ -68,7 +50,6 @@ HEADER_WORDS: dict[str, dict[str, float]] = {
 }
 EXPIRY_HEADER = {"انتهاء", "صلاحيه", "expiry", "expiration", "exp", "best before"}
 
-# Product / category words: share of values containing one of them.
 LEXICON: dict[str, tuple[float, float, str]] = {
     "clothing": (0.25, 2, "قميص بنطلون تيشيرت جاكيت معطف فستان تنورة حذاء جزمة جوارب شال قبعة بلوزة بيجاما بدلة جينز كنزة "
                          "shirt pants trousers jacket coat dress skirt shoes sneakers socks scarf cap polo hoodie jeans "
@@ -91,7 +72,6 @@ _ORDER_TYPES = {match_key(t) for t in ("صالة", "سفري", "توصيل", "di
 
 
 def _tokens(k: str) -> set[str]:
-    """Words of a match_key: digits split from letters ("750مل" -> 750 مل), "ال" dropped."""
     k = re.sub(r"(\d)([^\W\d_])", r"\1 \2", k)
     return {t[2:] if t.startswith("ال") and len(t) > 4 else t for t in k.split()}
 
@@ -127,12 +107,11 @@ def _column(rows: list[list], i: int) -> list[str]:
 
 
 def detect(headers: list[str], rows: list[list], prior: str | None = None) -> dict:
-    """{"sector", "confidence", "scores", "signals"} from the headers and the first rows."""
-    from .fields import guess_field  # fields.py does not import this module
+    from .fields import guess_field
 
     scores, expiry_header = _header_score(headers)
     signals: list[str] = []
-    repeated = 0.0  # an "Order type" column scored for its name and again for its values
+    repeated = 0.0
     for s, v in scores.items():
         if v:
             signals.append(f"headers:{s}")
@@ -144,7 +123,6 @@ def detect(headers: list[str], rows: list[list], prior: str | None = None) -> di
             continue
         low = [to_western_digits(v).lower().strip() for v in vals]
         keys = [match_key(v) for v in vals]
-        # Sizes: S M L XL, 4-5Y, one size — whatever the column is called.
         letters = sum(1 for x in low if _SIZE_VALUE.fullmatch(x))
         numeric = sum(1 for x in low if re.fullmatch(r"\d{2}", x) and 24 <= int(x) <= 60)
         if letters >= 0.3 * len(low) and letters + numeric >= 0.7 * len(low) and len(set(low)) >= 2:
@@ -166,14 +144,12 @@ def detect(headers: list[str], rows: list[list], prior: str | None = None) -> di
         scores["supermarket"] += 1.5
         signals.append("expiry_column")
     if prior in scores and scores[prior] >= 1.5:
-        scores[prior] += 0.75  # the shop's own industry breaks a near tie
+        scores[prior] += 0.75
     if prior in scores and prior != "restaurant":
-        scores["restaurant"] -= repeated  # groceries deliver too: one column is one hint
+        scores["restaurant"] -= repeated
     ranked = sorted(scores.items(), key=lambda kv: -kv[1])
     (best, top), (_, second) = ranked[0], ranked[1]
     sector = best if top >= MIN_SCORE and top - second >= MARGIN else "general"
-    # The owner said what the shop is. A customer or price list says nothing about it,
-    # and one odd column does not make a grocery a restaurant.
     if prior in scores and sector != prior and (sector == "general" or top < STRONG):
         sector = prior
         signals.append(OWN_TYPE)
@@ -182,7 +158,6 @@ def detect(headers: list[str], rows: list[list], prior: str | None = None) -> di
 
 
 def sector_state(headers: list[str], rows: list[list], mapping: dict | None, prior: str | None = None) -> dict:
-    """The detected sector, the user's choice if any, and the one to clean with."""
     saved = (mapping or {}).get(SECTOR_KEY) or {}
     det = saved.get("detected") or detect(headers, rows, prior)
     chosen = saved.get("sector") if saved.get("sector") in SECTORS else None

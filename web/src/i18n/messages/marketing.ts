@@ -27,7 +27,6 @@ const en = {
     menu: "Open menu",
     closeMenu: "Close menu",
     switchTo: "العربية",
-    switchShort: "ع",
     switchLabel: "اقرأ هذه الصفحة بالعربية — Switch to Arabic",
     skip: "Skip to content",
     solutionsAll: "All solutions",
@@ -75,8 +74,6 @@ const en = {
     illustrative: "Illustrative",
     jd: "JD",
     perMonth: "/ month",
-    learnMore: "Learn more",
-    backHome: "Back to home",
   },
 
   hero: {
@@ -94,10 +91,6 @@ const en = {
       scoreLabel: "Data health",
       before: "before",
       after: "after",
-      colColumn: "Column",
-      colBefore: "Before",
-      colAfter: "After",
-      colWhy: "Why",
       rows: [
         { col: "Item", before: "ببسي ٣٣٠", after: "Pepsi 330ml", why: "3 spellings merged" },
         { col: "Phone", before: "07 9555 1234", after: "+962 79 555 1234", why: "Jordan format" },
@@ -162,7 +155,7 @@ const en = {
     kicker: "How it works",
     title: "Three steps. About ten minutes.",
     steps: [
-      { verb: "Upload", time: "2 min", body: "Drop in your POS export, Excel sheet or Google Sheet. Arabic or English headers, in any order — Idrak maps the columns and only asks when it isn't sure." },
+      { verb: "Upload", time: "2 min", body: "Drop in your POS export or Excel sheet. Arabic or English headers, in any order — Idrak maps the columns and only asks when it isn't sure." },
       { verb: "Clean", time: "5 min", body: "See your Data Health Score, then review every fix side by side. Approve all, reject one, undo anything. Idrak remembers your corrections next time." },
       { verb: "Decide", time: "Every week", body: "Get money leaks in JD, a Ramadan-aware reorder plan, customer segments and a weekly digest — or just ask the assistant." },
     ],
@@ -322,7 +315,7 @@ const en = {
     kicker: "Questions",
     title: "Things owners ask us.",
     items: [
-      { q: "Do I need to change my POS or accounting system?", a: "No. Idrak works with the exports you already have — CSV or Excel from any POS, accounting software or a hand-kept sheet. Google Sheets links work too." },
+      { q: "Do I need to change my POS or accounting system?", a: "No. Idrak works with the exports you already have — CSV or Excel from any POS, accounting software or a hand-kept sheet." },
       { q: "Does it really understand Arabic?", a: "That's why we built it. Idrak normalises أ/إ/ا, ة/ه and ى/ي, reads Arabic-Indic digits and Hijri dates, and knows that بيبسي and Pepsi are the same can. The assistant understands Jordanian dialect." },
       { q: "What if Idrak gets a fix wrong?", a: "Every change is shown before it's applied, with its reason. You can reject any fix or undo a whole run later. When you correct something, Idrak remembers it next time." },
       { q: "Is my data safe?", a: "Each business's data is kept separate and encrypted. The assistant reads it through a read-only connection and can only ever see your own business. We don't sell your data. Our privacy policy explains the details." },
@@ -427,7 +420,6 @@ const en = {
     ctaPrimary: "Run the free Health Check",
     ctaSecondary: "Start 14-day trial",
     others: "Other industries",
-    open: "Open",
     items: {
       minimarkets: {
         name: "Mini-markets",
@@ -583,7 +575,7 @@ const en = {
           { label: "Branches", values: ["1", "3", "10"] },
           { label: "Rows processed per month", values: ["5,000", "50,000", "250,000"] },
           { label: "Team members", values: ["2", "8", "25"] },
-          { label: "CSV, Excel & Google Sheets import", values: [true, true, true] },
+          { label: "CSV & Excel import", values: [true, true, true] },
           { label: "AI column mapping (Arabic & English headers)", values: [true, true, true] },
         ],
       },
@@ -841,7 +833,6 @@ const ar: typeof en = {
     menu: "افتح القائمة",
     closeMenu: "سكّر القائمة",
     switchTo: "English",
-    switchShort: "EN",
     switchLabel: "Read this page in English — التبديل للإنجليزية",
     skip: "انتقل إلى المحتوى",
     solutionsAll: "كل الحلول",
@@ -889,8 +880,6 @@ const ar: typeof en = {
     illustrative: "للتوضيح",
     jd: "د.أ",
     perMonth: "/ شهرياً",
-    learnMore: "اعرف أكثر",
-    backHome: "ارجع للرئيسية",
   },
 
   hero: {
@@ -908,10 +897,6 @@ const ar: typeof en = {
       scoreLabel: "صحة البيانات",
       before: "قبل",
       after: "بعد",
-      colColumn: "العمود",
-      colBefore: "قبل",
-      colAfter: "بعد",
-      colWhy: "السبب",
       rows: [
         { col: "الصنف", before: "ببسي ٣٣٠", after: "Pepsi 330ml", why: "دمج 3 كتابات" },
         { col: "الهاتف", before: "07 9555 1234", after: "+962 79 555 1234", why: "صيغة أردنية" },
@@ -976,7 +961,7 @@ const ar: typeof en = {
     kicker: "كيف بتشتغل",
     title: "ثلاث خطوات. حوالي عشر دقايق.",
     steps: [
-      { verb: "ارفع", time: "دقيقتين", body: "نزّل ملف نقاط البيع أو الإكسل أو جوجل شيت. عناوين عربية أو إنجليزية، بأي ترتيب — إدراك بيربط الأعمدة لحاله، وبيسألك بس لما ما يكون متأكد." },
+      { verb: "ارفع", time: "دقيقتين", body: "نزّل ملف نقاط البيع أو الإكسل. عناوين عربية أو إنجليزية، بأي ترتيب — إدراك بيربط الأعمدة لحاله، وبيسألك بس لما ما يكون متأكد." },
       { verb: "نظّف", time: "5 دقايق", body: "شوف مؤشر صحة بياناتك، وراجع كل تعديل جنب الأصل. اعتمد الكل، ارفض واحد، أو تراجع عن أي إشي. وإدراك بيتذكّر تصحيحاتك للمرة الجاية." },
       { verb: "قرّر", time: "كل أسبوع", body: "استلم تسريبات المصاري بالدينار، وخطة طلبيات بتحسب حساب رمضان، وشرائح زبائنك، وملخّص أسبوعي — أو اسأل المساعد مباشرة." },
     ],
@@ -1136,7 +1121,7 @@ const ar: typeof en = {
     kicker: "أسئلة",
     title: "أسئلة بيسألونا إياها أصحاب المحلات.",
     items: [
-      { q: "لازم أغيّر نظام نقاط البيع أو المحاسبة عندي؟", a: "لأ. إدراك بيشتغل مع الملفات اللي عندك أصلاً — CSV أو إكسل من أي نظام نقاط بيع أو برنامج محاسبة أو حتى جدول مكتوب بإيدك. وروابط جوجل شيت كمان بتمشي." },
+      { q: "لازم أغيّر نظام نقاط البيع أو المحاسبة عندي؟", a: "لأ. إدراك بيشتغل مع الملفات اللي عندك أصلاً — CSV أو إكسل من أي نظام نقاط بيع أو برنامج محاسبة أو حتى جدول مكتوب بإيدك." },
       { q: "عنجد بيفهم عربي؟", a: "عشان هيك عملناه. إدراك بيوحّد أ/إ/ا وة/ه وى/ي، بيقرأ الأرقام العربية والتواريخ الهجرية، وبيعرف إنه «بيبسي» و«Pepsi» نفس العلبة. والمساعد بيفهم اللهجة الأردنية." },
       { q: "شو بصير إذا إدراك غلط بتعديل؟", a: "كل تعديل بيظهرلك قبل ما ينطبق، ومعه السبب. بتقدر ترفض أي تعديل أو تتراجع عن جولة تنظيف كاملة بعدين. ولما تصحّح إشي، إدراك بيتذكّره المرة الجاية." },
       { q: "بياناتي بأمان؟", a: "بيانات كل مشروع منفصلة ومشفّرة. المساعد بيقرأها من خلال اتصال للقراءة فقط، وما بيشوف إلا بيانات مشروعك. وما منبيع بياناتك. سياسة الخصوصية فيها التفاصيل." },
@@ -1241,7 +1226,6 @@ const ar: typeof en = {
     ctaPrimary: "اعمل الفحص المجاني",
     ctaSecondary: "ابدأ تجربة 14 يوم",
     others: "قطاعات ثانية",
-    open: "افتح",
     items: {
       minimarkets: {
         name: "الميني ماركت",
@@ -1397,7 +1381,7 @@ const ar: typeof en = {
           { label: "الفروع", values: ["1", "3", "10"] },
           { label: "الصفوف المعالجة بالشهر", values: ["5,000", "50,000", "250,000"] },
           { label: "أعضاء الفريق", values: ["2", "8", "25"] },
-          { label: "استيراد CSV وإكسل وجوجل شيت", values: [true, true, true] },
+          { label: "استيراد CSV وإكسل", values: [true, true, true] },
           { label: "ربط ذكي للأعمدة (عناوين عربية وإنجليزية)", values: [true, true, true] },
         ],
       },
@@ -1627,5 +1611,4 @@ const ar: typeof en = {
 };
 
 const marketing = { en, ar };
-export type MarketingCopy = typeof en;
 export default marketing;

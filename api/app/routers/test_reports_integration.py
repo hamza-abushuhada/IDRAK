@@ -1,30 +1,3 @@
-"""The Reports Centre against a real PostgreSQL: accuracy, isolation, exports.
-
-    $env:IDRAK_TEST_DATABASE_URL = "postgresql://postgres:postgres@localhost:5432/postgres"
-    cd api; python -m unittest app.routers.test_reports_integration
-
-WITHOUT that variable every test here is SKIPPED, and a skipped run means "not
-verified". The suite in `app/services/reports/test_render.py` proves the shape
-of a report and that all four renderings agree; it answers the queries from an
-invented business, so it cannot prove the SQL. Only this file reads the real
-money contract out of a real database and checks that:
-
-  * a report and the Dashboard, asked for the same window, return the same
-    net sales, gross profit, receipts and returns — to the fils;
-  * a return is subtracted ONCE, a void not at all, and a legacy Lab refund
-    neither twice nor never;
-  * a line keeps the cost it was sold at, even after the product's cost is
-    changed in the catalogue afterwards;
-  * one business cannot see, filter by, or export another's data, however the
-    URL is edited;
-  * the figures in the PDF, workbook and CSV are the figures in the response.
-
-It reuses the throwaway-server guard from `test_import_integration`: loopback
-address or explicit consent, no IDRAK tables and no Supabase accounts on the
-server, its own `idrak_test_<random>` database created from db/migrations and
-dropped at the end. It never writes to production.
-"""
-
 import asyncio
 import csv
 import datetime as dt
@@ -43,12 +16,11 @@ from app import db as appdb
 from app.routers import reports as RT
 from app.services import insights as I
 from app.services.reports import document as D
-from app.services.reports import render_sheets
 
 from .test_import_integration import ADMIN_URL, SKIP, _TEST_DB, verify_throwaway
 from .test_import_integration import MIGRATIONS
 
-ANCHOR = dt.date(2026, 6, 15)          # the last day with sales in the fixture
+ANCHOR = dt.date(2026, 6, 15)
 JD = Decimal("0.001")
 
 
@@ -58,12 +30,8 @@ def money(v) -> Decimal:
 
 @unittest.skipIf(SKIP, SKIP or "")
 class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
-    """One throwaway database, one synthetic shop, every report read from it."""
-
     db_name = ""
     url = ""
-
-    # ── the throwaway database ───────────────────────────────────────────────
 
     @classmethod
     def setUpClass(cls):
@@ -79,7 +47,7 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
     async def _build(cls):
         admin = await asyncpg.connect(ADMIN_URL)
         try:
-            await verify_throwaway(admin)             # before any DDL
+            await verify_throwaway(admin)
             await admin.execute(f'create database "{cls.db_name}"')
         finally:
             await admin.close()
@@ -118,8 +86,6 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
         self._pool_patch = mock.patch.object(appdb, "_pool", self.pool)
         self._pool_patch.start()
         appdb.cache_clear()
-        # Every report anchors on the business's own last day of data, so the
-        # fixture decides "today" and the windows are deterministic.
         self.shop = await self._shop("Synthetic Market")
         self.other = await self._shop("Someone Else Entirely", seed=77)
         self.ctx = self._ctx(self.shop["org"])
@@ -130,21 +96,13 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
         appdb.cache_clear()
 
     def _ctx(self, org, role="owner", can=None):
-        """A signed-in user of `org` — its own owner, never the other shop's."""
         owner = next(s["user"] for s in (self.shop, self.other) if s["org"] == org)
         return types.SimpleNamespace(
             org_id=str(org), role=role,
             user=types.SimpleNamespace(id=str(owner)),
             can=can or (lambda p: True))
 
-    # ── the synthetic shop ───────────────────────────────────────────────────
-
     async def _shop(self, name: str, seed: int = 11) -> dict:
-        """Two branches, four products, a month of sales, returns and voids.
-
-        Every figure here is invented and every amount is chosen so the expected
-        answers can be worked out by hand in the tests below.
-        """
         async with self.pool.acquire() as c:
             user = await c.fetchval(
                 "insert into auth.users(id) values(gen_random_uuid()) returning id")
@@ -209,18 +167,15 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
                         Decimal(q) * Decimal(up))
                 return sid
 
-            # Twelve selling days, both branches, one quiet branch that never sells.
             for n in range(12):
                 day = ANCHOR - dt.timedelta(days=n)
                 await sale(day, main, [("2", "1.250", 0), ("3", "0.350", 1)],
                            employee=emp, customer=cust if n % 3 == 0 else None,
                            channel="in_store" if n % 2 else None)
                 await sale(day, second, [("1", "2.100", 2)], method="card")
-            # One return document, one void, one sale below cost.
             await sale(ANCHOR, main, [("1", "1.250", 0)], status="returned", employee=emp)
             await sale(ANCHOR, main, [("5", "1.250", 0)], status="void", employee=emp)
             await sale(ANCHOR, main, [("2", "3.850", 3)], employee=emp)
-            # A purchase, so the suppliers report has something to read.
             pur = await c.fetchval(
                 "insert into purchases(org_id,branch_id,supplier_id,ordered_at,status,total)"
                 " values($1,$2,$3,$4,'received',$5::numeric) returning id",
@@ -230,8 +185,6 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
                             org, pur, prods[0])
         return {"org": org, "user": user, "main": main, "second": second, "quiet": quiet,
                 "products": prods, "employee": emp, "customer": cust, "supplier": sup}
-
-    # ── helpers ─────────────────────────────────────────────────────────────
 
     async def view(self, report_id, ctx=None, **kw):
         kw.setdefault("period", "last_30")
@@ -250,13 +203,10 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
     def section(doc: dict, key: str):
         return next(s for s in doc["sections"] if s["key"] == key)
 
-    # ── 1. one source of truth ──────────────────────────────────────────────
-
     async def test_the_anchor_is_the_business_own_last_day_of_sales(self):
         self.assertEqual(await I.window_end(str(self.shop["org"])), ANCHOR)
 
     async def test_a_report_and_the_dashboard_agree_to_the_fils(self):
-        """The claim the whole centre rests on: one query, two readers."""
         org = str(self.shop["org"])
         start, end = ANCHOR - dt.timedelta(days=29), ANCHOR
         head = await I.headline(org, start, end)
@@ -274,10 +224,7 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(money(self.kpi(a, "net_sales")["value"]),
                          money(self.kpi(b, "net_sales")["value"]))
 
-    # ── 2. returns, voids and the money contract ────────────────────────────
-
     async def test_a_return_is_subtracted_once_and_only_once(self):
-        """One returned document of JD 1.250 moves net sales by exactly that."""
         org = str(self.shop["org"])
         start, end = ANCHOR - dt.timedelta(days=29), ANCHOR
         before = await I.headline(org, start, end)
@@ -285,8 +232,6 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
             await c.execute("update sales set status='completed' where org_id=$1 and status='returned'", org)
         appdb.cache_clear()
         after = await I.headline(org, start, end)
-        # Flipping the one return to completed adds 1.250 twice over: it stops
-        # being subtracted AND starts being added.
         self.assertEqual(money(after["revenue"]) - money(before["revenue"]),
                          money("2.500"))
 
@@ -302,7 +247,6 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(after["tx"], before["tx"])
 
     async def test_a_line_keeps_the_cost_it_was_sold_at(self):
-        """The catalogue cost may change tomorrow; last month's profit may not."""
         org = str(self.shop["org"])
         before = await self.view("profitability")
         async with self.pool.acquire() as c:
@@ -328,8 +272,6 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
     async def test_no_report_invents_a_net_accounting_profit(self):
         doc = await self.view("profitability")
         self.assertTrue(any("net" in u["metric"]["en"].lower() for u in doc["unavailable"]))
-
-    # ── 3. filters ──────────────────────────────────────────────────────────
 
     async def test_a_narrower_period_cannot_report_more_sales(self):
         wide = await self.view("sales_performance", period="last_30")
@@ -363,7 +305,6 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(c["end"], (ANCHOR - dt.timedelta(days=30)).isoformat())
 
     async def test_a_report_that_is_a_snapshot_ignores_the_period(self):
-        """Stock on hand cannot be filtered to last week, and says as much."""
         a = await self.view("inventory", period="last_7")
         b = await self.view("inventory", period="last_30")
         self.assertEqual(self.kpi(a, "value")["value"], self.kpi(b, "value")["value"])
@@ -375,20 +316,15 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
             await self.view("my_own_invention")
         self.assertEqual(e.exception.status_code, 404)
 
-    # ── 4. isolation and permission ─────────────────────────────────────────
-
     async def test_another_business_data_never_appears(self):
         mine = await self.view("business_overview")
         theirs = await self.view("business_overview", ctx=self._ctx(self.other["org"]))
         self.assertNotEqual(mine["org"]["name"], theirs["org"]["name"])
-        # Both shops hold the same invented amounts, so identical figures would
-        # not prove separation; the branch lists must not overlap at all.
         mine_branches = {r.get("id") for r in self.section(mine, "branches")["table"]["rows"]}
         theirs_branches = {r.get("id") for r in self.section(theirs, "branches")["table"]["rows"]}
         self.assertFalse(mine_branches & theirs_branches)
 
     async def test_filtering_by_another_business_branch_is_a_404(self):
-        """Editing the URL to a branch id you were never shown gets you nothing."""
         with self.assertRaises(HTTPException) as e:
             await self.view("sales_performance", branch_id=str(self.other["main"]))
         self.assertEqual(e.exception.status_code, 404)
@@ -412,7 +348,6 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(locked["reports"], [])
 
     async def test_the_catalogue_runs_no_report(self):
-        """Opening the centre must not cost ten reports' worth of SQL."""
         seen = []
         real = appdb.fetch
         with mock.patch.object(appdb, "fetch", lambda q, *a, **k: (seen.append(q), real(q, *a, **k))[1]):
@@ -429,8 +364,6 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(row)
         self.assertEqual(row["entity_id"], "business_overview")
 
-    # ── 5. the files ────────────────────────────────────────────────────────
-
     async def test_every_report_exports_in_three_formats_and_two_languages(self):
         from app.services.reports import SPECS
         for spec in SPECS:
@@ -441,12 +374,10 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
                         self.assertTrue(r.body)
                         self.assertIn("attachment", r.headers["content-disposition"])
                         self.assertEqual(r.headers["cache-control"], "no-store")
-        # A PDF is a PDF and a workbook is a zip, whatever the headers claim.
         self.assertTrue((await self.export("inventory", "pdf")).body.startswith(b"%PDF-"))
         zipfile.ZipFile(io.BytesIO((await self.export("inventory", "xlsx")).body))
 
     async def test_the_exported_figures_are_the_figures_in_the_response(self):
-        """Read from the same real rows, the screen and the file must match."""
         for report_id in ("business_overview", "sales_performance", "profitability",
                           "branch_performance", "customers"):
             with self.subTest(report_id):
@@ -490,17 +421,8 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
         self.assertIn("'=HYPERLINK", text)
         self.assertNotIn(",=HYPERLINK", text)
 
-    # ── 6. the preserved weekly digest ──────────────────────────────────────
-
     async def test_the_weekly_summary_keeps_the_shape_it_had_before(self):
-        """Phase 1's weekly report is not replaced, and not reshaped either.
-
-        The digest email and the old print sheet read this response. Its top
-        level is `org / period_days / dashboard / leaks / reorder / compliance`,
-        with the figures under `dashboard.kpis` — exactly as on main, where
-        `build_summary` is untouched by this branch.
-        """
-        out = await RT.summary(days=7, ctx=self.ctx)
+        out = await RT.build_summary(self.ctx.org_id, 7)
         self.assertEqual(set(out), {"org", "period_days", "dashboard", "leaks",
                                     "reorder", "compliance"})
         self.assertEqual(out["period_days"], 7)
@@ -508,13 +430,7 @@ class ReportsOnRealData(unittest.IsolatedAsyncioTestCase):
         self.assertIn("range", out["dashboard"])
 
     async def test_the_weekly_summary_and_the_overview_report_agree(self):
-        """Two readers of the same week must not disagree about that week.
-
-        The weekly digest and Business Overview are separate code paths with
-        separate shapes, but both end up at `insights.headline`, so over one
-        window they have to return the same net sales.
-        """
-        out = await RT.summary(days=7, ctx=self.ctx)
+        out = await RT.build_summary(self.ctx.org_id, 7)
         week = out["dashboard"]["range"]
         doc = await self.view("business_overview", period="custom",
                               start=dt.date.fromisoformat(week["start"]),

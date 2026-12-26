@@ -4,16 +4,14 @@ import clsx from "clsx";
 import { ArrowLeft, ArrowRight, BadgePercent, CalendarClock, ChevronDown, PackageX, ScanSearch, TrendingUp, Truck, UserRoundX } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
+import { usePagedRows } from "@/lib/usePaged";
 import { date, jd, num, pct } from "@/lib/format";
-import { AskIdrak, ErrorBox, LinkCell, Money, N, Table, type Col, useName } from "@/components/app/kit";
+import { ErrorBox, LinkCell, Money, N, Pager, Table, type Col, useName } from "@/components/app/kit";
 import { Badge, Button, Card, Empty, Skeleton } from "@/components/ui";
 import { SeverityBadge, ShareBar } from "@/components/insights/common";
 import type { Leak, LeakItem, LeakKind, Leaks } from "@/components/insights/types";
 
-// Stock value, not a monthly rate: shown as an amount, never multiplied by 12.
 const TIED_UP: LeakKind[] = ["dead_stock", "expiring"];
-// Missing stock is neither — a measured past loss. It keeps its own figure and
-// stays out of the monthly total (api/app/routers/insights.py agrees).
 const ONE_OFF: LeakKind[] = [...TIED_UP, "shrinkage"];
 
 const KIND: Record<LeakKind, { en: string; ar: string; icon: React.ComponentType<{ size?: number; className?: string }>; doEn: string; doAr: string; fixEn: string; fixAr: string }> = {
@@ -40,8 +38,6 @@ const KIND: Record<LeakKind, { en: string; ar: string; icon: React.ComponentType
     doAr: "ابعث الطلبيات من مخطط الطلبيات اليوم — كل يوم الصنف مش موجود هو مبيعات ضايعة." },
 };
 
-/** The money-leak detector. Was /app/insights/leaks. Findings and figures are
- * untouched — only the page header moved out to the Insights shell. */
 export default function LeaksTab() {
   const tx = useTx();
   const q = useApiQuery<Leaks>("/insights/leaks");
@@ -51,12 +47,6 @@ export default function LeaksTab() {
 
   return (
     <div>
-      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-        <p className="max-w-2xl text-[14px] text-ink-2">
-          {tx("Every finding comes with a JD figure and one clear thing to do — start with the biggest.", "كل مشكلة إلها رقم بالدينار وخطوة وحدة واضحة — ابدأ بالأكبر.")}
-        </p>
-        <AskIdrak q={tx("Where am I losing money? Which leak should I fix first and how exactly?", "وين عم أخسر مصاري؟ أي تسريب لازم أصلّح أول وكيف بالضبط؟")} />
-      </div>
       {q.error ? <ErrorBox error={q.error} retry={() => q.refetch()} /> : (
         <>
           <Total d={d} />
@@ -177,24 +167,25 @@ function Items({ l }: { l: Leak }) {
   const tx = useTx();
   const locale = useLocale();
   const nm = useName();
+  const { page, paging } = usePagedRows(l.items, { size: 10 });
   const s = (v: unknown) => (v === null || v === undefined ? "" : String(v));
   const n = (v: unknown) => (typeof v === "number" ? v : v === null || v === undefined ? null : Number(v));
   const product: Col<LeakItem> = {
     key: "name", label: tx("Item", "الصنف"),
     render: (r) => (r.id ? <LinkCell href={`/${locale}/app/products/${r.id}`}>{nm(s(r.name), s(r.name_ar))}</LinkCell> : <span className="text-ink">{nm(s(r.name), s(r.name_ar))}</span>),
   };
-  const money = (key: string, label: string): Col<LeakItem> => ({ key, label, align: "end", render: (r) => <Money v={n(r[key])} /> });
-  const qty = (key: string, label: string, d = 0): Col<LeakItem> => ({ key, label, align: "end", render: (r) => <N v={n(r[key])} d={d} /> });
+  const money = (key: string, label: string): Col<LeakItem> => ({ key, label, render: (r) => <Money v={n(r[key])} /> });
+  const qty = (key: string, label: string, d = 0): Col<LeakItem> => ({ key, label, render: (r) => <N v={n(r[key])} d={d} /> });
   const text = (key: string, label: string): Col<LeakItem> => ({ key, label, render: (r) => <span className="text-ink-2">{s(r[key]) || "—"}</span> });
   const cols: Record<LeakKind, Col<LeakItem>[]> = {
     dead_stock: [product, qty("stock", tx("In stock", "بالمخزون")), qty("sold60", tx("Sold in 60 days", "انباع آخر 60 يوم")), money("value", tx("Value at cost", "القيمة بالتكلفة"))],
     below_cost: [product, money("cost", tx("Cost", "التكلفة")), money("price", tx("Price before tax", "السعر قبل الضريبة")), money("loss_90d", tx("Lost in 90 days", "الخسارة آخر 90 يوم")),
       { key: "since", label: tx("Since", "من"), render: (r) => <span className="num text-ink-2">{date(s(r.since), locale)}</span> }],
     cashier_anomaly: [{ key: "name", label: tx("Cashier", "الكاشير"), render: (r) => <LinkCell href={`/${locale}/app/employees?highlight=${s(r.employee_id)}`}>{s(r.name)}</LinkCell> },
-      { key: "discount_rate", label: tx("Discount rate", "نسبة الخصم"), align: "end", render: (r) => <span className="num font-medium text-danger">{pct(n(r.discount_rate), 2)}</span> },
-      { key: "peer_rate", label: tx("Others", "الباقي"), align: "end", render: (r) => <span className="num">{pct(n(r.peer_rate), 2)}</span> },
+      { key: "discount_rate", label: tx("Discount rate", "نسبة الخصم"), render: (r) => <span className="num font-medium text-danger">{pct(n(r.discount_rate), 2)}</span> },
+      { key: "peer_rate", label: tx("Others", "الباقي"), render: (r) => <span className="num">{pct(n(r.peer_rate), 2)}</span> },
       qty("voids", tx("Voids", "الإلغاءات")),
-      { key: "void_rate", label: tx("Void rate", "نسبة الإلغاء"), align: "end", render: (r) => <span className="num">{pct(n(r.void_rate), 2)}</span> },
+      { key: "void_rate", label: tx("Void rate", "نسبة الإلغاء"), render: (r) => <span className="num">{pct(n(r.void_rate), 2)}</span> },
       money("excess_90d", tx("Excess in 90 days", "الزيادة آخر 90 يوم"))],
     shrinkage: [product, text("category", tx("Category", "القسم")), qty("expected", tx("Expected", "المفروض")), qty("actual", tx("Counted", "الموجود")), money("loss", tx("Missing value", "قيمة المفقود"))],
     expiring: [product, text("branch", tx("Branch", "الفرع")), qty("quantity", tx("Qty", "الكمية")),
@@ -204,9 +195,14 @@ function Items({ l }: { l: Leak }) {
       } },
       money("value", tx("Value at cost", "القيمة بالتكلفة"))],
     supplier_price: [{ key: "name", label: tx("Supplier", "المورد"), render: (r) => <LinkCell href={`/${locale}/app/suppliers/${s(r.supplier_id)}`}>{s(r.name)}</LinkCell> },
-      { key: "pct", label: tx("Average rise", "متوسط الزيادة"), align: "end", render: (r) => <span className="num font-medium text-danger">+{num(n(r.pct), 1)}%</span> },
+      { key: "pct", label: tx("Average rise", "متوسط الزيادة"), render: (r) => <span className="num font-medium text-danger">+{num(n(r.pct), 1)}%</span> },
       money("extra_45d", tx("Extra paid in 45 days", "زيادة الدفع آخر 45 يوم"))],
     stockout: [product, text("branch", tx("Branch", "الفرع")), money("daily_sales", tx("Sales lost per day", "مبيعات ضايعة باليوم"))],
   };
-  return <Table dense rows={l.items} cols={cols[l.kind] || [product]} rowKey={(_r, i) => String(i)} />;
+  return (
+    <>
+      <Table dense rows={page} cols={cols[l.kind] || [product]} rowKey={(_r, i) => String(i)} />
+      <Pager {...paging} />
+    </>
+  );
 }

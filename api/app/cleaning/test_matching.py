@@ -1,13 +1,3 @@
-"""Name matching for products and suppliers (cleaning/engine.py: Matcher, cluster_values).
-
-Run from api/:  python -m unittest app.cleaning.test_matching
-
-The negative cases are real merges a restaurant account ended up with: a
-garlic sack and minced veal became "Mixed Grill 1kg", a carton of 500 paper
-boxes became "Mineral Water 500ml", five different suppliers became "Al Najah
-Food". One shared word ("al", "kg", "شاورما", "تجارة") was enough.
-"""
-
 import unittest
 from collections import Counter
 
@@ -42,7 +32,6 @@ class Products(unittest.TestCase):
                        variants=True)
         self.assertIsNone(rice.match("Bayader Basmati Rice")[0])
         self.assertIsNone(rice.match("bayader basmatti rice")[0])
-        # The size is written, or there is only one: still offered.
         self.assertEqual(rice.match("Bayader Basmatti Rice 5kg")[0], "Bayader Basmati Rice 5kg")
         self.assertEqual(rice.match("Landry Powder")[0], "Laundry Powder 6kg")
 

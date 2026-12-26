@@ -1,25 +1,3 @@
-"""WooCommerce money, read back through the engine that reports it.
-
-Every WooCommerce test before this one stopped at the adapter or at the sales
-table. That is where three defects hid: each stored row looked right on its own,
-and only the platform's net-of-returns rule — `salesnet`, which every report,
-dashboard and assistant answer goes through — turned them into wrong money.
-
-    * a refund with lines was stored with the store's negative amounts and then
-      negated a second time by that rule, so it ADDED its own value to revenue;
-    * a fully refunded order was stored as a return document with no sale to
-      return against, so it was subtracted having never been added;
-    * a refund stated as an amount only was refused altogether and left to a
-      person to resolve, so real money sat outside every total.
-
-The fixture is the QA store's own order set, numbers and all: sixteen orders in
-every status WooCommerce can give them, and three refunds — one with lines, two
-as amounts only. Expected totals are computed here, in plain arithmetic over the
-fixture, the way the store's own reports compute them, and never from the
-adapter or from `salesnet`; the point is for two independent calculations to
-meet.
-"""
-
 import re
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -32,7 +10,6 @@ from app.services.pos.test_woocommerce_pg import SyncCase
 
 JOD = Decimal
 
-# --- the catalogue -------------------------------------------------------
 def _p(pid, sku, name, price, stock=None):
     return {'id': pid, 'name': name, 'slug': sku.lower(), 'type': 'simple', 'status': 'publish',
             'date_created_gmt': '2026-12-01T08:00:00', 'date_modified_gmt': '2026-12-22T06:00:00',
@@ -64,7 +41,6 @@ VARIATIONS = [
 ]
 
 
-# --- the orders ----------------------------------------------------------
 def _li(iid, pid, sku, name, qty, subtotal, subtotal_tax, total, total_tax, variation_id=0):
     return {'id': iid, 'name': name, 'product_id': pid, 'variation_id': variation_id,
             'quantity': qty, 'tax_class': '', 'subtotal': subtotal, 'subtotal_tax': subtotal_tax,
@@ -88,11 +64,9 @@ BEANS = dict(pid=11, sku='BEANS-1KG', name='Arabica beans 1kg')
 CUP = dict(pid=13, sku='CUP-STD', name='Ceramic cup')
 
 ORDERS = [
-    # Paid and completed, tax exclusive.
     _o(21, 'completed', '29.00', '4.00', [_li(1, 11, 'BEANS-1KG', 'Arabica beans 1kg', 2,
                                               '25.00', '4.00', '25.00', '4.00')],
        refunds=[{'id': 37, 'total': '-14.50'}]),
-    # Processing but never paid: not revenue.
     _o(22, 'processing', '24.64', '2.39', [_li(3, 11, 'BEANS-1KG', 'Arabica beans 1kg', 1,
                                                '12.50', '2.00', '12.50', '2.00'),
                                            _li(4, 14, 'FILT-100', 'Paper filters 100', 3,
@@ -102,7 +76,6 @@ ORDERS = [
        refunds=[{'id': 35, 'total': '-4.50'}]),
     _o(24, 'completed', '29.00', '4.00', [_li(10, 12, 'TRAIN-1H', 'Barista training hour', 1,
                                               '25.00', '4.00', '25.00', '4.00')]),
-    # Shipping: outside the sale, inside the gate.
     _o(25, 'completed', '17.40', '2.40', [_li(12, 11, 'BEANS-1KG', 'Arabica beans 1kg', 1,
                                               '12.50', '2.00', '12.50', '2.00')],
        shipping={'id': 11, 'method_title': 'Flat rate', 'total': '2.50', 'total_tax': '0.40'}),
@@ -118,15 +91,12 @@ ORDERS = [
                                              '112.50', '18.00', '112.50', '18.00')], paid=None),
     _o(31, 'on-hold', '130.50', '18.00', [_li(24, 11, 'BEANS-1KG', 'Arabica beans 1kg', 9,
                                               '112.50', '18.00', '112.50', '18.00')], paid=None),
-    # Fully refunded: a sale that happened, and a refund beside it.
     _o(32, 'refunded', '5.22', '0.72', [_li(27, 13, 'CUP-STD', 'Ceramic cup', 1,
                                             '4.50', '0.72', '4.50', '0.72')], paid=None,
        refunds=[{'id': 33, 'total': '-5.22'}]),
-    # A line discount: 9.00 - 8.10.
     _o(36, 'completed', '9.396', '1.296', [_li(29, 13, 'CUP-STD', 'Ceramic cup', 2,
                                                '9.000', '1.44', '8.100', '1.296')],
        paid='2026-12-22T13:32:12'),
-    # Tax-inclusive pricing: the shopper's price carries the tax.
     _o(38, 'completed', '12.50', '1.724', [_li(33, 11, 'BEANS-1KG', 'Arabica beans 1kg', 1,
                                                '10.775862', '1.724', '10.775862', '1.724')],
        paid='2026-12-22T13:37:01', inclusive=True),
@@ -143,7 +113,6 @@ REFUNDS = {
           'date_created_gmt': '2026-12-22T13:32:36', 'reason': 'One bag back',
           'line_items': [_li(31, 11, 'BEANS-1KG', 'Arabica beans 1kg', -1,
                              '-12.50', '-2.00', '-12.50', '-2.00')]}],
-    # Amount only: no products named, no quantities, no tax stated.
     23: [{'id': 35, 'amount': '4.50', 'total': '-4.50', 'total_tax': '0.00',
           'date_created_gmt': '2026-12-22T13:23:36', 'reason': 'Goodwill',
           'line_items': []}],
@@ -153,26 +122,11 @@ REFUNDS = {
 }
 
 
-# --- what the store's own books say, computed here and nowhere else -------
 def _q3(value: Decimal) -> Decimal:
-    """Three decimals, half up — the platform's one rounding rule for money."""
     return value.quantize(Decimal('0.001'), rounding=ROUND_HALF_UP)
 
 
 def expected() -> dict:
-    """Gross, returns, net and tax straight from the fixture.
-
-    This is deliberately not the adapter's arithmetic and not salesnet's. A sale
-    counts when the store took money for it: completed or processing AND paid,
-    or refunded, which can only happen to money already taken. Its revenue is
-    what the lines came to after discount and before tax, whether or not the shop
-    displays its prices with the tax inside: it is the state's money either way.
-    Shipping and fees are
-    charges, not goods, and sit outside the sale on both sides of this comparison.
-
-    A refund's revenue is the amount the store states less the tax the store
-    states on it, so a refund and the sale it reverses are measured alike.
-    """
     gross = tax = Decimal('0')
     for o in ORDERS:
         paid = bool(o['date_paid_gmt'])
@@ -192,8 +146,6 @@ def expected() -> dict:
 
 
 class EngineCase(SyncCase):
-    """The QA store's own orders, imported and then totalled the way reports do."""
-
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.products, self.variations = PRODUCTS, VARIATIONS
@@ -212,12 +164,8 @@ class EngineCase(SyncCase):
         return super().handle(request)
 
     async def _import(self):
-        """Catalogue, then stock, then every order with its refunds — the real
-        order, through the pipeline, over the store's own replies."""
         from app.services.pos import woocommerce
         with self.patched():
-            # 'initial' is what connecting a shop passes: these two passes are
-            # the new shop's first catalogue and stock, not a scheduled sweep.
             await pipeline.run_stream(str(self.org), await self.row(), 'catalog',
                                       trigger='initial')
             await pipeline.run_stream(str(self.org), await self.row(), 'inventory',
@@ -231,8 +179,6 @@ class EngineCase(SyncCase):
         self.outcome = await pipeline.apply_events(str(self.org), await self.row(), events)
 
     async def money(self) -> dict:
-        """Gross, returns, net, tax and profit through salesnet's own fragments —
-        the very SQL every report, dashboard and assistant answer is built from."""
         row = await self.pool.fetchrow(f"""
             select
               coalesce(sum(case when s.status='completed' then {salesnet.NET_SALE} end),0) gross,
@@ -254,7 +200,6 @@ class TheStoresBooksAndIdraksAgree(EngineCase):
         self.assertEqual(got['tax'], want['tax'], 'tax, net of returns')
 
     async def test_the_figures_are_the_ones_production_was_reconciled_against(self):
-        """A second, fixed expectation: if the fixture drifts, this says so."""
         self.assertEqual(expected(), {'gross': Decimal('181.876'), 'returns': Decimal('22.220'),
                                       'net': Decimal('159.656'), 'tax': Decimal('27.100')})
 
@@ -278,7 +223,6 @@ class TheStoresBooksAndIdraksAgree(EngineCase):
 
 class ARefundSubtracts(EngineCase):
     async def test_a_refund_with_lines_is_subtracted_not_added(self):
-        """The defect: stored negative, negated again by SIGN, so +12.500."""
         row = await self.pool.fetchrow(
             "select subtotal, tax, total, status from sales where org_id=$1 and invoice_number='21-R37'",
             self.org)
@@ -291,10 +235,6 @@ class ARefundSubtracts(EngineCase):
         self.assertEqual(contribution, Decimal('-12.500'))
 
     async def test_a_fully_refunded_order_is_a_sale_and_a_refund_netting_to_the_source(self):
-        """The defect: one `returned` row, no completed twin, subtracted having
-        never been added. The store's own books show 4.500 sold and 5.220 given
-        back, including the tax the refund did not itemise; IDRAK must say the
-        same, not round it to a convenient zero."""
         rows = {r['invoice_number']: r for r in await self.pool.fetch(
             """select invoice_number, status, subtotal, tax, total from sales
                 where org_id=$1 and invoice_number in ('32','32-R33')""", self.org)}
@@ -327,10 +267,6 @@ class ARefundSubtracts(EngineCase):
 
 
 class AnErrorNobodyCanActOnRetires(EngineCase):
-    """The shape production was stuck in: a record imported correctly, once,
-    while the error raised against it by an earlier pass stayed open -- and an
-    open error holds the whole connection at "update delayed"."""
-
     async def _open_error(self, external_id, *, event_type='sale', error='unmapped_store'):
         await self.pool.execute(
             """insert into pos_sync_errors(org_id, connection_id, event_type, external_id,
@@ -345,9 +281,6 @@ class AnErrorNobodyCanActOnRetires(EngineCase):
             self.connection['connection_id'], external_id)
 
     async def test_a_second_pass_over_the_same_order_clears_it(self):
-        """Nothing changes in the store. The same order is read again, found
-        already correct, and skipped -- and that is exactly the pass that used
-        to walk past the error without clearing it."""
         await self._open_error('21')
         self.assertEqual('open', await self._status('21'))
         await self._import()
@@ -369,7 +302,6 @@ class AnErrorNobodyCanActOnRetires(EngineCase):
         self.assertEqual('open', await self._status('23'))
 
     async def test_the_second_pass_imports_nothing_new(self):
-        """The clearing must not come at the price of rewriting the books."""
         before = await self.pool.fetchval('select count(*) from sales where org_id=$1', self.org)
         await self._import()
         self.assertEqual(before, await self.pool.fetchval(
@@ -378,8 +310,6 @@ class AnErrorNobodyCanActOnRetires(EngineCase):
 
 
 class TheSyncHistorySaysWhyItRan(EngineCase):
-    """Every pass files a trigger, and the history is read by the merchant."""
-
     async def test_a_new_shops_first_catalogue_is_filed_as_initial_not_scheduled(self):
         await self.pool.execute('delete from pos_sync_jobs where connection_id=$1',
                                 self.connection['connection_id'])
@@ -406,7 +336,6 @@ class TheSyncHistorySaysWhyItRan(EngineCase):
 
 class WhatARefundMustNotDisturb(EngineCase):
     async def test_an_amount_only_refund_moves_no_stock_and_claims_no_cost(self):
-        """It names no product, so it must not pretend to know one."""
         for invoice in ('23-R35', '32-R33'):
             sid = await self.pool.fetchval(
                 'select id from sales where org_id=$1 and invoice_number=$2', self.org, invoice)
@@ -425,9 +354,6 @@ class WhatARefundMustNotDisturb(EngineCase):
             'select coalesce(sum(cost),0) from products where org_id=$1', self.org), 0)
 
     async def test_profit_is_not_claimed_where_cost_is_unknown(self):
-        """Every line's cost is unstated, so there is no profit to state: not the
-        revenue, which read as a 100% margin, and not zero either. The refunds
-        given as a bare amount do not make one appear."""
         self.assertIsNone((await self.money())['profit'])
 
     async def test_importing_twice_changes_no_figure(self):

@@ -1,9 +1,3 @@
-"""Pure reconciliation decisions: the trailing window and what counts as stale.
-
-No database, no network: `python -m unittest app.services.pos.test_reconcile`.
-The wired behaviour is covered by test_reconcile_pg.
-"""
-
 import datetime as dt
 import unittest
 from decimal import Decimal
@@ -43,7 +37,6 @@ class WindowTests(unittest.TestCase):
     def test_window_never_reaches_before_the_import_floor(self):
         start, end = reconcile.window_for({"import_since": "2026-06-24T06:00:00.000Z"}, NOW)
         self.assertEqual((start.isoformat(), end), ("2026-06-24T06:00:00+00:00", NOW))
-        # A floor older than the window does not widen it.
         self.assertEqual(reconcile.window_for({"import_since": "2020-01-01T00:00:00.000Z"}, NOW)[0],
                          NOW - dt.timedelta(hours=reconcile.DEFAULT_WINDOW_HOURS))
         self.assertEqual(reconcile.window_for({"import_since": "not a date"}, NOW)[0],
@@ -68,7 +61,6 @@ class StaleTests(unittest.TestCase):
         self.assertFalse(reconcile._is_stale(("7", "some-other-hash"), ev))
 
     def test_a_receipt_stored_before_identifiers_existed_is_current(self):
-        """The import skips these, so reconciliation must not report them forever."""
         ev = _event()
         self.assertFalse(reconcile._is_stale((ev.version_key(), ev.content_hash(legacy_receipt=True)), ev))
 

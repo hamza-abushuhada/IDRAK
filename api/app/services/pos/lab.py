@@ -1,29 +1,3 @@
-"""موصّلات IDRAK Connect Lab — LabPOSAdapter و LabWebAdapter.
-
-تربطان «مختبر إدراك التجريبي» (كاشير POS + متجر أونلاين، demo_server.py) بخطّ
-مزامنة إدراك الحقيقي. تقرآن الأحداث التزايدية من واجهات المختبر الموثَّقة:
-
-  GET {base_url}/api/pos/events?after=<seq>&limit=<n>   (الكاشير)
-  GET {base_url}/api/web/events?after=<seq>&limit=<n>   (المتجر)
-
-وتحوّلان كل حدث إلى model.Event موحّد. الهوية الثابتة = source.system +
-account_id + order.external_id (مستقلّة عن connection_id)، فإعادة الربط لا
-تُكرّر. تدعمان كذلك التحقّق من توقيع webhook (HMAC-SHA256) لمسار الدفع اللحظي.
-
-منطق التحويل (map_payload) نقيّ وقابل للاختبار بلا شبكة؛ الجلب عبر urllib
-بمهلة قصيرة (مصدر محلّي على 127.0.0.1 فقط).
-
-قرار الحالات المالية:
-  completed → بيع (sale)            | يُحتسب إيراداً + مخزون.
-  refunded  → مستند مرتجع منفصل     | external_id = '<order>:refund'؛ الفاتورة الأصلية تبقى مكتملة،
-                                       والتقارير تخصم المستند من الصافي (salesnet). (المرتجعات
-                                       القديمة التي غيّرت الفاتورة الأصلية نفسها تُحسب صفرًا صافيًا.)
-  pending   → لا يُنشأ بيع            | لا إيراد (ينتظر حتى يكتمل أو يُلغى).
-  cancelled → لا شيء (من pending)    | لا إيراد.
-المخزون من أحداث inventory.updated (on_hand مطلق) فهو مرجع المختبر؛ لذلك
-اتصالات المختبر تضبط config.sales_adjust_inventory=false فلا يُحسب مرّتين.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -32,16 +6,12 @@ import json
 import urllib.request
 from decimal import Decimal
 
-try:  # يعمل كحزمة (داخل التطبيق) أو كوحدة مستقلّة (في الاختبار)
-    from . import model, adapter
-except ImportError:  # pragma: no cover
-    import model, adapter  # type: ignore
+from . import adapter, model
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8765"
-DEFAULT_SECRET = "idrak-local-demo-only-secret"  # نفس سرّ المختبر الافتراضي (محلّي فقط)
+DEFAULT_SECRET = "idrak-local-demo-only-secret"
 DEFAULT_BRANCH = "متجر التجربة"
 
-# خريطة طرق الدفع: من مفردات المختبر إلى VALID_PAYMENTS في إدراك.
 _PAYMENT_MAP = {"cash": "cash", "card": "card", "demo_card": "online", "cash_on_delivery": "cash"}
 
 
@@ -50,10 +20,7 @@ def _norm_ts(value: str) -> str:
 
 
 def map_payload(payload: dict, branch: str = DEFAULT_BRANCH) -> "model.Event | None":
-    """يحوّل حمولة حدث من المختبر إلى model.Event موحّد، أو None إذا كان الحدث
-    لا يُنتج سجلّاً مالياً (طلب معلّق/ملغى). منطق نقيّ — بلا شبكة ولا قاعدة."""
     etype = payload.get("event_type")
-    src = payload.get("source") or {}
     if etype in ("sale.created", "sale.updated"):
         order = payload.get("order") or {}
         status = order.get("status")
@@ -63,11 +30,9 @@ def map_payload(payload: dict, branch: str = DEFAULT_BRANCH) -> "model.Event | N
         if status == "completed":
             ev_type, sale_status = model.EVENT_SALE, "completed"
         elif status == "refunded":
-            # A separate return document (same invoice number), never a rewrite of the
-            # original sale: the original stays completed and net = sale - return.
             ev_type, sale_status = model.EVENT_REFUND, "returned"
             external_id = f"{external_id}:refund"
-        else:  # pending / cancelled: لا يُنشأ بيع
+        else:
             return None
         lines = []
         for it in (order.get("items") or []):
@@ -75,7 +40,7 @@ def map_payload(payload: dict, branch: str = DEFAULT_BRANCH) -> "model.Event | N
                 product=model.ProductRef(name=it.get("name") or it.get("sku"), sku=it.get("sku")),
                 quantity=Decimal(str(it.get("quantity", 0))),
                 unit_price=Decimal(str(it.get("unit_price", "0"))),
-                unit_cost=Decimal("0")))  # المختبر لا يرسل التكلفة
+                unit_cost=Decimal("0")))
         sale = model.Sale(
             external_id=external_id, invoice_number=invoice,
             occurred_at=_norm_ts(order.get("updated_at") or payload.get("occurred_at") or ""),
@@ -96,11 +61,10 @@ def map_payload(payload: dict, branch: str = DEFAULT_BRANCH) -> "model.Event | N
                 external_id=ext, product=model.ProductRef(name=sku, sku=sku),
                 branch=branch, delta=Decimal(str(inv.get("on_hand", 0))),
                 occurred_at=when, reason="lab_inventory", absolute=True))
-    return None  # نوع غير مدعوم: يُتجاهَل بأمان (لا يُسقِط الدفعة)
+    return None
 
 
 class _LabAdapter(adapter.POSAdapter):
-    """أساس مشترك لموصّلَي المختبر. القناة (pos/web) تحدّد مسار الواجهة."""
     channel = "pos"
     implemented = True
     capabilities = adapter.Capabilities(
@@ -112,11 +76,10 @@ class _LabAdapter(adapter.POSAdapter):
         self.base_url = (base_url or DEFAULT_BASE_URL).rstrip("/")
         self.secret = secret or DEFAULT_SECRET
         self.branch = branch or DEFAULT_BRANCH
-        self._transport = transport  # قابل للحقن في الاختبار: fn(url)->dict
+        self._transport = transport
         self.authorization = authorization
         self.account_ref = account_ref
 
-    # -- الجلب عبر HTTP (مصدر محلّي؛ مهلة قصيرة) -------------------------
     def _get(self, after: int, limit: int = 100) -> dict:
         path = "pos" if self.channel == "pos" else "web"
         url = f"{self.base_url}/api/{path}/events?after={int(after)}&limit={int(limit)}"
@@ -127,7 +90,6 @@ class _LabAdapter(adapter.POSAdapter):
             headers["Authorization"] = self.authorization
         req = urllib.request.Request(url, headers=headers)
         if self.account_ref:
-            # Never forward a shop credential to a redirect target.
             class NoRedirect(urllib.request.HTTPRedirectHandler):
                 def redirect_request(self, *args, **kwargs):
                     return None
@@ -145,7 +107,7 @@ class _LabAdapter(adapter.POSAdapter):
 
     def _owns_payload(self, payload):
         if self.account_ref is None:
-            return True  # Preserve existing local/legacy connections.
+            return True
         if not isinstance(payload, dict) or not isinstance(payload.get('source'), dict):
             return False
         source = payload['source']
@@ -153,10 +115,9 @@ class _LabAdapter(adapter.POSAdapter):
         return source.get('account_id') == self.account_ref and source.get('channel') == self.channel and source.get('system') == expected
 
     def _pull(self, after: int) -> tuple[list, int]:
-        """يسحب كل الصفحات بعد المؤشّر، ويُرجِع (أحداث، المؤشّر التالي)."""
         events: list = []
         cursor = int(after or 0)
-        for _ in range(1000):  # سقف أمان ضدّ الحلقة اللانهائية
+        for _ in range(1000):
             data = self._get(cursor)
             rows = data.get("events") or []
             for row in rows:
@@ -180,7 +141,6 @@ class _LabAdapter(adapter.POSAdapter):
         events, nxt = self._pull(after)
         return events, {"after": nxt}
 
-    # -- webhook: تحقّق التوقيع + التطبيع (مسار الدفع اللحظي) --------------
     def signature_for(self, body: bytes) -> str:
         return "sha256=" + hmac.new(self.secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
 

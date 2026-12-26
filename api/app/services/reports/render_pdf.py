@@ -1,16 +1,3 @@
-"""The printable report.
-
-Built from the same `Document` as the screen, so the PDF repeats figures, it
-never recomputes them. What it adds is paper: A4, IDRAK's own colours, the
-business's name, numbered pages, headings that repeat when a table runs over,
-and Arabic that is shaped and laid out right to left.
-
-Charts are drawn here with plain rectangles and lines rather than rendered from
-the browser's chart library: a report has to print the same on a server with no
-browser on it, and a bar whose height is a number from the document cannot
-disagree with the table under it.
-"""
-
 from __future__ import annotations
 
 import re
@@ -41,10 +28,6 @@ A4_W, A4_H = 210.0, 297.0
 MARGIN = 14.0
 CONTENT_W = A4_W - 2 * MARGIN
 
-# Unicode isolates. "2026-11-19" inside Arabic is three numbers joined by
-# hyphens, and the bidi algorithm is right to lay those out right-to-left — it
-# just turns the date into 19-11-2026. Isolating the run says "this is one
-# left-to-right thing", and the date reads as written.
 LRI, PDI = "\u2066", "\u2069"
 
 
@@ -53,12 +36,10 @@ def ltr(s: str, rtl: bool) -> str:
 
 
 def ltr_dates(s: str, rtl: bool) -> str:
-    """The same for dates inside a sentence."""
     return re.sub(r"\d{4}-\d\d-\d\d(?: – \d{4}-\d\d-\d\d)?", lambda m: ltr(m[0], rtl), s)
 
 
 def signed(s: str, rtl: bool) -> str:
-    """A minus belongs in front of its number, also in an Arabic line."""
     return re.sub(r"^[−-]\d[\d,.]*%?", lambda m: ltr(m[0], rtl), s)
 
 
@@ -66,7 +47,7 @@ def shown(v, fmt, locale: str = "en", decimals: int | None = None) -> str:
     return signed(fmt_value(v, fmt, locale, decimals), locale == "ar")
 
 
-TABLE_START = 22      # a table's header row and its first rows
+TABLE_START = 22
 
 
 class ReportPDF(FPDF):
@@ -87,12 +68,9 @@ class ReportPDF(FPDF):
         self.set_lang("ar" if self.rtl else "en")
 
     def _apply_direction(self) -> None:
-        # Harfbuzz does the joining and the right-to-left run; without it
-        # Arabic prints as separate letters in the wrong order.
         self.set_text_shaping(use_shaping_engine=True,
                               direction="rtl" if self.rtl else "ltr")
 
-    # Page furniture ────────────────────────────────────────────────────────
     def header(self):
         if self.page_no() == 1:
             return
@@ -109,17 +87,12 @@ class ReportPDF(FPDF):
         self.set_y(-14)
         self.set_font("plex", "", 7.5)
         self.set_text_color(*INK3)
-        # fpdf2's {nb} alias is replaced in the output as raw bytes, which
-        # cannot work once the text is shaped into glyph ids — in Arabic it
-        # printed a literal "{nb}". `to_pdf` renders twice instead and passes
-        # the count it got the first time.
         total = self.total_pages or self.page_no()
         page = (f"صفحة {ltr(str(self.page_no()), True)} من {ltr(str(total), True)}" if self.rtl
                 else f"Page {self.page_no()} of {total}")
         self.cell(CONTENT_W / 2, 5, page, align=self._start())
         self.cell(CONTENT_W / 2, 5, "IDRAK · إدراك", align=self._end())
 
-    # Direction helpers ─────────────────────────────────────────────────────
     def _start(self) -> str:
         return "R" if self.rtl else "L"
 
@@ -135,12 +108,10 @@ class ReportPDF(FPDF):
         return ar if self.rtl else en
 
     def _label(self, v) -> str:
-        """A chart label is either plain text or a bilingual pair."""
         if isinstance(v, dict):
             return pick(v, self.locale)
         return str(v)
 
-    # Blocks ────────────────────────────────────────────────────────────────
     def cover_header(self) -> None:
         self.set_y(MARGIN)
         self.set_font("plex", "B", 8)
@@ -194,7 +165,6 @@ class ReportPDF(FPDF):
         return lines
 
     def heading(self, text: str, size: float = 11.5, space: float = 3.0, keep: float = 0) -> None:
-        """`keep` is the room what follows asks for, so a heading never ends a page alone."""
         self._break_if_needed(14 + keep)
         self.ln(space)
         self.set_font("plex", "B", size)
@@ -219,8 +189,6 @@ class ReportPDF(FPDF):
     def _kpi_foot(self, k) -> str:
         bits = []
         if k.delta is not None:
-            # Not ▲/▼: the Arabic font has no glyph for them and they print as
-            # nothing at all.
             sign = "+" if k.delta >= 0 else "−"
             bits.append(ltr(f"{sign}{abs(k.delta):.1f}%", self.rtl))
         if k.note:
@@ -228,7 +196,6 @@ class ReportPDF(FPDF):
         return " · ".join(bits)
 
     def _kpi_height(self, k, width: float) -> float:
-        """What the box needs, measured with the font it will be printed in."""
         if k.unavailable is not None or k.value is None:
             self.set_font("plex", "", 7.2)
             text, top, line = pick(k.unavailable, self.locale) if k.unavailable else "", 6.2, 3.4
@@ -239,7 +206,6 @@ class ReportPDF(FPDF):
             return 0.0
         return top + line * len(self.multi_cell(width, line, text, dry_run=True, output="LINES")) + 0.6
 
-    # KPIs ──────────────────────────────────────────────────────────────────
     def kpi_grid(self) -> None:
         kpis = self.doc.kpis
         if not kpis:
@@ -248,8 +214,6 @@ class ReportPDF(FPDF):
         box_w = CONTENT_W / per_row
         rows = [kpis[i:i + per_row] for i in range(0, len(kpis), per_row)]
         for row in rows:
-            # Two lines fit under the figure; a longer note makes its row taller
-            # instead of running over the neighbouring box.
             height = max([19.0] + [self._kpi_height(k, box_w - 6) for k in row])
             self._break_if_needed(height + 2)
             y = self.get_y()
@@ -290,7 +254,6 @@ class ReportPDF(FPDF):
                         self.multi_cell(box_w - 6, 2.9, foot, align=self._start())
             self.set_xy(MARGIN, y + height + 2)
 
-    # Tables ────────────────────────────────────────────────────────────────
     def table_block(self, table: Table) -> None:
         cols = list(table.columns)
         if self.rtl:
@@ -298,16 +261,12 @@ class ReportPDF(FPDF):
         widths = self._column_widths(cols)
 
         self._break_if_needed(TABLE_START)
-        # A chart just before this leaves the fill colour on a series colour,
-        # and fpdf2 fills table cells with whatever is current: without this
-        # the whole table comes out terracotta.
         self.set_fill_color(*PAPER)
         self.set_draw_color(*LINE)
         self.set_text_color(*INK)
         with self.table(
             col_widths=widths,
-            text_align=[("RIGHT" if self.rtl else "LEFT") if c.fmt in ("text", "date")
-                        else ("LEFT" if self.rtl else "RIGHT") for c in cols],
+            text_align="CENTER",
             headings_style=FontFace(emphasis="BOLD", color=(255, 252, 247),
                                     fill_color=INK, size_pt=7.4),
             line_height=4.8,
@@ -349,13 +308,10 @@ class ReportPDF(FPDF):
         return shown(v, col.fmt, self.locale, col.decimals)
 
     def _column_widths(self, cols) -> list[float]:
-        """Text columns get the room; a number column never needs 40mm, and a
-        name that is squeezed to 12mm is what makes tables look broken."""
         weights = [3.4 if c.fmt == "text" else 1.6 if c.fmt in ("pct", "int") else 2.0 for c in cols]
         total = sum(weights)
         return [w / total * CONTENT_W for w in weights]
 
-    # Charts ────────────────────────────────────────────────────────────────
     def chart_block(self, chart: Chart) -> None:
         if not chart.x:
             return
@@ -438,8 +394,6 @@ class ReportPDF(FPDF):
                 continue
             self.set_xy(x0 + i * step - 6, base + 1.2)
             self.cell(step + 12, 3.2, ltr(self._label(label)[-5:], self.rtl), align="C")
-        # Always opposite the legend, which is drawn from the left edge —
-        # in Arabic the two were landing on top of each other.
         self.set_xy(x0, top - 4)
         self.set_font("plex", "", 6.2)
         self.set_text_color(*INK3)
@@ -489,9 +443,6 @@ class ReportPDF(FPDF):
         self.ln(2)
 
     def _donut_chart(self, chart: Chart, x0: float, y0: float, w: float) -> None:
-        """A ring is a bad way to compare twelve things; for the two or three
-        splits these reports use it reads at a glance, and the table under it
-        carries the exact figures anyway."""
         data = [float(v or 0) for v in chart.series[0]["data"]]
         labels = [self._label(x) for x in chart.x]
         total = sum(abs(v) for v in data)
@@ -509,7 +460,6 @@ class ReportPDF(FPDF):
                 continue
             self.set_fill_color(*SERIES[i % len(SERIES)])
             self.set_draw_color(*SERIES[i % len(SERIES)])
-            # fpdf2 draws a solid pie slice; the hole is punched after.
             self.pie_chart_slice(cx, cy, r_out, start, start + sweep)
             start += sweep
         self.set_fill_color(*PAPER)
@@ -532,8 +482,6 @@ class ReportPDF(FPDF):
         self.set_xy(MARGIN, max(cy + r_out + 4, ly) + 2)
 
     def pie_chart_slice(self, cx: float, cy: float, r: float, a0: float, a1: float) -> None:
-        """A filled slice, drawn as a fan of triangles — fpdf2 has no arc fill
-        and a report must not depend on one."""
         import math
         steps = max(2, int(abs(a1 - a0) / 4) + 1)
         pts = [(cx, cy)]
@@ -548,7 +496,6 @@ class ReportPDF(FPDF):
                 path.line_to(*p)
             path.close()
 
-    # Findings ──────────────────────────────────────────────────────────────
     def findings_block(self, findings: list[dict]) -> None:
         for i, f in enumerate(findings, start=1):
             self._break_if_needed(16)
@@ -580,8 +527,6 @@ def _section(pdf: ReportPDF, s: Section) -> None:
 
 
 def to_pdf(doc: Document, locale: str = "en") -> bytes:
-    """Rendered twice: the first pass only counts pages, so "Page 2 of 5" can
-    say 5 on page 2. The passes are identical, so the second cannot differ."""
     first = _render(doc, locale, 0)
     return bytes(_render(doc, locale, first.page_no()).output())
 

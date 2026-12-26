@@ -1,4 +1,3 @@
-"""HTTP regressions; mocked DB only, no lifespan/background sync or credentials."""
 import inspect
 from decimal import Decimal
 import unittest
@@ -24,7 +23,6 @@ class ConnectReadTests(unittest.TestCase):
         self.pool_patch = patch.object(db, "init_pool", new_callable=AsyncMock)
         self.pool_patch.start()
         self.origin = settings.cors_origins[0]
-        # Build middleware afresh with the test origin. Do not enter lifespan.
         app.middleware_stack = None
         self.client = TestClient(app, raise_server_exceptions=False)
 
@@ -87,7 +85,6 @@ class ConnectReadTests(unittest.TestCase):
 
 
 class ConnectGuardTests(unittest.TestCase):
-    """Disconnected connections and unpaired Lab URLs must never reach a source."""
     def setUp(self):
         self.ctx = Ctx(User("user", "user@example.org", None, False), "org", "manager")
         app.dependency_overrides[org_ctx] = lambda: self.ctx
@@ -177,7 +174,6 @@ class ConnectGuardTests(unittest.TestCase):
 
 
 class ConnectUiApiTests(unittest.TestCase):
-    """Status reflects the real scheduler; responses hide internals; rename is scoped."""
     def setUp(self):
         self.pool_patch = patch.object(db, "init_pool", new_callable=AsyncMock)
         self.pool_patch.start()
@@ -205,7 +201,6 @@ class ConnectUiApiTests(unittest.TestCase):
         self.as_role("cashier")
         from app.routers import integrations
         secret = "c" * 32
-        # Serverless with nothing to drive the queue: the claim must stay false.
         with patch.object(integrations.db, "SERVERLESS", True), \
                 patch.dict(os.environ, {"POS_AUTOSYNC": "1", "CRON_SECRET": ""}):
             self.assertFalse(self._auto_sync_active())
@@ -217,9 +212,6 @@ class ConnectUiApiTests(unittest.TestCase):
             self.assertTrue(self._auto_sync_active())
 
     def test_a_secret_alone_never_promises_automatic_sync(self):
-        """A CRON_SECRET says an external scheduler COULD call in, not that one
-        does. Until a run is observed, the UI must not promise automatic sync:
-        a merchant who believes it stops checking, and stale data looks fine."""
         self.as_role("cashier")
         from app.routers import integrations
         with patch.object(integrations.db, "SERVERLESS", True), \
@@ -230,9 +222,6 @@ class ConnectUiApiTests(unittest.TestCase):
         for role, sees_ref in (("cashier", False), ("manager", True)):
             self.as_role(role, support=True)
             with patch.object(db, "fetch", new=AsyncMock(return_value=[dict(self.row)])):
-                # A Lab connection: asked for explicitly by support, because the merchant
-                # list now leaves IDRAK's own test connectors out. What this
-                # test is about — the cursor and account_ref — is unchanged.
                 item = self.client.get("/integrations/connections?include_internal=1").json()[0]
             self.assertNotIn("cursor", item)
             self.assertEqual(item["config"], {"paired_lab": True, "channel": "in_store", "auto_sync": True})
@@ -242,13 +231,6 @@ class ConnectUiApiTests(unittest.TestCase):
             self.assertNotIn("shop-abc", item["group_key"])
 
     def test_the_merchant_list_leaves_out_idraks_own_test_systems(self):
-        """A commercial product does not offer a practice cashier beside a real till.
-
-        The central organization's list showed Demo POS and the Connect Lab as
-        though they were sales systems. They are left out now — and nothing is
-        deleted: the row is still there, still syncs, still counts in every
-        figure IDRAK reports, and an operator can still ask for it.
-        """
         self.as_role("manager")
         rows = [dict(self.row, provider_code=code, id=f"c-{code}")
                 for code in ("demo", "lab_pos", "lab_web", "loyverse", "woocommerce")]
@@ -286,13 +268,6 @@ class ConnectUiApiTests(unittest.TestCase):
 
 
 class ConflictReviewApiTests(unittest.TestCase):
-    """The review surface (T4.1) and the stock authority (T4.2).
-
-    What matters here is who may decide and whose data they can reach: reading is
-    a dashboard right, deciding is a manager's, and every query is bounded to the
-    caller's own organization.
-    """
-
     def setUp(self):
         self.pool_patch = patch.object(db, "init_pool", new_callable=AsyncMock)
         self.pool_patch.start()
@@ -313,8 +288,6 @@ class ConflictReviewApiTests(unittest.TestCase):
         with patch.object(db, "fetch", new=AsyncMock(return_value=[])) as read:
             r = self.client.get("/integrations/conflicts")
         self.assertEqual(r.status_code, 200)
-        # The open questions, and the failed records that raised none: both are
-        # read for this organization alone.
         self.assertEqual([c.args[1] for c in read.await_args_list], ["org", "org"])
         self.assertIn("k.org_id=$1", read.await_args_list[0].args[0])
         self.assertIn("e.org_id=$1", read.await_args_list[1].args[0])
@@ -425,18 +398,7 @@ class ConflictReviewApiTests(unittest.TestCase):
         self.as_role("manager")
         self.assertIn("status<>'disconnected'", inspect.getsource(integrations_mod.set_authority))
 
-    def test_observed_stock_is_only_for_a_connection_of_this_org(self):
-        self.as_role("cashier")
-        with patch.object(db, "fetchval", new=AsyncMock(return_value=None)), \
-                patch.object(db, "fetch", new=AsyncMock()) as read:
-            r = self.client.get("/integrations/connections/c1/observed-stock")
-        self.assertEqual(r.status_code, 404)
-        read.assert_not_awaited()
-
-
 class HonestStateApiTests(unittest.TestCase):
-    """T5.2 at the boundary: what a browser is actually handed per connection."""
-
     def setUp(self):
         self.pool_patch = patch.object(db, "init_pool", new_callable=AsyncMock)
         self.pool_patch.start()
@@ -469,7 +431,6 @@ class HonestStateApiTests(unittest.TestCase):
         detail = r.json()[0]["status_detail"]
         self.assertIn(detail["state"], ("connected", "syncing", "update_delayed",
                                         "needs_reconnection", "disconnected"))
-        # A shop keeps a cost only once its owner turns that on: partly there, not absent.
         self.assertIn("cost", detail["partial"])
         self.assertIn("employees", detail["unavailable"])
         self.assertEqual(detail["updates_by"], "polling")
@@ -516,18 +477,6 @@ class HonestStateApiTests(unittest.TestCase):
 
 
 class ConnectingAShopStartsItsImport(unittest.TestCase):
-    """A shop that has just connected must not sit in the queue waiting for a
-    global caller.
-
-    Production: a WooCommerce store authorised at 22:28, its Test Connection
-    green, three jobs queued — incremental, catalogue, inventory — none ever
-    claimed, and the screen reading "never synchronised", which was the truth.
-    The Loyverse flow has always started its own first pass from this endpoint;
-    the WooCommerce flow queued the work and started nothing. A WooCommerce shop
-    has no second path: a read-only key cannot register a webhook in the
-    merchant's store, so polling is the only way its orders ever arrive.
-    """
-
     def setUp(self):
         self.ctx = Ctx(User("user", "user@example.org", None, False), "org", "manager")
         app.dependency_overrides[org_ctx] = lambda: self.ctx
@@ -556,18 +505,13 @@ class ConnectingAShopStartsItsImport(unittest.TestCase):
         one.assert_awaited_once_with("org", "conn-1")
 
     def test_the_catalogue_and_stock_are_started_too_and_go_first(self):
-        """Otherwise they wait for the daily maintenance pass — a day of a new
-        shop showing none of its own products."""
         response, one, streams = self._connect({"connection_id": "conn-1", "currency": "JOD"})
         self.assertEqual(response.status_code, 200)
-        # The products before the sales that name them, the stock after the
-        # sales that moved it.
         self.assertEqual([c.args[2] for c in streams.await_args_list], [("catalog",), ("inventory",)])
         for call in streams.await_args_list:
             self.assertEqual(call.args[3:], ("org", "conn-1"), "streams are scoped, never global")
 
     def test_the_work_is_scoped_to_the_shop_that_just_connected(self):
-        """A connect must never drain another tenant's queue."""
         _, one, streams = self._connect({"connection_id": "conn-1", "currency": "JOD"})
         self.assertEqual(one.await_args.args[0], "org")
         self.assertEqual(streams.await_args.args[3], "org")
@@ -585,15 +529,6 @@ def _described(row):
 
 
 class ReviewShowsWhatItIsAsking(unittest.TestCase):
-    """A conflict a person is asked to resolve has to say how much and when.
-
-    The record itself only ever carried a reason code and the hour IDRAK read
-    it. Production held two refunds in review for a day, and the screen could
-    not tell their owner that one was JD 4.500 and the other JD 5.220, or that
-    the store had dated them the previous afternoon. Both facts were sitting in
-    the refused event the whole time.
-    """
-
     def test_an_amount_only_refund_arrives_with_its_amount_and_the_stores_date(self):
         out = _described({
             'id': '1', 'reason': 'refund_without_lines', 'created_at': 'imported-at',

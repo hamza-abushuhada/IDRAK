@@ -1,4 +1,3 @@
-"""Pairing and credential security tests without network/database access."""
 import json
 import os
 import unittest
@@ -54,7 +53,6 @@ class PairingSecurityTests(unittest.IsolatedAsyncioTestCase):
     def test_fixed_origin_redirect_refusal_and_scoped_webhook(self):
         adp = pipeline.build_adapter({**self.conn, '_lab_credentials': self.credentials}, self.org)
         self.assertEqual(adp.base_url, pairing.LAB_ORIGIN)
-        # A connection paired against another Lab is never contacted with these credentials.
         for stored in ('http://evil.invalid', 'https://other-lab.example.org', None):
             with self.assertRaisesRegex(ValueError, 'origin changed'):
                 pipeline.build_adapter({**self.conn, 'config': {'paired_lab': True, 'base_url': stored},
@@ -95,7 +93,6 @@ class LabOriginTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(pairing.lab_origin(), self.STAGING)
         with self.env(IDRAK_LAB_ORIGIN=self.STAGING + ':443/', IDRAK_LAB_ALLOWED_ORIGINS=self.STAGING):
             self.assertEqual(pairing.lab_origin(), self.STAGING)
-        # No wildcard/suffix matching: a sibling host is not allowed.
         with self.env(IDRAK_LAB_ORIGIN='https://evil-idrak-lab-staging.vercel.app', IDRAK_LAB_ALLOWED_ORIGINS=self.STAGING):
             with self.assertRaises(ValueError):
                 pairing.lab_origin()
@@ -113,7 +110,6 @@ class LabOriginTests(unittest.IsolatedAsyncioTestCase):
             with self.env(IDRAK_LAB_ORIGIN=value, IDRAK_LAB_ALLOWED_ORIGINS=value):
                 with self.assertRaises(ValueError, msg=value):
                     pairing.lab_origin()
-        # One bad allowlist entry fails closed instead of being silently skipped.
         with self.env(IDRAK_LAB_ORIGIN=self.STAGING, IDRAK_LAB_ALLOWED_ORIGINS=self.STAGING + ',http://127.0.0.1'):
             with self.assertRaises(ValueError):
                 pairing.lab_origin()
@@ -204,7 +200,6 @@ class LegacyLabUrlGuardTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RedirectAuthorizationTests(unittest.IsolatedAsyncioTestCase):
-    """Redirect flow: state bound into the signed request; fragments only; server re-checks."""
     def setUp(self):
         self.env = patch.dict(os.environ, {'IDRAK_LAB_PAIRING_KEY': 'unit-test-pairing-only-' + 'a' * 40,
                                           'IDRAK_CONNECT_ENCRYPTION_KEY': Fernet.generate_key().decode()})
@@ -243,7 +238,7 @@ class RedirectAuthorizationTests(unittest.IsolatedAsyncioTestCase):
         manual = pairing.new_intent(self.org, self.user)['intent']
         pairing.validate_intent(manual, self.org, self.user)
         with self.assertRaises(HTTPException):
-            pairing.validate_intent(manual, self.org, self.user, r['state'])  # manual requests never take a state
+            pairing.validate_intent(manual, self.org, self.user, r['state'])
         with patch.object(pairing.time, 'time', return_value=pairing.time.time() + pairing.REDIRECT_TTL + 10):
             with self.assertRaises(HTTPException):
                 pairing.validate_intent(r['intent'], self.org, self.user, r['state'])

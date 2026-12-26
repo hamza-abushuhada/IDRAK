@@ -1,13 +1,3 @@
-"""Date-range filters reach the database as dates, not strings.
-
-Run from api/:  python -m unittest app.routers.test_date_params
-
-asyncpg encodes a "$n::date" parameter only from a datetime.date; a "2024-07-25"
-string raised "'str' object has no attribute 'toordinal'", so the sales list
-returned 500 ("the server is busy") whenever a date range was picked. The fake
-DB below fails the same way asyncpg does. No DB or model needed.
-"""
-
 import datetime as dt
 import types
 import unittest
@@ -25,7 +15,6 @@ CTX = types.SimpleNamespace(org_id="org-1", role="owner", user=types.SimpleNames
 
 
 def _like_asyncpg(sql, args):
-    # Every "$n::date" parameter must be a date, as asyncpg's date encoder requires.
     for i, a in enumerate(args, start=1):
         if f"${i}::date" in sql and not isinstance(a, dt.date):
             raise AttributeError(f"{type(a).__name__!r} object has no attribute 'toordinal'")

@@ -1,47 +1,3 @@
-"""WooCommerce store linking: signed single-use intent, read-only key, binding (T3.1).
-
-WooCommerce has no OAuth. Its documented Application Authentication Endpoint
-works the other way round from Loyverse: the owner approves on their own store,
-and then **the store** — not the owner's browser — posts the new key to a URL we
-nominate, as JSON:
-
-    {"key_id": 1, "user_id": "...", "consumer_key": "ck_…",
-     "consumer_secret": "cs_…", "key_permissions": "read"}
-
-The reference is explicit that this callback must answer HTTP 200, or
-WooCommerce deletes the key it just made and shows the owner an error. That one
-line shapes the whole flow:
-
-1. `begin` validates the merchant's store address through the outbound guard
-   (net_guard: https only, public host, no credentials in the URL), refuses an
-   address already bound to another business, confirms a WooCommerce store by
-   reading its unauthenticated API index, and records an **intent**: one row in
-   pos_wc_intents for this organization, this user and this store origin, valid
-   for ten minutes. The owner is sent to
-   `https://{store}/wc-auth/v1/authorize` with `scope=read` — read only, never
-   `read_write`, so the key cannot change anything in the merchant's store.
-2. The callback endpoint cannot be authenticated, because the request comes from
-   the store. What binds it to a real approval is the signed intent travelling
-   as `user_id`: the signature is checked, the nonce is claimed in the same
-   statement that reads it (`used_at is null`), so a replayed callback finds
-   nothing to claim, and an intent that has expired claims nothing either.
-   A key whose `key_permissions` is anything but `read` is **refused**, and
-   because refusing means not answering 200, WooCommerce deletes that key at the
-   source — the safest possible outcome for a key we did not want.
-3. `finish` runs under the owner's own session when the store sends them back.
-   It re-checks the intent against the signed-in user and organization, reads
-   the store's currency and refuses a mismatch with the business, binds the
-   store origin to this organization only, and creates the connection.
-
-The key pair is Fernet-encrypted with IDRAK_CONNECT_ENCRYPTION_KEY the moment it
-arrives and never appears in a log line, an API response, an error message or the
-browser. Nothing here echoes a consumer secret back, not even truncated.
-
-Configuration (server only): WOOCOMMERCE_ENABLED=on, WOOCOMMERCE_CALLBACK_URL
-(HTTPS, the API endpoint the store posts to), WOOCOMMERCE_RETURN_URL (HTTPS, the
-IDRAK page the owner lands on), WOOCOMMERCE_APP_NAME (optional, shown on the
-store's approval screen).
-"""
 from __future__ import annotations
 
 import datetime as dt
@@ -60,13 +16,10 @@ from . import jobs, net_guard, pairing, woocommerce
 from .loyverse_oauth import import_start
 
 PROVIDER = 'woocommerce'
-TTL = 600                      # ten minutes, as for every other connect flow
+TTL = 600
 AUDIENCE = 'idrak-woocommerce-intent-v1'
 AUTH_PATH = '/wc-auth/v1/authorize'
-SCOPE = 'read'                 # what a store is asked for unless its owner chose instant updates
-# WooCommerce lets a webhook be created only with a key that may write, and has no
-# narrower permission. What IDRAK writes with it is webhooks and nothing else; that
-# is enforced where the writing is done (woocommerce_webhooks.HookClient).
+SCOPE = 'read'
 INSTANT_SCOPE = 'read_write'
 SCOPES = (SCOPE, INSTANT_SCOPE)
 MAX_BODY = 8192
@@ -81,7 +34,6 @@ def _https(name: str) -> str:
 
 
 def config() -> dict:
-    """All-or-nothing server configuration; never echoed to clients."""
     if os.environ.get('WOOCOMMERCE_ENABLED', 'off').strip().lower() != 'on':
         raise HTTPException(503, 'WooCommerce is not available')
     try:
@@ -101,23 +53,19 @@ def available() -> bool:
 
 
 def _intent_key() -> bytes:
-    pairing.cipher()  # validates the configured key
+    pairing.cipher()
     return hmac.new(os.environ['IDRAK_CONNECT_ENCRYPTION_KEY'].encode(),
                     b'idrak-woocommerce-intent-v1', hashlib.sha256).digest()
 
 
 def sign_intent(nonce: str, org_id, user_id, origin: str, expires: int, scope: str = SCOPE) -> str:
-    """The token that travels as `user_id`: the nonce plus a signature over every
-    thing it is bound to, so a tampered token fails before any lookup."""
     body = f'{AUDIENCE}|{nonce}|{org_id}|{user_id}|{origin}|{expires}'
     if scope != SCOPE:
-        # So an approval started for reading can never be finished for more.
         body += f'|{scope}'
     return f'{nonce}.{expires}.' + hmac.new(_intent_key(), body.encode(), hashlib.sha256).hexdigest()
 
 
 def parse_intent(token) -> dict:
-    """Shape and expiry only; what it is bound to is checked against the row."""
     try:
         if not isinstance(token, str) or len(token) > 256:
             raise ValueError()
@@ -131,29 +79,7 @@ def parse_intent(token) -> dict:
         raise HTTPException(400, 'Invalid WooCommerce connection request') from None
 
 
-def verify_intent(token, org_id, user_id, origin: str, scope: str = SCOPE) -> str:
-    """Returns the nonce when the token is genuinely ours and still live."""
-    parsed = parse_intent(token)
-    expected = sign_intent(parsed['nonce'], org_id, user_id, origin, parsed['expires'], scope)
-    if not hmac.compare_digest(expected, token):
-        raise HTTPException(400, 'Invalid WooCommerce connection request')
-    if not time.time() < parsed['expires'] <= time.time() + TTL + 5:
-        raise HTTPException(400, 'This WooCommerce connection request has expired')
-    return parsed['nonce']
-
-
 def localized_return(return_url: str, locale: str | None) -> str:
-    """Send the owner back to the language they were working in.
-
-    The configured return URL names one locale, because IDRAK's app routes are
-    locale-prefixed. A merchant connecting in English should not be returned to
-    an Arabic page, so the first path segment is swapped when it is a locale we
-    serve and the caller asked for the other one. Only that segment is touched:
-    the host, the rest of the path and the scheme are the configured ones, so
-    this can never redirect anywhere the configuration did not already allow.
-    The return URL is not part of the signed intent, so nothing about the
-    approval's integrity depends on it.
-    """
     if locale not in ('ar', 'en'):
         return return_url
     parts = urlsplit(return_url)
@@ -165,7 +91,6 @@ def localized_return(return_url: str, locale: str | None) -> str:
 
 
 def authorize_url(origin: str, cfg: dict, token: str, locale: str | None = None, scope: str = SCOPE) -> str:
-    """The documented endpoint and its five mandatory parameters, fully encoded."""
     query = urlencode({'app_name': cfg['app_name'], 'scope': scope, 'user_id': token,
                        'return_url': localized_return(cfg['return_url'], locale),
                        'callback_url': cfg['callback_url']})
@@ -181,16 +106,11 @@ def _decrypt(blob: str) -> dict:
 
 
 def valid_key(value) -> bool:
-    """Sane bounds only. WooCommerce documents the `ck_`/`cs_` prefixes by example
-    and nothing more, so the store's own answer to an authenticated request is
-    what proves a key, not its shape."""
     return (isinstance(value, str) and 8 <= len(value) <= 256
             and not any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value))
 
 
 async def begin(store_url, ctx, transport=None, locale: str | None = None, instant: bool = False) -> dict:
-    """Validate the store address, record a single-use intent, and return the
-    store's own approval URL. Nothing is stored for the store until it answers."""
     cfg = config()
     scope = INSTANT_SCOPE if instant is True else SCOPE
     try:
@@ -203,9 +123,6 @@ async def begin(store_url, ctx, transport=None, locale: str | None = None, insta
         PROVIDER, account_ref)
     if bound and str(bound['org_id']) != str(ctx.org_id):
         raise HTTPException(409, 'This store is already linked to another business')
-    # Confirm a WooCommerce store before sending the owner anywhere, with an
-    # unauthenticated read through the guard. A wrong address fails here rather
-    # than on a confusing page in their own admin.
     client = woocommerce.Client(parts['origin'], 'probe', 'probe', transport=transport)
     try:
         import anyio
@@ -213,7 +130,6 @@ async def begin(store_url, ctx, transport=None, locale: str | None = None, insta
     except net_guard.UnsafeDestination as exc:
         raise HTTPException(400, f'This store address cannot be used: {exc}') from None
     except woocommerce.SourceAuthError:
-        # The index answered, but not as an open WooCommerce API would.
         raise HTTPException(400, 'No WooCommerce REST API was found at this address') from None
     except woocommerce.SourceTemporaryError:
         raise HTTPException(502, 'The store did not answer; check the address and try again') from None
@@ -233,13 +149,6 @@ async def begin(store_url, ctx, transport=None, locale: str | None = None, insta
 
 
 async def callback(payload: dict) -> dict:
-    """The store's unauthenticated POST with the new key. Must answer 200.
-
-    Everything that could make this endpoint a way in is closed here: the intent
-    is signed, claimed once, bound to one organization and one store origin, and
-    a key that is not read-only is refused — and refusing means the store deletes
-    it, because WooCommerce deletes any key whose callback does not return 200.
-    """
     config()
     if not isinstance(payload, dict) or len(json.dumps(payload)) > MAX_BODY:
         raise HTTPException(400, 'Invalid WooCommerce callback')
@@ -249,7 +158,6 @@ async def callback(payload: dict) -> dict:
     permissions = str(payload.get('key_permissions') or '').strip().lower()
     parsed = parse_intent(payload.get('user_id'))
     async with db.transaction() as c:
-        # Claimed and spent in one statement: a replay finds used_at already set.
         row = await c.fetchrow(
             '''update pos_wc_intents set used_at = now(), key_id = $2
                where nonce = $1 and used_at is null and expires_at > now()
@@ -263,8 +171,6 @@ async def callback(payload: dict) -> dict:
                                    str(payload.get('user_id'))):
             raise HTTPException(400, 'Invalid WooCommerce connection request')
         if permissions != row['scope']:
-            # Exactly what the owner was asked for, neither less nor more. Not
-            # stored, and not answered with 200, so WooCommerce removes it.
             raise HTTPException(400, 'IDRAK only accepts the access the owner was asked for')
         account_ref = net_guard.normalise_origin(origin)['account_ref']
         await c.execute('select pg_advisory_xact_lock(hashtext($1))', 'woocommerce:' + account_ref)
@@ -285,12 +191,10 @@ async def callback(payload: dict) -> dict:
             _encrypt({'consumer_key': key, 'consumer_secret': secret, 'origin': origin,
                       'permissions': permissions, 'received_at': int(time.time())}),
             str(payload.get('key_id') or '')[:64], permissions, row['user_id'])
-    # Deliberately no secret, no key, no fragment of either.
     return {'stored': True, 'store': account_ref}
 
 
 async def credentials(connection: dict, org_id: str) -> dict:
-    """The decrypted key for a connection of this organization, or an auth error."""
     row = await db.fetchrow(
         '''select credentials_encrypted, org_id from pos_wc_credentials
            where provider_code=$1 and account_ref=$2''', PROVIDER, connection['account_ref'])
@@ -303,13 +207,6 @@ async def credentials(connection: dict, org_id: str) -> dict:
 
 
 async def store_currency(client) -> str:
-    """The store's currency as the store states it.
-
-    The settings endpoint needs a key whose WordPress user may manage the store;
-    where it is refused, the currency an order itself records is used instead.
-    Nothing is assumed: when neither answers, the caller refuses the connection
-    rather than guessing a currency.
-    """
     import anyio
     try:
         currency = await anyio.to_thread.run_sync(client.settings_currency)
@@ -335,7 +232,6 @@ def _same_site(a, b) -> bool:
 
 
 async def _still_there(connection: dict, org_id: str, transport=None) -> dict | None:
-    """Who answers today at the address an existing connection uses, or None."""
     import anyio
     client = None
     try:
@@ -352,12 +248,6 @@ async def _still_there(connection: dict, org_id: str, transport=None) -> dict | 
 
 
 async def _same_orders(client, connection: dict, org_id: str) -> bool:
-    """Does this store hold the very orders an older connection imported?
-
-    For connections made before IDRAK recorded a store's own id. An order number
-    alone proves nothing, since every shop has an order 25; its number, the second
-    it was paid and what it came to, all three, for several orders, do.
-    """
     import anyio
     rows = await db.fetch(
         '''select r.external_id, s.sold_at, (s.total + s.shipping + s.fees + s.charges_tax) paid
@@ -378,7 +268,6 @@ async def _same_orders(client, connection: dict, org_id: str) -> bool:
             theirs[str(o.get('id'))] = (woocommerce._gmt(o.get('date_paid_gmt')), woocommerce._d(o.get('total')))
         except Exception:
             continue
-    # All of them, not most: one that differs means a shop with its own history.
     return all(theirs.get(r['external_id']) and
                theirs[r['external_id']][0] == dt.datetime.fromisoformat(r['sold_at']) and
                abs(theirs[r['external_id']][1] - woocommerce._d(r['paid'])) <= woocommerce.TOLERANCE * 2
@@ -387,17 +276,6 @@ async def _same_orders(client, connection: dict, org_id: str) -> bool:
 
 async def find_existing(client, who: dict, origin: str, account_ref: str, org_id: str,
                         transport=None) -> tuple[dict | None, bool]:
-    """(the connection this store already has here, whether its address now belongs to another store).
-
-    An address is where a store lives, not who it is. Moving to a new domain used
-    to look like a second shop: another branch, the whole history imported again,
-    and the same stock counted twice. So the store's own id decides, and where an
-    older connection has none, the orders themselves do.
-
-    Two installations can carry one id, because a staging copy inherits it. They
-    are told apart by asking the old address: if it still answers, as a site of
-    its own, both are real and each keeps its own connection.
-    """
     uid = who.get('store_uuid')
     rows = await db.fetch(
         '''select id, org_id, account_ref, status, config, created_at from pos_connections
@@ -429,9 +307,7 @@ async def find_existing(client, who: dict, origin: str, account_ref: str, org_id
 
 
 async def finish(token, ctx, transport=None, *, import_months=None, import_since=None) -> dict:
-    """The owner is back from their store: verify, check currency, bind, connect."""
     config()
-    # Validated before the intent is spent, so a bad range cannot burn the approval.
     chosen_since = import_start(import_months, import_since)
     parsed = parse_intent(token)
     row = await db.fetchrow(
@@ -480,8 +356,6 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
         raise HTTPException(409, 'This store is already linked to another business')
     host_ref = account_ref
     if found:
-        # The connection keeps the identity its orders and balances were filed
-        # under, whatever address the store answers at today.
         account_ref = found['account_ref']
     elif address_taken_over:
         account_ref = f'{host_ref}~{store_uuid[:8]}'
@@ -494,8 +368,6 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
                where org_id=$1 and provider_code=$2 and account_ref=$3
                order by created_at limit 1 for update''', ctx.org_id, PROVIDER, account_ref)
         if account_ref != host_ref:
-            # The key arrived under the address; it belongs with the store. The
-            # address stays bound to this business, holding no key of its own.
             await c.execute(
                 '''insert into pos_wc_credentials(provider_code, account_ref, org_id, credentials_encrypted,
                                                   key_id, key_permissions, created_by)
@@ -510,8 +382,6 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
                 '''update pos_wc_credentials set credentials_encrypted=null, updated_at=now()
                    where provider_code=$1 and account_ref=$2 and org_id=$3''', PROVIDER, host_ref, ctx.org_id)
         if address_taken_over:
-            # Another store answers here now, so the one that used to cannot be
-            # read through this address again. Its history stays as it is.
             gone = await c.fetch(
                 '''update pos_connections set status='disconnected', updated_at=now()
                    where org_id=$1 and provider_code=$2 and account_ref=$3 and account_ref<>$4
@@ -524,30 +394,14 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
                 'insert into branches(org_id,name,name_ar) values($1,$2,$2) returning id',
                 ctx.org_id, name))
         previous = (existing['config'] or {}) if existing else {}
-        # The floor the connection ends up with: reconnecting never narrows the
-        # history already imported, and the client is told the effective one, not
-        # merely what this request asked for.
         effective_since = min([x for x in (previous.get('import_since'), chosen_since) if x])
         conf = {'channel': 'online', 'auto_sync': True,
-                # Asked for, not promised: which hooks really exist is recorded
-                # once the store has them, and until then the store is read on the
-                # schedule and the merchant is told so.
                 'autosync': 'webhook' if instant else 'polling', 'key_scope': creds['permissions'],
                 'webhooks': None, 'webhooks_checked': None, 'currency': currency,
                 'origin': origin, 'branch_id': branch_id,
                 'branch_name': previous.get('branch_name') or name,
                 **{k: v for k, v in who.items() if v},
-                # The store keeps its own stock and the inventory pass reads it as the
-                # balance of record. Letting imported sales move it as well would count
-                # every order twice and invent a position for the products the store
-                # does not track at all — so sales do not adjust it, exactly as for
-                # every other source that owns its stock.
                 'sales_adjust_inventory': False,
-                # The identity resolver maps a source's own location id to a branch,
-                # and a store addresses itself by its origin. Without this entry every
-                # order and every balance would raise an unmapped-store conflict, even
-                # though the branch exists — so the store is mapped as it is bound, by
-                # id, never by name, exactly as a Loyverse store is.
                 'branch_map': {account_ref: branch_id},
                 'import_since': chosen_since}
         if existing:
@@ -557,12 +411,8 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
                    removed_at=null, updated_at=now() where id=$1 and org_id=$2""",
                 cid, ctx.org_id, {k: v for k, v in {**previous, **conf,
                                   'import_since': effective_since,
-                                  # The cost question was answered: an unknown cost is
-                                  # recorded as unknown. Clear the gate a reconnect of a
-                                  # store linked before that decision would carry over.
                                   'sync_pending_task': None}.items() if v is not None})
         if existing:
-            # Fence a worker still holding the previous key.
             await jobs.cancel(c, ctx.org_id, cid)
         else:
             cid = await c.fetchval(
@@ -570,21 +420,8 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
                    values($1,$2,$3,$4,'connected',$5,$6) returning id''',
                 ctx.org_id, PROVIDER, account_ref, name, {k: v for k, v in conf.items() if v is not None},
                 ctx.user.id)
-        # The history the owner asked for is read by the ordinary worker, through the
-        # same durable queue, lease fencing and rate budget as every other source.
-        # Always `incremental`, even the first time. A WooCommerce store has no
-        # separate historical endpoint: `initial_events` is empty by design and the
-        # history is read by walking forward from the floor above, window by
-        # window. Queueing `initial_import` would spend the first pass setting a
-        # cursor and reading nothing, and report success having imported nothing.
-        # 'initial' either way. Reconnecting a store re-reads its history from
-        # the floor the owner chose, which is an initial import whether or not a
-        # connection existed before; calling it 'manual' put a trigger in the
-        # sync history that nobody had pressed.
         await jobs.enqueue(ctx.org_id, cid, conn=c, user_id=ctx.user.id,
                            kind='incremental', trigger='initial')
-        # The catalogue first, then the stock: a sale can only be attributed to a
-        # product that exists, and the balance of record comes from the store.
         for stream in ('catalog', 'inventory'):
             await c.execute(
                 """insert into pos_jobs(org_id, connection_id, kind, payload)
@@ -592,8 +429,6 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
                    on conflict (org_id, connection_id, kind)
                        where kind in ('catalog','inventory') and state in ('queued','leased')
                    do nothing""", ctx.org_id, cid, stream)
-        # The secret is chosen again for every approval, so what an earlier one
-        # left behind in the store cannot speak for this connection.
         await c.execute(
             '''update pos_wc_credentials set webhook_secret_encrypted=null, webhook_ids='[]'::jsonb, updated_at=now()
                where provider_code=$1 and account_ref=$2 and org_id=$3''', PROVIDER, account_ref, ctx.org_id)
@@ -607,8 +442,6 @@ async def finish(token, ctx, transport=None, *, import_months=None, import_since
 
 
 async def disconnect(connection: dict, org_id: str, transport=None) -> None:
-    """Take our webhooks out of the store, wipe the key, keep the binding: the
-    store stays this organization's."""
     from . import woocommerce_webhooks
     try:
         creds = await credentials(connection, org_id)
@@ -621,14 +454,3 @@ async def disconnect(connection: dict, org_id: str, transport=None) -> None:
                   webhook_ids = '[]'::jsonb, updated_at = now()
            where provider_code=$1 and account_ref=$2 and org_id=$3''',
         PROVIDER, connection['account_ref'], org_id)
-
-
-async def purge_intents(older_than_hours: int = 24) -> int:
-    """Housekeeping: spent and expired intents carry nothing, so they do not stay."""
-    result = await db.execute(
-        "delete from pos_wc_intents where expires_at < now() - make_interval(hours => $1)",
-        int(older_than_hours))
-    try:
-        return int(str(result).split()[-1])
-    except (ValueError, IndexError):
-        return 0

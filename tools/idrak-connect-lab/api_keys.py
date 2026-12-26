@@ -1,14 +1,3 @@
-"""Store API keys for the Lab's online store (owner-issued, read-only, per shop).
-
-- A key belongs to exactly ONE shop and carries fixed scopes (orders:read). It can
-  read that shop's online-store events and store identity, and ask for signed
-  change notifications. Nothing else: no POS events, no other shop, no writes.
-- Only a SHA-256 digest of the secret is stored. The full key is returned once,
-  at creation/rotation, to the shop owner's browser session.
-- Keys can expire, be revoked, or be rotated (old revoked, new shown once).
-- Notifications for a key are signed with a per-key secret derived from the
-  deployment signing secret (never stored); revoking the key ends them.
-"""
 import hashlib
 import hmac
 import re
@@ -19,10 +8,9 @@ import demo_server as lab
 
 SCOPES = ('orders:read',)
 MAX_ACTIVE_KEYS = 10
-EXPIRY_CHOICES = (30, 90, 365, None)  # days; None = no expiry
+EXPIRY_CHOICES = (30, 90, 365, None)
 KEY_RE = re.compile(r'lsk_([a-f0-9]{12})_([A-Za-z0-9_-]{43})')
 KEY_ID_RE = re.compile(r'[a-f0-9]{12}')
-# Exactly what an API key may call (method, path).
 ALLOWED = {('GET', '/api/v1/store'), ('GET', '/api/web/events'), ('POST', '/api/v1/notifications')}
 NOTIFY_PREFIX = b'idrak-lab-apikey-notify:'
 
@@ -59,7 +47,6 @@ def _expiry(days):
 
 
 def _require_key_manager(principal):
-    # Shop owner session, shop credential or the Lab operator. Never an API key or a cashier.
     if principal.kind == 'integration':
         raise lab.LabAuthError(403, 'API keys cannot manage API keys')
     lab.require_owner(principal)
@@ -107,7 +94,6 @@ def create(principal, shop, req):
             raise lab.LabAuthError(409, 'Too many active keys; revoke one first')
         key_id, key = _insert(db, shop, name, days, principal.user_id or principal.kind)
         row = db.execute('SELECT * FROM lab_api_keys WHERE key_id=?', (key_id,)).fetchone()
-    # The only time the full key leaves the server.
     return {'key': key, **_public(row)}
 
 
@@ -127,7 +113,6 @@ def revoke(principal, shop, req):
 
 
 def rotate(principal, shop, req):
-    """Revoke the key and issue a replacement with the same name, scopes and lifetime."""
     _require_key_manager(principal)
     key_id = (req or {}).get('key_id')
     if not isinstance(key_id, str) or not KEY_ID_RE.fullmatch(key_id) or set(req) != {'key_id'}:
@@ -146,7 +131,6 @@ def rotate(principal, shop, req):
 
 
 def principal(authorization, path, method):
-    """Principal for 'Bearer lsk_…' on the allowed routes only; None otherwise (401)."""
     if (method, path) not in ALLOWED:
         return None
     match = KEY_RE.fullmatch(authorization[7:].strip()) if authorization.startswith('Bearer ') else None
@@ -187,16 +171,12 @@ def store_info(principal):
 
 
 def notifications(principal, req):
-    """Turn signed change notifications on/off for THIS key. Returns the per-key
-    signing secret when turning them on (server-to-server response only)."""
     if not isinstance(req, dict) or set(req) != {'enabled'} or type(req['enabled']) is not bool:
         raise ValueError('Expected {"enabled": true|false}')
     secret = notify_secret(principal.user_id) if req['enabled'] else None
     with lab.connect(lab.SOURCE_DB) as db:
         db.execute('BEGIN IMMEDIATE')
         if req['enabled']:
-            # One active subscription per store: the newest linking key wins (re-link with a new
-            # or rotated key moves it); every other key of this store stops being notified.
             db.execute('UPDATE lab_api_keys SET notify=0 WHERE shop_id=? AND key_id<>?', (principal.shop_id, principal.user_id))
         db.execute('UPDATE lab_api_keys SET notify=? WHERE key_id=? AND shop_id=? AND revoked_at IS NULL',
                    (1 if req['enabled'] else 0, principal.user_id, principal.shop_id))
@@ -204,7 +184,6 @@ def notifications(principal, req):
 
 
 def subscribers(shop):
-    """Active keys of this shop that asked for notifications."""
     with lab.connect(lab.SOURCE_DB) as db:
         rows = db.execute('SELECT key_id FROM lab_api_keys WHERE shop_id=? AND notify=1 AND revoked_at IS NULL '
                           'AND (expires_at IS NULL OR expires_at>?) ORDER BY created_at DESC LIMIT 1', (shop, int(time.time()))).fetchall()

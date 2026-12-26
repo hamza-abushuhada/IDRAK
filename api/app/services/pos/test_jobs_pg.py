@@ -1,5 +1,3 @@
-"""Real concurrent claims, leases, trigger coalescing and recovery on a disposable PostgreSQL."""
-
 import asyncio
 import unittest.mock as mock
 from uuid import uuid4
@@ -45,7 +43,6 @@ class JobsPostgresTests(ConnectPostgresCase):
     async def test_concurrent_claim_and_webhook_during_lease(self):
         ids = await asyncio.gather(*(jobs.enqueue(self.org, self.connection_id, trigger="webhook") for _ in range(8)))
         self.assertEqual(len(set(ids)), 1)
-        # An independent transaction holding the row must never block another worker.
         async with db.transaction() as c:
             await c.execute("select 1 from pos_jobs where id=$1 for update", ids[0])
             self.assertIsNone(await asyncio.wait_for(jobs.claim(), 3))
@@ -87,8 +84,6 @@ class JobsPostgresTests(ConnectPostgresCase):
             lease = await jobs.claim()
             result = await pipeline.run_sync(str(self.org), None, lease["connection"])
             self.assertEqual(result["imported"], 1)
-            # Worker dies before acknowledging the job. A repeated overlapping
-            # window sees the same receipt and must reuse the saved identity.
             await self.expire()
             self.assertEqual((await jobs.run_one())["status"], "success")
         self.assertEqual(source.fetch_changes.call_args.args[0].cursor, source.fetch_changes.return_value[1])

@@ -1,7 +1,3 @@
--- Additive Lab-only migration: independent POS user accounts (email + password,
--- per-shop owner/cashier roles), single-use invites and login throttling.
--- Apply only to the isolated Lab database. No existing rows are changed.
--- Passwords are stored as scrypt hashes; invite tokens as SHA-256 only.
 CREATE TABLE IF NOT EXISTS idrak_lab_source.lab_users (
   user_id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, password_hash TEXT,
   disabled INTEGER NOT NULL DEFAULT 0, session_epoch INTEGER NOT NULL DEFAULT 0,

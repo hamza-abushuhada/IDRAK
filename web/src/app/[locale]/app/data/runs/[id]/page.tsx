@@ -1,46 +1,30 @@
 "use client";
 import { useParams } from "next/navigation";
 import { useRouter } from "@/lib/router";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import clsx from "clsx";
 import { AlertTriangle, Brain, Check, CheckCheck, Download, Loader2, Printer, RotateCcw, Undo2, X } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { api, downloadFile } from "@/lib/api";
 import { useApiQuery } from "@/lib/useApi";
 import { useQueryClient } from "@tanstack/react-query";
-import { AskIdrak, ErrorBox, PageHeader, Section } from "@/components/app/kit";
-import { Badge, Button, Card, Input, Skeleton, Tabs } from "@/components/ui";
+import { ErrorBox, PageHeader } from "@/components/app/kit";
+import { Badge, Button, Card, Skeleton, Tabs } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import HealthGauge from "@/components/data/HealthGauge";
 import BatchNav from "@/components/data/BatchNav";
 import { useSession } from "@/components/app/session";
+import { type Run } from "@/components/data/run/types";
+import { Merges } from "@/components/data/run/Merges";
+import { DiffGrid } from "@/components/data/run/DiffGrid";
 
-type Score = { score: number; dimensions: Record<string, number> };
 const CATEGORY: Record<string, [string, string]> = {
   standardize: ["tidied", "ترتيب"], format: ["format", "تنسيق"], fix: ["fix", "تصحيح"], merge: ["merge", "دمج"],
   dedupe: ["duplicates", "تكرار"], memory: ["from memory", "من الذاكرة"],
 };
-type Issue = { key: string; kind: "fix" | "flag"; title_en: string; title_ar: string; category: string; count: number; examples: { before: string; after: string; column: string }[] };
-// What the file says a value is: barcode, item code, size, colour, strength — as written.
-type Identity = Record<string, string[]>;
-type Cluster = { column: string; field: string; canonical: string; variants: { value: string; count: number; identity?: Identity }[]; rows: number };
-type Conflict = { column: string; field: string; value: string; identity: Identity; rows: number; others: string[] };
-type Run = {
-  id: string; upload_id: string; file_name: string; status: string; entity: string; score_before: Score; score_after: Score; columns: string[];
-  stats: { rows_before: number; rows_after: number; issues: Issue[]; clusters: Cluster[]; conflicts?: Conflict[]; flag_count: number; memory_hits: number; import?: Record<string, number | string[]>; learned_rules?: number;
-    skipped?: { count: number; items: { row: number | null; reason: string; reason_ar: string; data: Record<string, string> }[] };
-    branches_created?: string[];
-    tax?: { receipts: number; value: number; unread: number; unread_sample: string[]; missing?: number; missing_sample?: string[] };
-    returns?: { lines: number; invoices: number; value: number; imported?: boolean } };
-  rule_status: Record<string, { proposed: number; approved: number; rejected: number }>; totals: { proposed: number; approved: number; rejected: number };
-  safety_tiers?: Record<string, string>; imported_at: string | null; reverted_at: string | null; batch_id: string | null;
-};
-type Cell = { v: string; change: { id: string; new_value: string; rule: string; status: string; confidence: number } | null; flag: string | null };
-type Grid = { columns: string[]; total: number; rows: { i: number; cells: Cell[]; row_change: { rule: string; new_value: string; status: string } | null }[] };
 
 const DIMS: [string, string, string][] = [["completeness", "Completeness", "الاكتمال"], ["validity", "Validity", "الصلاحية"], ["consistency", "Consistency", "الاتساق"], ["uniqueness", "Uniqueness", "عدم التكرار"], ["timeliness", "Timeliness", "حداثة التواريخ"]];
 
-// What an import wrote (api/app/routers/data.py: apply_run stats), in words.
 const IMPORT_LABELS: Record<string, [string, string]> = {
   sales: ["sales", "فاتورة مبيعات"], lines: ["sale lines", "سطر مبيعات"],
   customers: ["customers", "زبون"], customers_updated: ["customers completed", "زبون اكتملت بياناته"],
@@ -128,17 +112,14 @@ export default function RunPage() {
     const n = Number(r?.stats.import?.[k]) || 0;
     return n ? [`${n.toLocaleString()} ${tx(IMPORT_LABELS[k][0], IMPORT_LABELS[k][1])}`] : [];
   });
-  // Fixes the import won't make without a yes. The amounts stop it; the rest go in as written.
   const open = imported ? [] : fixes.filter((i) => r?.safety_tiers?.[i.key] === "review_required" && (r?.rule_status[i.key]?.proposed ?? 0) > 0);
-  // Empty rows leave on their own; a repeated row stays until its owner says so, and still counts here.
   const dup = r?.rule_status.duplicate_row;
   const repeatedRows = r ? r.stats.rows_before - r.stats.rows_after + (dup ? dup.proposed + dup.approved : 0) : 0;
   const totalFixes = r ? r.totals.proposed + r.totals.approved + r.totals.rejected : 0;
 
   return (
     <div>
-      <PageHeader eyebrow={tx("Step 2 of 2 · Review & apply", "خطوة 2 من 2 · راجع وطبّق")} title={r?.file_name ? <bdi>{r.file_name}</bdi> : <Skeleton className="h-8 w-64" />}
-        subtitle={tx("Nothing is saved until you apply. Every change is explained and reversible.", "ما في إشي بينحفظ قبل ما تطبّق. كل تعديل مشروح وبتقدر تتراجع عنه.")}
+      <PageHeader title={r?.file_name ? <bdi>{r.file_name}</bdi> : <Skeleton className="h-8 w-64" />}
         actions={r && (
           <>
             <Button variant="ghost" onClick={() => window.print()} className="no-print"><Printer size={15} />{tx("Report", "تقرير")}</Button>
@@ -205,14 +186,13 @@ export default function RunPage() {
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-line bg-olive-soft/60 px-6 py-3 text-[13.5px] text-olive">
             <span className="font-medium"><Check size={15} className="me-1 inline" />{tx("Imported into your workspace", "انضافت لمساحة شغلك")}</span>
             {Object.entries(result?.imported || r?.stats.import || {}).map(([k, v]) => {
-              // Counts only; lists (suppliers_created) show as a count.
               const n = Array.isArray(v) ? v.length : typeof v === "number" ? v : 0;
               if (!n) return null;
               const l = IMPORT_LABELS[k];
               return <span key={k}><b className="num">{n.toLocaleString()}</b> {l ? tx(l[0], l[1]) : k.replace(/_/g, " ")}</span>;
             })}
             <span>{tx("Rules learned", "قواعد متعلّمة")}: <b className="num">{result?.learned_rules ?? r?.stats.learned_rules ?? 0}</b></span>
-            <button onClick={() => router.push(`/${locale}/app`)} className="ms-auto underline">{tx("See it on the dashboard →", "شوفها على لوحة التحكم ←")}</button>
+            <button onClick={() => router.push(`/${locale}/app/dashboard`)} className="ms-auto underline">{tx("See it on the dashboard →", "شوفها على لوحة التحكم ←")}</button>
           </div>
         )}
         {(() => {
@@ -341,7 +321,6 @@ export default function RunPage() {
           { value: "grid", label: tx("Before / after", "قبل / بعد") },
           { value: "review", label: `${tx("Needs your eye", "بدها نظرة منك")} (${r?.stats.flag_count ?? 0})` },
         ]} />
-        <AskIdrak q={tx("Explain the main problems Idrak found in this file and which ones I should check myself.", "اشرحلي أهم المشاكل اللي لقاها إدراك بهالملف وأي وحدة لازم أراجعها بنفسي.")} />
       </div>
 
       <div className="mt-4">
@@ -410,187 +389,3 @@ export default function RunPage() {
 function Fig({ n, l, icon }: { n: number; l: string; icon?: React.ReactNode }) {
   return <div><p className="num flex items-center gap-1.5 text-[24px] leading-none text-ink">{icon}{n.toLocaleString()}</p><p className="mt-1 text-[12px] text-ink-3">{l}</p></div>;
 }
-
-const ID_LABELS: Record<string, [string, string]> = {
-  barcode: ["Barcode", "الباركود"], sku: ["Item code", "رمز الصنف"], size: ["Size", "المقاس"],
-  color: ["Colour", "اللون"], strength: ["Strength", "التركيز"],
-};
-
-function IdentityChips({ identity }: { identity?: Identity }) {
-  const tx = useTx();
-  const entries = Object.entries(identity || {}).filter(([, v]) => v.length);
-  if (!entries.length) return null;
-  return (
-    <span className="flex flex-wrap items-center gap-1">
-      {entries.map(([k, vals]) => (
-        <span key={k} className="rounded border border-line px-1.5 py-px text-[11px] text-ink-3">
-          <span className="text-ink-3">{tx(ID_LABELS[k]?.[0] || k, ID_LABELS[k]?.[1] || k)}: </span>
-          <span className="num font-mono text-ink-2">{vals.join(" · ")}</span>
-        </span>
-      ))}
-    </span>
-  );
-}
-
-// Names the file identifies differently. They are never merged (the import keeps them
-// as separate items); this is where the user sees what tells them apart.
-function Conflicts({ conflicts }: { conflicts: Conflict[] }) {
-  const tx = useTx();
-  if (!conflicts.length) return null;
-  return (
-    <Card className="mb-3 border-terra/40 p-4">
-      <p className="font-medium text-ink">{tx("Same name, different item", "نفس الاسم وصنف مختلف")}</p>
-      <p className="mt-0.5 text-[12.5px] text-ink-2">
-        {tx("Idrak kept these apart: the file gives them different identities. They are imported as separate items.",
-            "إدراك خلاهم منفصلين: الملف بيعطيهم هويات مختلفة. بينستوردوا كأصناف منفصلة.")}
-      </p>
-      <ul className="mt-3 space-y-2">
-        {conflicts.map((c) => (
-          <li key={`${c.column}::${c.value}`} className="flex flex-wrap items-center gap-2 text-[12.5px]">
-            <span className="truncate font-medium text-ink">{c.value}</span>
-            <IdentityChips identity={c.identity} />
-            <span className="num text-ink-3">{c.rows} {tx("rows", "صف")}</span>
-          </li>
-        ))}
-      </ul>
-    </Card>
-  );
-}
-
-function Merges({ clusters, conflicts, onDecide, disabled }: { clusters: Cluster[]; conflicts: Conflict[]; onDecide: (b: Record<string, unknown>) => void; disabled: boolean }) {
-  const tx = useTx();
-  // Nothing here is applied unless it is approved: the import writes a merge only
-  // for a group the user said yes to (api/app/cleaning/safety.py: REVIEW_REQUIRED).
-  const [decided, setDecided] = useState<Record<string, "approved" | "rejected">>({});
-  return (
-    <>
-      <Conflicts conflicts={conflicts} />
-    <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-      {clusters.map((c) => {
-        const key = `${c.column}::${c.canonical}`;
-        const state = decided[key];
-        const off = state === "rejected";
-        return (
-          <Card key={key} className={clsx("p-4", off && "opacity-50", state === "approved" && "border-olive")}>
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-[11.5px] uppercase tracking-wider text-ink-3">{c.column}</p>
-                <p className="mt-0.5 truncate font-medium text-ink">{c.canonical}</p>
-              </div>
-              <span className="num shrink-0 text-[12px] text-ink-3">{c.rows} {tx("rows", "صف")}</span>
-            </div>
-            <ul className="mt-3 space-y-1">
-              {c.variants.slice(0, 7).map((v) => (
-                <li key={v.value} className="text-[12.5px]">
-                  <span className="flex items-center justify-between gap-2">
-                    <span className={clsx("truncate font-mono", v.value === c.canonical ? "text-olive" : "text-ink-2")}>{v.value}</span>
-                    <span className="num text-ink-3">{v.count}</span>
-                  </span>
-                  {/* What the file says this spelling is, so two look-alike names can be told apart. */}
-                  <IdentityChips identity={v.identity} />
-                </li>
-              ))}
-              {c.variants.length > 7 && <li className="text-[12px] text-ink-3">+{c.variants.length - 7} {tx("more", "كمان")}</li>}
-            </ul>
-            {!disabled && (
-              <div className="mt-3 flex items-center gap-3 text-[12.5px]">
-                <button onClick={() => { setDecided({ ...decided, [key]: "approved" }); onDecide({ group: key, status: "approved" }); }}
-                  className={clsx("underline-offset-4 hover:underline", state === "approved" ? "text-olive" : "text-ink-3 hover:text-olive")}>
-                  {tx("Merge these", "ادمج هدول")}</button>
-                <button onClick={() => { setDecided({ ...decided, [key]: "rejected" }); onDecide({ group: key, status: "rejected" }); }}
-                  className={clsx("underline-offset-4 hover:underline", off ? "text-terra" : "text-ink-3 hover:text-terra")}>
-                  {tx("Keep apart", "خليهم منفصلين")}</button>
-                {!state && <span className="text-ink-3">{tx("not merged until you choose", "ما بينتدمجوا لحد ما تقرر")}</span>}
-              </div>
-            )}
-          </Card>
-        );
-      })}
-    </div>
-    </>
-  );
-}
-
-function DiffGrid({ runId, editable, onChanged }: { runId: string; editable: boolean; onChanged: () => void }) {
-  const tx = useTx();
-  const [offset, setOffset] = useState(0);
-  const [onlyChanged, setOnlyChanged] = useState(true);
-  const [edit, setEdit] = useState<{ row: number; col: string; value: string } | null>(null);
-  const grid = useApiQuery<Grid>(`/data/runs/${runId}/grid?offset=${offset}&limit=60&only_changed=${onlyChanged}`);
-  const g = grid.data;
-  const save = async () => {
-    if (!edit) return;
-    const res = await api<{ learned: boolean; also?: number }>(`/data/runs/${runId}/edit`, { method: "POST", json: { row: edit.row, column: edit.col, value: edit.value, remember: true } });
-    const also = res.also ? tx(`Also corrected in ${res.also} other rows. `, `وتصلّح كمان بـ ${res.also} صف ثاني. `) : "";
-    toast(tx("Saved", "انحفظ"), res.learned ? also + tx("Idrak will remember this correction", "إدراك رح يتذكر هالتصحيح") : undefined);
-    setEdit(null);
-    grid.refetch();
-    onChanged();
-  };
-  const legend = useMemo(() => (
-    <div className="flex flex-wrap items-center gap-3 text-[12px] text-ink-3">
-      <span className="flex items-center gap-1.5"><span className="size-3 rounded bg-olive-soft" />{tx("changed", "متغيّر")}</span>
-      <span className="flex items-center gap-1.5"><span className="size-3 rounded bg-saffron-soft" />{tx("needs review", "بدها مراجعة")}</span>
-      <span className="flex items-center gap-1.5"><span className="size-3 rounded bg-[#f6d9d3]" />{tx("row removed", "صف محذوف")}</span>
-    </div>
-  ), [tx]);
-  return (
-    <Section id="diff-grid" title={tx("Before / after", "قبل / بعد")} subtitle={editable ? tx("Click any cell to correct it — Idrak learns from your edits.", "اضغط على أي خلية لتصحيحها — إدراك بيتعلم من تعديلاتك.") : undefined}
-      action={<label className="flex items-center gap-2 text-[13px] text-ink-2"><input type="checkbox" checked={onlyChanged} onChange={(e) => { setOffset(0); setOnlyChanged(e.target.checked); }} />{tx("Only rows changed or to review", "بس الصفوف المتغيرة أو اللي بدها مراجعة")}</label>} bodyClass="p-0">
-      <div className="px-5 py-3">{legend}</div>
-      <div className="max-h-[560px] overflow-auto border-t border-line">
-        {!g ? <div className="p-5"><Skeleton className="h-64" /></div> : (
-          <table className="w-full text-[12.5px]">
-            <thead className="sticky top-0 z-10 bg-paper-2"><tr>
-              <th className="px-3 py-2 text-start font-medium text-ink-3">#</th>
-              {g.columns.map((c) => <th key={c} className="whitespace-nowrap px-3 py-2 text-start font-medium text-ink-3">{c}</th>)}
-            </tr></thead>
-            <tbody>
-              {g.rows.map((row) => {
-                const removed = row.row_change && row.row_change.status !== "rejected";
-                return (
-                  <tr key={row.i} className={clsx("border-b border-line/50 align-top", removed && "bg-[#f6d9d3]/40")}>
-                    <td className="num px-3 py-1.5 text-ink-3">{row.i + 2}{removed && <span className="block text-[10.5px] text-danger">{row.row_change!.rule === "duplicate_row" ? tx("duplicate", "مكرر") : tx("empty", "فاضي")}</span>}</td>
-                    {row.cells.map((c, ci) => {
-                      const ch = c.change && c.change.status !== "rejected" ? c.change : null;
-                      const col = g.columns[ci];
-                      const isEdit = edit && edit.row === row.i && edit.col === col;
-                      return (
-                        <td key={ci} onClick={() => editable && !isEdit && setEdit({ row: row.i, col, value: ch ? ch.new_value : c.v })}
-                          className={clsx("max-w-[220px] px-3 py-1.5 font-mono", ch && "bg-olive-soft/70", c.flag && !ch && "bg-saffron-soft/70", editable && "cursor-text hover:outline hover:outline-1 hover:outline-terra/40")}>
-                          {isEdit ? (
-                            <div className="flex items-center gap-1">
-                              <Input autoFocus value={edit.value} onChange={(e) => setEdit({ ...edit, value: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter") save(); if (e.key === "Escape") setEdit(null); }} className="h-7 text-[12px]" />
-                              <button onClick={(e) => { e.stopPropagation(); save(); }} className="text-olive"><Check size={14} /></button>
-                            </div>
-                          ) : ch ? (
-                            <>
-                              <span className="block truncate text-[11px] text-ink-3 line-through">{c.v || "∅"}</span>
-                              <span className="block truncate text-olive" title={ch.rule}>{ch.new_value || "∅"}{c.flag && ch.rule === "memory" && <AlertTriangle size={11} className="ms-1 inline text-saffron" />}</span>
-                            </>
-                          ) : (
-                            <span className="block truncate text-ink-2" title={c.flag || undefined}>{c.v}{c.flag && <AlertTriangle size={11} className="ms-1 inline text-saffron" />}</span>
-                          )}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </div>
-      {g && (
-        <div className="flex items-center justify-between border-t border-line px-5 py-3 text-[13px] text-ink-3">
-          <span className="num">{offset + 1}–{Math.min(offset + 60, g.total)} / {g.total}</span>
-          <div className="flex gap-2">
-            <Button size="sm" variant="secondary" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - 60))}>{tx("Previous", "السابق")}</Button>
-            <Button size="sm" variant="secondary" disabled={offset + 60 >= g.total} onClick={() => setOffset(offset + 60)}>{tx("Next", "التالي")}</Button>
-          </div>
-        </div>
-      )}
-    </Section>
-  );
-}
-

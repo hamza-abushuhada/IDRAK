@@ -9,9 +9,6 @@ from .config import settings
 
 ROLE_RANK = {"cashier": 1, "accountant": 2, "manager": 3, "owner": 4}
 
-# A cashier reads the dashboard, sales, products and stock, and customers, and in
-# those only what services/cashier.py lists. Everything that tells what the
-# business pays, earns or plans is "view_finance".
 PERMISSIONS = {
     "view_dashboard": "cashier",
     "view_sales": "cashier",
@@ -21,6 +18,8 @@ PERMISSIONS = {
     "manage_inventory": "manager",
     "send_supplier_email": "manager",
     "manage_alerts": "manager",
+    "manage_orders": "accountant",
+    "send_invoices": "cashier",
     "manage_integrations": "manager",
     "manage_team": "owner",
     "manage_billing": "owner",
@@ -34,8 +33,6 @@ def _jwks_client() -> jwt.PyJWKClient:
     return jwt.PyJWKClient(f"{settings.supabase_url}/auth/v1/.well-known/jwks.json")
 
 
-# claims مطلوبة في كل رمز. PyJWT الافتراضي يفحص exp فقط إذا كان موجوداً،
-# ولا يتطلّب أي claim. بدون هذا، رمز بلا exp لا ينتهي أبداً.
 _REQUIRED_CLAIMS = {"require": ["exp", "sub", "aud"]}
 
 
@@ -43,13 +40,8 @@ def decode_token(token: str) -> dict:
     try:
         secret = settings.supabase_jwt_secret
         if secret:
-            # الخوارزمية مثبّتة من الخادم، لا من ترويسة الرمز. بدون هذا كان
-            # المهاجم يختار الفرع بترويسة "alg": "HS256"، فإن كان السرّ
-            # مكشوفاً بأي طريقة يستطيع تزوير أي رمز.
             return jwt.decode(token, secret, algorithms=["HS256"],
                               audience="authenticated", options=_REQUIRED_CLAIMS)
-        # لا سرّ HMAC مضبوط → JWKS/ES256 حصراً. خوارزمية المفتاح نفسه
-        # هي المرجع، لا أي قيمة في الترويسة.
         signing_key = _jwks_client().get_signing_key_from_jwt(token)
         return jwt.decode(token, signing_key.key,
                           algorithms=[signing_key.algorithm_name or "ES256"],
@@ -120,15 +112,6 @@ def require(perm: str):
 
 
 def is_support(user: User) -> bool:
-    """IDRAK's own staff, by the flag on their profile and nothing a browser sends.
-
-    Being support opens tools; it does not open businesses. Every connection
-    route still goes through org_ctx, so support works only inside a business
-    that has made them a member of it.
-    """
-    # دفاع ثانٍ: حسابات العرض التجريبي تُنشأ بكلمة مرور مشتركة تصل إلى
-    # المتصفّح، فلا يجوز أن تفتح وحدة التحكّم العابرة للمستأجرين مهما كان
-    # العلم في قاعدة البيانات. هذا يُبطل أي بذر قديم أو مستقبلي يمنحها الصلاحية.
     return bool(user.is_super_admin) and not (user.email or "").strip().casefold().endswith(".example.com")
 
 

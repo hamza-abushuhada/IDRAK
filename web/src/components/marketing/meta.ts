@@ -1,11 +1,9 @@
 import type { Metadata } from "next";
-import { getT } from "@/i18n/server";
 import type { Locale } from "@/i18n/config";
+import { getCopy, type Copy } from "./copy";
 
-export function pageMeta(locale: Locale, key: string, path: string, opts: { absoluteTitle?: boolean } = {}): Metadata {
-  const t = getT(locale, "marketing");
-  const title = t(`meta.${key}.title`);
-  const description = t(`meta.${key}.description`);
+export function pageMeta(locale: Locale, key: keyof Copy["meta"], path: string, opts: { absoluteTitle?: boolean } = {}): Metadata {
+  const { title, description } = getCopy(locale).meta[key];
   const p = path === "/" ? "" : path;
   return {
     title: opts.absoluteTitle ? { absolute: title } : title,

@@ -1,50 +1,50 @@
+import asyncio
 import json
 import logging
 import os
+import re
 
-import anthropic
+import httpx
 
 from .. import db
 from ..cleaning.fields import FIELDS
 from ..config import settings
 
 log = logging.getLogger("idrak.ai")
-_client: anthropic.AsyncAnthropic | None = None
+_client: httpx.AsyncClient | None = None
 
+API = "https://generativelanguage.googleapis.com/v1beta/models"
 PRICES = {
-    "claude-opus-5-5": (4.00, 20.00),
-    "claude-sonnet-5-5": (2.00, 10.00),
-    "claude-haiku-5-5": (0.10, 0.50),
-    "claude-opus-4-8": (5.00, 25.00),
+    "gemini-3.8-flash": (1.50, 7.50),
+    "gemini-3-flash-preview": (0.50, 3.00),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-3.1-flash-lite": (0.25, 1.50),
 }
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
+THINKING = {"gemini-3-flash-preview": "low", "gemini-3.8-flash": "low"}
+FIRST_WORD_S = {"gemini-3-flash-preview": 15, "gemini-3.8-flash": 20}
+UNSIGNED = "skip_thought_signature_validator"
+BLOCKED = {"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION"}
 
-# سقف تكلفة الذكاء الاصطناعي لكل مؤسسة في اليوم (توقيت عمّان، بالدولار). يمنع
-# عضواً واحداً من تضخيم فاتورة الذكاء الاصطناعي. مطبَّق عبر عدّاد ذرّي في جدول
-# ai_budget_day (migration 006): الحجز والفحص بجملة واحدة ذرّية فلا تتجاوز
-# الدفعات المتزامنة السقف. يصمد عبر نسخ Serverless. 0 = تعطيل الحدّ.
+try:
+    FLASH_QUESTIONS = int(os.getenv("AI_FLASH_QUESTIONS", "5") or 0)
+except ValueError:
+    FLASH_QUESTIONS = 5
+
 try:
     AI_DAILY_BUDGET_USD = float(os.getenv("AI_DAILY_BUDGET_USD", "3.0") or 0)
 except ValueError:
-    # قيمة بيئة غير رقمية يجب ألا تُسقط إقلاع الخدمة كلها (النشر تلقائي
-    # للإنتاج). نرجع للافتراضي مع تحذير بدل تعطيل الـAPI بالكامل.
     log.warning("AI_DAILY_BUDGET_USD is not a number; falling back to 3.0")
     AI_DAILY_BUDGET_USD = 3.0
 
-# مبلغ الحجز المؤقّت لكل طلب قيد التنفيذ. يجعل الطلبات المتزامنة ترى بعضها
-# فتُرفَض عند بلوغ السقف، ثم يُحرَّر عند انتهاء الطلب بينما تبقى التكلفة
-# الفعلية مسجّلة. قيمة صغيرة تكفي لعدّة محادثات نموذجية.
 try:
     AI_RESERVE_USD = float(os.getenv("AI_RESERVE_USD", "0.05") or 0)
 except ValueError:
     AI_RESERVE_USD = 0.05
 
-# مفتاح اليوم للعدّاد: تاريخ عمّان الحالي.
 _AMMAN_DAY = "(now() at time zone 'Asia/Amman')::date"
 
 
 async def org_spend_today_usd(org_id) -> float:
-    """مجموع تكلفة الذكاء الاصطناعي لهذه المؤسسة في آخر ٢٤ ساعة (المسار القديم)."""
     v = await db.fetchval(
         "select coalesce(sum(cost_usd), 0) from ai_usage"
         " where org_id=$1 and created_at > now() - interval '1 day'",
@@ -53,21 +53,14 @@ async def org_spend_today_usd(org_id) -> float:
 
 
 async def _over_budget_legacy(org_id) -> bool:
-    """فحص تقريبي قديم على ai_usage، يُستخدم كتراجع لو جدول العدّاد غير موجود."""
     try:
         return await org_spend_today_usd(org_id) >= AI_DAILY_BUDGET_USD
     except Exception:
-        # فشل الاستعلام لا يجوز أن يمنع المستخدم الشرعي: نفشل مفتوحاً.
         log.warning("budget check failed for org %s", org_id)
         return False
 
 
 async def budget_reserve(org_id) -> bool:
-    """يحجز حصّة ويفحص السقف ذرّياً. True = مسموح بالمتابعة، False = تجاوز.
-
-    الجملة الواحدة ترفع المنفَق بمقدار الحجز فقط إذا كان المنفَق الحالي تحت
-    السقف؛ الطلبات المتزامنة تتسلسل على قفل صفّ (org_id, day) فلا تمرّ كلها.
-    """
     if AI_DAILY_BUDGET_USD <= 0:
         return True
     try:
@@ -81,13 +74,10 @@ async def budget_reserve(org_id) -> bool:
             org_id, AI_RESERVE_USD, AI_DAILY_BUDGET_USD)
         return row is not None
     except Exception:
-        # جدول العدّاد غير موجود (migration لم تُطبَّق بعد) أو خطأ DB:
-        # نرجع للفحص التقريبي حتى لا يُعطَّل الحدّ ولا نمنع مستخدماً شرعياً.
         return not await _over_budget_legacy(org_id)
 
 
 async def budget_release(org_id) -> None:
-    """يحرّر الحجز بعد انتهاء الطلب (التكلفة الفعلية سُجّلت عبر track)."""
     if AI_DAILY_BUDGET_USD <= 0:
         return
     try:
@@ -96,42 +86,192 @@ async def budget_release(org_id) -> None:
                 where org_id=$1 and day = {_AMMAN_DAY}""",
             org_id, AI_RESERVE_USD)
     except Exception:
-        # تسرّب حجز نادر يجعل الحدّ يُفعَّل أبكر بقليل (اتجاه آمن) ويُصفَّر غداً.
         pass
 
 
 async def over_daily_budget(org_id) -> bool:
-    """هل بلغت المؤسسة سقف اليوم؟ يُقرأ من العدّاد، مع تراجع للمسار القديم."""
     if AI_DAILY_BUDGET_USD <= 0:
         return False
     try:
         v = await db.fetchval(
             f"select spent_usd from ai_budget_day where org_id=$1 and day = {_AMMAN_DAY}",
             org_id)
-        if v is None:  # لا صفّ لليوم بعد → لم يُنفَق شيء
+        if v is None:
             return False
         return float(v) >= AI_DAILY_BUDGET_USD
     except Exception:
         return await _over_budget_legacy(org_id)
 
 
-def client() -> anthropic.AsyncAnthropic:
+class AiError(Exception):
+    def __init__(self, code: int, detail: str = "", daily: bool = False):
+        self.code, self.daily = code, daily
+        super().__init__(f"{code} {detail}"[:300])
+
+
+class Reply:
+    def __init__(self, model: str):
+        self.model, self.parts, self.finish, self.usage = model, [], "", None
+
+    @property
+    def text(self) -> str:
+        return "".join(p["text"] for p in self.parts if p.get("text") and not p.get("thought"))
+
+    @property
+    def calls(self) -> list[dict]:
+        return [p["functionCall"] for p in self.parts if "functionCall" in p]
+
+
+def client() -> httpx.AsyncClient:
     global _client
-    if _client is None:
-        _client = anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key, max_retries=3, timeout=120)
+    if _client is None or _client.is_closed:
+        _client = httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10))
     return _client
+
+
+def lite_models() -> list[str]:
+    return [settings.gemini_lite_model, settings.gemini_backup_model]
+
+
+async def chat_models(org_id=None, user_id=None) -> list[str]:
+    try:
+        mine = await db.fetchval(
+            """insert into ai_usage(org_id, user_id, model, kind, input_tokens, output_tokens, cost_usd)
+               select $1, $2, $3, 'flash', 0, 0, 0 where (select count(*) from ai_usage where kind='flash'
+                 and created_at >= date_trunc('day', now() at time zone 'America/Los_Angeles') at time zone 'America/Los_Angeles') < $4
+               returning true""", org_id, user_id, settings.gemini_flash_model, FLASH_QUESTIONS)
+    except Exception:
+        log.warning("flash count failed", exc_info=True)
+        mine = False
+    return [settings.gemini_flash_model, *lite_models()] if mine else lite_models()
+
+
+def _contents(model: str, contents: list[dict]) -> list[dict]:
+    out = []
+    for c in contents:
+        parts = c["parts"]
+        if c.get("model") not in (None, model):
+            parts = [{**{k: v for k, v in p.items() if k != "thoughtSignature"},
+                      **({"thoughtSignature": UNSIGNED} if "functionCall" in p else {})} for p in parts if not p.get("thought")]
+        out.append({"role": c["role"], "parts": parts})
+    return out
+
+
+def _error(code: int, body: str) -> AiError:
+    try:
+        detail = json.loads(body)["error"]["message"]
+    except (ValueError, KeyError, TypeError):
+        detail = body
+    return AiError(code, re.sub(r"\s+", " ", str(detail)), code == 429 and "PerDay" in body)
+
+
+def _headers() -> dict:
+    return {"x-goog-api-key": settings.gemini_api_key}
+
+
+async def _stream(model: str, body: dict, on_text) -> Reply:
+    reply = Reply(model)
+    async with client().stream("POST", f"{API}/{model}:streamGenerateContent", params={"alt": "sse"}, headers=_headers(), json=body) as r:
+        if r.status_code != 200:
+            raise _error(r.status_code, (await r.aread()).decode("utf-8", "replace"))
+        async for line in r.aiter_lines():
+            if not line.startswith("data:"):
+                continue
+            chunk = json.loads(line[5:])
+            if "error" in chunk:
+                raise AiError(chunk["error"].get("code") or 500, str(chunk["error"].get("message")))
+            reply.usage = chunk.get("usageMetadata") or reply.usage
+            if (chunk.get("promptFeedback") or {}).get("blockReason"):
+                reply.finish = "SAFETY"
+            for cand in (chunk.get("candidates") or [])[:1]:
+                reply.finish = cand.get("finishReason") or reply.finish
+                for part in (cand.get("content") or {}).get("parts") or []:
+                    reply.parts.append(part)
+                    await on_text("" if part.get("thought") else part.get("text", ""))
+    if not reply.finish:
+        raise AiError(502, "the answer was cut off")
+    if not reply.text and not reply.calls and reply.finish not in BLOCKED:
+        raise AiError(502, f"empty answer: {reply.finish}")
+    return reply
+
+
+async def _first_word(model: str, body: dict, on_text) -> Reply:
+    limit = FIRST_WORD_S.get(model)
+    if not limit:
+        return await _stream(model, body, on_text)
+    begun = asyncio.Event()
+
+    async def heard(t: str):
+        begun.set()
+        await on_text(t)
+    task = asyncio.create_task(_stream(model, body, heard))
+    waiter = asyncio.create_task(begun.wait())
+    try:
+        await asyncio.wait({task, waiter}, timeout=limit, return_when=asyncio.FIRST_COMPLETED)
+        if not task.done() and not begun.is_set():
+            raise AiError(504, f"no answer in {limit}s")
+        return await task
+    finally:
+        waiter.cancel()
+        if not task.done():
+            task.cancel()
+
+
+async def ask(models: list[str], system: str, contents: list[dict], tools: list[dict], on_text) -> Reply:
+    shown = False
+
+    async def heard(t: str):
+        nonlocal shown
+        if t:
+            shown = True
+            await on_text(t)
+    error: AiError | None = None
+    waiting = list(models)
+    for turn in range(2):
+        again = []
+        for model in waiting:
+            body = {"systemInstruction": {"parts": [{"text": system}]}, "contents": _contents(model, contents),
+                    "generationConfig": {"maxOutputTokens": 16000, "thinkingConfig": {"thinkingLevel": THINKING.get(model, "medium")}}}
+            if tools:
+                body["tools"] = [{"functionDeclarations": tools}]
+            try:
+                return await _first_word(model, body, heard)
+            except AiError as e:
+                error = e
+            except (httpx.HTTPError, ValueError) as e:
+                error = AiError(503, f"{type(e).__name__} {e}")
+            log.warning("gemini %s: %s", model, error)
+            if shown:
+                raise error
+            if (error.code == 429 or error.code >= 500) and not error.daily and model not in FIRST_WORD_S:
+                again.append(model)
+        waiting = again
+        if not waiting or turn:
+            break
+        await asyncio.sleep(3)
+    raise error or AiError(503, "no model")
+
+
+async def count_tokens(contents: list[dict]) -> int:
+    try:
+        model = settings.gemini_lite_model
+        r = await client().post(f"{API}/{model}:countTokens", headers=_headers(), json={"contents": _contents(model, contents)})
+        if r.status_code != 200:
+            raise _error(r.status_code, r.text)
+        return int(r.json().get("totalTokens") or 0)
+    except (AiError, httpx.HTTPError, ValueError) as e:
+        log.warning("token count failed: %s", str(e)[:300])
+        return 0
 
 
 def cost_usd(model: str, usage) -> tuple[int, int, float]:
     if not usage:
         return 0, 0, 0.0
-    pin, pout = PRICES.get(model, PRICES["claude-opus-5-5"])
-    fresh = getattr(usage, "input_tokens", 0) or 0
-    written = getattr(usage, "cache_creation_input_tokens", 0) or 0
-    read = getattr(usage, "cache_read_input_tokens", 0) or 0
-    out = getattr(usage, "output_tokens", 0) or 0
-    cost = (fresh * pin + written * pin * 1.25 + read * pin * 0.05 + out * pout) / 1e6
-    return fresh + written + read, out, round(cost, 6)
+    pin, pout = PRICES.get(model, PRICES["gemini-3.8-flash"])
+    prompt = usage.get("promptTokenCount") or 0
+    cached = usage.get("cachedContentTokenCount") or 0
+    out = (usage.get("candidatesTokenCount") or 0) + (usage.get("thoughtsTokenCount") or 0)
+    return prompt, out, round(((prompt - cached) * pin + cached * pin * 0.1 + out * pout) / 1e6, 6)
 
 
 async def track(org_id, user_id, model, kind, usage) -> None:
@@ -149,29 +289,31 @@ async def track(org_id, user_id, model, kind, usage) -> None:
         log.warning("ai usage tracking failed", exc_info=True)
 
 
-async def generate_json(prompt: str, system: str, schema: dict, org_id=None, user_id=None, kind="json",
-                        model: str | None = None, effort: str = "low", max_tokens: int = 8000) -> dict | list | None:
+async def generate_json(prompt: str, system: str, schema: dict, org_id=None, user_id=None, kind="json", thinking: str = "low", parts=()) -> dict | list | None:
     if not available():
         return None
-    model = model or settings.ai_model
-    try:
-        r = await client().messages.create(
-            model=model, max_tokens=max_tokens, system=system,
-            messages=[{"role": "user", "content": prompt}],
-            output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}})
-        await track(org_id, user_id, model, kind, r.usage)
-        if r.stop_reason != "end_turn":
-            log.warning("claude %s json stopped: %s", model, r.stop_reason)
-            return None
-        text = next((b.text for b in r.content if b.type == "text"), None)
-        return json.loads(text) if text else None
-    except Exception as e:
-        log.warning("claude %s failed: %s", model, str(e)[:300])
-        return None
+    body = {"systemInstruction": {"parts": [{"text": system}]}, "contents": [{"role": "user", "parts": [*parts, {"text": prompt}]}],
+            "generationConfig": {"maxOutputTokens": 8000, "responseMimeType": "application/json", "responseJsonSchema": schema,
+                                 "thinkingConfig": {"thinkingLevel": thinking}}}
+    for model in lite_models():
+        try:
+            r = await client().post(f"{API}/{model}:generateContent", headers=_headers(), json=body)
+            if r.status_code != 200:
+                raise _error(r.status_code, r.text)
+            d = r.json()
+            await track(org_id, user_id, model, kind, d.get("usageMetadata"))
+            cand = (d.get("candidates") or [{}])[0]
+            text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts") or [] if not p.get("thought"))
+            if cand.get("finishReason") != "STOP" or not text:
+                raise AiError(502, f"json stopped: {cand.get('finishReason')}")
+            return json.loads(text)
+        except (AiError, httpx.HTTPError, ValueError) as e:
+            log.warning("gemini %s failed: %s", model, str(e)[:300])
+    return None
 
 
 def available() -> bool:
-    return bool(settings.anthropic_api_key)
+    return bool(settings.gemini_api_key)
 
 
 MAPPING_SYSTEM = f"""You are the referee for spreadsheet column mapping at Idrak, for Jordanian small businesses
@@ -195,12 +337,6 @@ MAPPING_SCHEMA = {
 
 
 async def map_columns(judge: dict[str, dict], decided: dict[str, str], org_id=None, user_id=None) -> dict | None:
-    """Referee the columns in `judge` ({header: {"samples", "current_guess", "value_check"}}).
-
-    `decided` ({header: field}) are settled columns; their fields are off limits.
-    Returns {header: {"field", "confidence", "reason"}} or None. The call is
-    tracked like every other (track -> ai_usage + ai_budget_day).
-    """
     prompt = json.dumps({"judge": judge, "already_mapped": decided}, ensure_ascii=False)
     res = await generate_json(prompt, MAPPING_SYSTEM, MAPPING_SCHEMA, org_id, user_id, "mapping")
     if not isinstance(res, dict) or not isinstance(res.get("columns"), list):

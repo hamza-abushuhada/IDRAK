@@ -1,13 +1,3 @@
-"""T4.3 — Excel history and historical cost, on a disposable PostgreSQL.
-
-Excel remains the owner of what it imported: a Connect sync may add to the
-ledger but never rewrite a sale it does not own, and a catalogue change never
-reaches back into a sale that has already happened. `unit_cost` is the cost at
-the moment of sale and is recorded once; changing a product's cost afterwards
-leaves every historical line exactly as it was, because the reports read the
-line, not the catalogue.
-"""
-
 import datetime as dt
 import unittest.mock as mock
 import uuid
@@ -29,8 +19,6 @@ def _at(value: str) -> dt.datetime:
 
 
 class ExcelHistoryCase(ConnectPostgresCase):
-    """One Excel-imported sale (no owning connection) and one Loyverse connection."""
-
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.receipts = [DOC_RECEIPT]
@@ -39,7 +27,6 @@ class ExcelHistoryCase(ConnectPostgresCase):
         self.product_id = await self.pool.fetchval(
             """insert into products(org_id,name,sku,cost,price) values($1,'Ice cream','10010',5,10)
                returning id""", self.org)
-        # The history Excel owns: same invoice number the source will serve.
         self.excel_sale = uuid.uuid4()
         await self.pool.execute(
             """insert into sales(id,org_id,branch_id,invoice_number,sold_at,subtotal,discount,tax,total,
@@ -105,7 +92,6 @@ class ExcelOwnedSaleTests(ExcelHistoryCase):
         self.assertEqual(len(owned), 1, "the imported receipt is a row of its own, under its connection")
 
     async def test_connect_refuses_to_replace_a_sale_it_does_not_own(self):
-        """The source record points at Excel's row: the event is reviewed, not applied."""
         await self.pool.execute(
             """insert into pos_source_records(org_id,provider_code,account_ref,entity,event_type,
                    external_id,internal_id,content_hash,connection_id)
@@ -138,7 +124,6 @@ class ExcelOwnedSaleTests(ExcelHistoryCase):
                          "Excel's sale is not voided by a source that does not own it")
 
     async def test_the_guard_holds_even_without_the_owner_check(self):
-        """Defence in depth: the sale writer itself refuses an unowned row."""
         connection = await self.connection()
         event = loyverse.map_receipt(dict(DOC_RECEIPT), STORES)
         resolver = identity.Resolver(str(self.org), connection)
@@ -155,14 +140,12 @@ class ExcelOwnedSaleTests(ExcelHistoryCase):
 
 class HistoricalCostTests(ExcelHistoryCase):
     async def test_a_catalogue_change_never_recomputes_a_historical_unit_cost(self):
-        """products.cost is today's cost; sale_items.unit_cost is the cost at the sale."""
         await self.sync()
         imported = dict(await self.pool.fetchrow(
             """select si.unit_cost, si.unit_price from sale_items si join sales s on s.id=si.sale_id
                where s.org_id=$1 and s.pos_connection_id is not null""", self.org))
         self.assertEqual(imported["unit_cost"], Decimal("5.000"))
 
-        # The merchant reprices the item at the source; the catalogue follows.
         await self.pool.execute("update products set pos_connection_id=$2 where id=$1",
                                 self.product_id, self.connection_id)
         connection = await self.connection()

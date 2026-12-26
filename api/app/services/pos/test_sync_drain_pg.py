@@ -1,18 +1,3 @@
-"""The sync queue has to empty, not sip.
-
-A WooCommerce shop connected on production at 22:28 and sat at "never
-synchronised" with three jobs queued and its first import never claimed. Part of
-that was that nothing was calling the route. The other part is here: the route
-worked exactly one job per invocation while maintenance drained up to ten, and
-the claim takes the oldest job first — so on a fifteen-minute cadence the whole
-platform moved four connections an hour, and a shop that had just connected
-queued up behind every older job on the platform.
-
-A WooCommerce shop has no second path. IDRAK holds a read-only key, which cannot
-register a webhook in the merchant's store, so polling is the only way its orders
-ever arrive. For such a shop the drain rate is the product.
-"""
-
 import unittest.mock as mock
 
 from app.services.pos import jobs, pipeline
@@ -26,7 +11,6 @@ class DrainCase(ConnectPostgresCase):
             "insert into branches(org_id,name) values($1,'Main store') returning id", self.org)
 
     async def a_shop(self, provider, account_ref) -> str:
-        """Another connected shop in the same business, mapped and auto-syncing."""
         return await self.pool.fetchval(
             """insert into pos_connections(org_id, provider_code, account_ref, display_name,
                                            status, config)
@@ -68,7 +52,6 @@ class OneInvocationEmptiesTheQueue(DrainCase):
         self.assertEqual(outcome["status"], "success")
 
     async def test_the_newest_shop_is_not_left_behind_the_oldest_job(self):
-        """The symptom production showed: a new shop queued behind an older one."""
         newcomer = await self.a_shop("woocommerce", "newcomer.example.test")
         await jobs.enqueue(self.org, self.connection_id)
         await jobs.enqueue(self.org, newcomer)
@@ -99,7 +82,6 @@ class OneInvocationEmptiesTheQueue(DrainCase):
         self.assertEqual(await self.queued(), 2, "the rest wait for the next invocation")
 
     async def test_a_shop_that_refused_records_is_not_hidden_by_the_others(self):
-        """A green tick over a refused sync is the one outcome that hides a break."""
         bad = await self.a_shop("woocommerce", "bad.example.test")
         await jobs.enqueue(self.org, bad)
         await jobs.enqueue(self.org, self.connection_id)
@@ -117,8 +99,6 @@ class OneInvocationEmptiesTheQueue(DrainCase):
         self.assertEqual(outcome["status"], "failed", "the window reports the refusal")
 
     async def test_a_shop_whose_source_blinked_is_retried_not_called_a_success(self):
-        """A transient error earns a retry; a window of nothing but retries is not
-        a successful window, and the body has to say so."""
         await jobs.enqueue(self.org, self.connection_id)
         with mock.patch.object(pipeline, "run_sync", side_effect=jobs.SourceTemporaryError("blink")):
             outcome = await jobs.run_due()
@@ -141,7 +121,6 @@ class ANewShopsProductsAndStockDoNotWaitADay(DrainCase):
         self.assertEqual(await self.queued(), 0)
 
     async def test_it_never_takes_the_daily_passes(self):
-        """Reconciliation and webhook health stay with the daily caller."""
         shop = await self.a_shop("loyverse", "till.example.test")
         await self.enqueue_stream(shop, "reconcile")
         await self.enqueue_stream(shop, "webhook_health")
@@ -164,7 +143,6 @@ class ANewShopsProductsAndStockDoNotWaitADay(DrainCase):
         self.assertEqual(outcome["processed"], 2)
 
     async def test_one_shops_streams_are_worked_without_touching_anothers(self):
-        """The connect flow starts its own shop's work, never the platform's."""
         mine = await self.a_shop("woocommerce", "mine.example.test")
         theirs = await self.a_shop("woocommerce", "theirs.example.test")
         await self.enqueue_stream(mine, "catalog")

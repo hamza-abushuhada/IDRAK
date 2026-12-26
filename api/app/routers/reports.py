@@ -1,21 +1,27 @@
 import datetime as dt
+import hashlib
 import re
-from typing import Annotated
+import secrets
+from typing import Annotated, Literal
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, Response
+from pydantic import BaseModel, Field
 import html
 
 from .. import db
-from ..auth import Ctx, require
+from ..auth import Ctx, User, require
 from ..config import settings
 from ..services import email
 from ..services import insights as I
 from ..services import reports as R
 from ..services.reports import render_pdf, render_sheets
+from ..services.reports.document import fmt_value, pick
+from .whatsapp import public_base
 
 router = APIRouter(prefix="/reports", tags=["reports"])
+public_router = APIRouter(prefix="/public", tags=["public"])
 
 
 async def build_summary(org_id: str, days: int, start: dt.date | None = None, end: dt.date | None = None) -> dict:
@@ -24,19 +30,9 @@ async def build_summary(org_id: str, days: int, start: dt.date | None = None, en
     reo = await I.reorder(org_id)
     org = await db.fetchrow("select name, name_ar, city, tax_number from organizations where id=$1", org_id)
     comp = await I.compliance(org_id, 90)
-    return {"org": org, "period_days": dash["range"]["days"], "dashboard": dash, "leaks": leaks[:6], "reorder": {"total": reo["total"], "lines": reo["lines"], "critical": reo["critical"],
+    return {"org": org, "period_days": dash["range"]["days"], "dashboard": dash, "leaks": [{**x, "items": (x.get("items") or [])[:20]} for x in leaks[:6]], "reorder": {"total": reo["total"], "lines": reo["lines"], "critical": reo["critical"],
             "suppliers": [{"supplier": g["supplier"], "supplier_ar": g["supplier_ar"], "total": g["total"], "lines": len(g["lines"])} for g in reo["groups"][:6]]},
             "compliance": {"score": comp["score"], "issues": [{"en": i["en"], "ar": i["ar"], "count": i["count"]} for i in comp["issues"]]}}
-
-
-@router.get("/summary")
-async def summary(days: int = 7, start: dt.date | None = None, end: dt.date | None = None,
-                  ctx: Ctx = Depends(require("view_finance"))):
-    # نطاق صريح (start/end) يغلب days — نفس منطق لوحة التحكم: صاحب العمل
-    # بيسأل "شو صار بين ١ و١٥ أيلول؟" ومو لازم نجيبره على 7/30 يوم بس.
-    await db.audit(ctx.org_id, ctx.user.id, "report.viewed", "report",
-                   f"{start}..{end}" if start and end else f"{days}d")
-    return await build_summary(ctx.org_id, max(7, min(days, 90)), start, end)
 
 
 @router.post("/digest")
@@ -50,9 +46,6 @@ async def send_digest(locale: str = "ar", ctx: Ctx = Depends(require("view_finan
         return "" if v is None else (f"▲ {v:.1f}%" if v >= 0 else f"▼ {abs(v):.1f}%")
     kpi = lambda label, val, d: (f"<td style='padding:12px;border:1px solid #E2D6C3;border-radius:10px;width:33%'><div style='font-size:12px;color:#8A786A'>{label}</div>"
                                 f"<div style='font-size:20px;font-weight:700;font-family:IBM Plex Mono,monospace'>{val}</div><div style='font-size:12px;color:{'#6B7A3A' if (d or 0) >= 0 else '#B3412E'}'>{arrow(d)}</div></td>")
-    # نهرّب أسماء التسريبات والمنتجات لأنها تأتي من جداول مرفوعة بواسطة
-    # المستخدم (أسماء منتجات، عناوين تسريبات). كل مواقع الاستدعاء الأخرى
-    # في هذا المسار تهرّب أصلاً — هذان الموقعان كانا الاستثناء الوحيد.
     leaks_html = "".join(f"<li style='margin-bottom:8px'><b>{html.escape(l['title_ar'] if ar else l['title'])}</b></li>" for l in s["leaks"][:3])
     top = "".join(f"<li>{html.escape(p['name_ar'] if ar and p['name_ar'] else p['name'])} — {p['revenue']:,.0f} {'د.أ' if ar else 'JD'}</li>" for p in s["dashboard"]["top_products"][:5])
     body = (f"<p>{'هاد ملخص أسبوعك في' if ar else 'Here is your week at'} <b>{org_name}</b>.</p>"
@@ -66,19 +59,6 @@ async def send_digest(locale: str = "ar", ctx: Ctx = Depends(require("view_finan
     await db.audit(ctx.org_id, ctx.user.id, "digest.sent", "report", "weekly", {"ok": res.get("ok"), "error": res.get("error")})
     return {"ok": res.get("ok"), "email": res}
 
-
-# ── Reports Centre ───────────────────────────────────────────────────────────
-#
-# Three endpoints serve all ten reports: the catalogue of cards, one report's
-# document, and that same document as a file. The catalogue carries no figures
-# at all — opening the centre must not run ten reports' worth of SQL.
-#
-# Every one of them is behind `require(...)`, in the API and not in the UI, and
-# the export endpoint repeats the check: a role that cannot read a report must
-# not be able to download it by asking for the file directly. The organisation
-# comes from the signed session's X-Org-Id and the branch is read back from
-# that organisation's own branches, so editing the URL reaches nobody else's
-# business.
 
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]+")
 
@@ -108,7 +88,6 @@ async def _build(report_id: str, ctx: Ctx, *, period: str, start: dt.date | None
 
 @router.get("/catalog")
 async def catalog(ctx: Ctx = Depends(require("view_finance"))):
-    """The cards shown on the centre's front page. No report is run here."""
     org = await db.fetchrow("select name, name_ar, city, currency from organizations where id=$1", ctx.org_id)
     branches = await db.fetch("select id, name, name_ar from branches where org_id=$1 order by name", ctx.org_id)
     data_range = await db.fetchrow(
@@ -148,19 +127,30 @@ async def export(report_id: str, fmt: str,
                  stock_view: str = "all",
                  locale: str = "ar",
                  ctx: Ctx = Depends(require("view_finance"))):
-    """The report as a file. Same document, same figures, three containers.
-
-    An export is NOT paged: a spreadsheet of the first fifty rows would be a
-    trap. The row cap below is what keeps one download from reading a whole
-    sales history into memory, and the document says when it bit.
-    """
     if fmt not in ("pdf", "xlsx", "csv"):
         raise HTTPException(404, "Unknown format")
     if locale not in ("ar", "en"):
         locale = "ar"
-    spec, f, doc = await _build(report_id, ctx, period=period, start=start, end=end, compare=compare,
-                                branch_id=branch_id, page=1, granularity=granularity,
-                                stock_view=stock_view)
+    body, media, pretty, f, _ = await _file(report_id, fmt, ctx, locale, period=period, start=start, end=end, compare=compare,
+                                            branch_id=branch_id, granularity=granularity, stock_view=stock_view)
+    await db.audit(ctx.org_id, ctx.user.id, "report.exported", "report", report_id,
+                   {"format": fmt, "period": f.period.preset,
+                    "start": f.period.start.isoformat(), "end": f.period.end.isoformat(),
+                    "branch_id": f.branch_id, "locale": locale})
+    return _download(body, media, pretty, "attachment")
+
+
+def _download(body, media: str, pretty: str, how: str) -> Response:
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f"{how}; filename=\"{pretty}\"; filename*=UTF-8''{quote(pretty)}",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "X-Robots-Tag": "noindex, nofollow",
+    })
+
+
+async def _file(report_id: str, fmt: str, ctx: Ctx, locale: str, *, granularity: str, stock_view: str, **asked):
+    _, f, doc = await _build(report_id, ctx, page=1, granularity=granularity, stock_view=stock_view, **asked)
     await _widen_for_export(report_id, ctx.org_id, f, doc, granularity=granularity, stock_view=stock_view)
 
     if fmt == "pdf":
@@ -171,32 +161,112 @@ async def export(report_id: str, fmt: str,
     else:
         body, media = render_sheets.to_csv(doc, locale), "text/csv; charset=utf-8"
 
-    await db.audit(ctx.org_id, ctx.user.id, "report.exported", "report", report_id,
-                   {"format": fmt, "period": f.period.preset,
-                    "start": f.period.start.isoformat(), "end": f.period.end.isoformat(),
-                    "branch_id": f.branch_id, "locale": locale})
-
     stem = f"idrak-{_SAFE_NAME.sub('-', report_id)}-{f.period.start}_{f.period.end}"
-    pretty = f"{stem}.{fmt}"
-    return Response(content=body, media_type=media, headers={
-        "Content-Disposition": f"attachment; filename=\"{pretty}\"; filename*=UTF-8''{quote(pretty)}",
-        "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff",
-    })
+    return body, media, f"{stem}.{fmt}", f, doc
 
 
-# How many detail rows one exported table may carry. Well past what a merchant
-# reads, well short of what would make a download hold a whole history.
+SENDS_A_DAY = 50
+LINK_DAYS = 7
+_EMAIL = re.compile(r"[^@\s<>\"',;]+@[^@\s<>\"',;]+\.[^@\s<>\"',;]{2,}")
+
+
+class ShareIn(BaseModel):
+    channel: Literal["email", "whatsapp"]
+    to: list[str] = Field(default=[], max_length=5)
+    note: str | None = Field(default=None, max_length=600)
+    locale: Literal["ar", "en"] = "ar"
+    period: str = "last_30"
+    start: dt.date | None = None
+    end: dt.date | None = None
+    compare: str = "previous"
+    branch_id: str | None = None
+    granularity: str = "day"
+    stock_view: str = "all"
+
+
+def recipients(raw: list[str]) -> list[str]:
+    to = list(dict.fromkeys(a.strip().lower() for a in raw if a.strip()))
+    if not to or any(len(a) > 200 or not _EMAIL.fullmatch(a) for a in to):
+        raise HTTPException(422, {"en": "Check the email address.", "ar": "تأكد من الإيميل."})
+    return to
+
+
+async def allow_sending(ctx: Ctx) -> None:
+    n = await db.fetchval("""select count(*) from audit_log where org_id=$1 and action in ('report.sent','notification.sent')
+                             and created_at > now() - interval '1 day'""", ctx.org_id)
+    if n >= SENDS_A_DAY:
+        raise HTTPException(429, {"en": "You reached today's sending limit. Try again tomorrow.", "ar": "وصلت حد الإرسال لليوم. جرّب بكرا."})
+
+
+def _figures(doc, locale: str) -> list[tuple[str, str]]:
+    return [(pick(k.label, locale), fmt_value(k.value, k.fmt, locale)) for k in doc.kpis if k.unavailable is None and k.value is not None][:6]
+
+
+@router.post("/share/{report_id}")
+async def share(report_id: str, body: ShareIn, request: Request, ctx: Ctx = Depends(require("view_finance"))):
+    ar = body.locale == "ar"
+    to = recipients(body.to) if body.channel == "email" else []
+    await allow_sending(ctx)
+    asked = {"period": body.period, "start": body.start, "end": body.end, "compare": body.compare, "branch_id": body.branch_id,
+             "granularity": body.granularity, "stock_view": body.stock_view}
+    note = (body.note or "").strip()
+    org = await db.fetchrow("select name, name_ar from organizations where id=$1", ctx.org_id)
+    shop = (org["name_ar"] if ar else None) or org["name"]
+    if body.channel == "email":
+        pdf, _, name, f, doc = await _file(report_id, "pdf", ctx, body.locale, **asked)
+    else:
+        _, f, doc = await _build(report_id, ctx, page=1, **asked)
+    title, days = pick(doc.title, body.locale), f"{f.period.start:%d/%m/%Y} - {f.period.end:%d/%m/%Y}"
+    figures = _figures(doc, body.locale)
+    if body.channel == "email":
+        table = "".join(f"<tr><td style='padding:8px 4px;border-bottom:1px solid #E2D6C3;color:#6B5A4C'>{html.escape(k)}</td>"
+                        f"<td style='padding:8px 4px;border-bottom:1px solid #E2D6C3;font-weight:700;text-align:end'>{html.escape(v)}</td></tr>" for k, v in figures)
+        res = await email.send(to, f"{title} - {shop}", email.layout(title, (
+            f"<p><b>{html.escape(shop)}</b><br><span dir='ltr'>{days}</span></p>" + (f"<p>{html.escape(note)}</p>" if note else "")
+            + f"<table style='width:100%;border-collapse:collapse;font-size:14px'>{table}</table>"
+            + f"<p>{'التقرير كامل بالملف المرفق.' if ar else 'The full report is attached.'}</p>"), body.locale),
+            reply_to=ctx.user.email, files=[(name, bytes(pdf))])
+        await db.audit(ctx.org_id, ctx.user.id, "report.sent", "report", report_id, {"channel": "email", "to": to, "ok": res.get("ok"), "error": res.get("error")})
+        if not res.get("ok"):
+            raise HTTPException(502, {"en": "The email didn't go out. Try again in a minute.", "ar": "الإيميل ما انبعت. جرّب بعد دقيقة."})
+        return {"ok": True, "to": res.get("delivered_to") or to}
+    token = secrets.token_urlsafe(32)
+    kept = {**{k: v for k, v in asked.items() if k not in ("period", "start", "end")}, "period": "custom",
+            "start": f.period.start.isoformat(), "end": f.period.end.isoformat(), "locale": body.locale}
+    await db.execute("delete from report_shares where expires_at < now()")
+    await db.execute(f"""insert into report_shares(token_hash,org_id,user_id,report_id,params,expires_at)
+                         values($1,$2,$3,$4,$5,now() + interval '{LINK_DAYS} days')""", _hash(token), ctx.org_id, ctx.user.id, report_id, kept)
+    url = f"{public_base(request)}/public/report/{token}"
+    text = "\n".join([f"*{title}*", shop, days, "", *(f"• {k}: {v}" for k, v in figures), *(["", note] if note else []), "",
+                      f"{'التقرير كامل (الرابط شغّال 7 أيام):' if ar else 'Full report (the link works for 7 days):'}", url])
+    await db.audit(ctx.org_id, ctx.user.id, "report.sent", "report", report_id, {"channel": "whatsapp"})
+    return {"ok": True, "text": text}
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+@public_router.get("/report/{token}")
+async def shared(token: str):
+    row = await db.fetchrow("""select s.*, m.role, u.email from report_shares s join memberships m on m.org_id=s.org_id and m.user_id=s.user_id
+                               join auth.users u on u.id=s.user_id where s.token_hash=$1 and s.expires_at > now()""", _hash(token))
+    ctx = row and Ctx(User(str(row["user_id"]), row["email"] or "", None, False), str(row["org_id"]), row["role"])
+    if not ctx or not ctx.can("view_finance"):
+        return HTMLResponse("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Idrak</title>"
+                            "<body style='font-family:sans-serif;background:#F6F0E6;color:#2B211A;display:grid;place-content:center;min-height:90vh;text-align:center'>"
+                            "<h1 style='font-size:22px'>الرابط انتهى أو ما عاد شغّال</h1><p>This link has expired. Ask for a new one.</p>", status_code=404)
+    p = dict(row["params"])
+    locale = p.pop("locale", "ar")
+    p["start"], p["end"] = dt.date.fromisoformat(p["start"]), dt.date.fromisoformat(p["end"])
+    body, media, name, _, _ = await _file(row["report_id"], "pdf", ctx, locale, **p)
+    return _download(body, media, name, "inline")
+
+
 EXPORT_ROW_CAP = 5000
 
 
 async def _widen_for_export(report_id: str, org_id: str, f, doc, *, granularity: str, stock_view: str) -> None:
-    """Refill the paged table with every row the cap allows.
-
-    Only the one table a report pages is refetched; everything else in the
-    document is already complete and is left exactly as the screen has it, so
-    the file and the screen still agree figure for figure.
-    """
     from ..services.reports import queries as Q
     from ..services.reports.builders import _bilingual_rows, _name
 

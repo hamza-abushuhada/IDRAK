@@ -51,8 +51,6 @@ def parse_number(v):
             rule = rule or "decimal_comma"
     elif "," in s2:
         s2 = s2.replace(",", "")
-    # "30%" خصم بنسبة، مش رقم معطوب. نتركه كما هو ليتفسّر وقت الاستيراد،
-    # فما عاد يُعلَّم "رقم غير مفهوم" وتُحذف فاتورته.
     if s2.endswith("%"):
         return None, "percent"
     if not NUM_RE.match(s2):
@@ -153,8 +151,6 @@ def fmt_date(d: dt.datetime) -> str:
     return d.strftime("%Y-%m-%d %H:%M") if (d.hour or d.minute) else d.strftime("%Y-%m-%d")
 
 
-# أوقات اليوم المكتوبة كلمات. المفاتيح مطبّعة بـ match_key حتى تطابق
-# ما نقرأه من الملف ("مساء" تُطبَّع فتصير "مسا").
 _TIME_WORDS = {match_key(k): v for k, v in {
     "night": (20, 0), "late night": (23, 0), "evening": (18, 0), "afternoon": (14, 0),
     "noon": (12, 0), "midday": (12, 0), "morning": (9, 0), "early morning": (7, 0),
@@ -165,11 +161,6 @@ _TIME_WORDS = {match_key(k): v for k, v in {
 
 
 def parse_time(v):
-    """يحوّل وقت البيع إلى "HH:MM".
-
-    الملفات كثير بتحطّ كلمة بدل ساعة ("Night"، "Afternoon")، أو ساعة
-    بصيغة ٢ مساءً. نرجّع دائماً HH:MM عشان الدمج مع التاريخ يكون سهل.
-    """
     if v is None:
         return None, None
     s = clean_text(v)
@@ -183,14 +174,12 @@ def parse_time(v):
         return f"{h:02d}:{m:02d}", "time_word"
 
     low = s.lower()
-    # 14:30 / 9:05 / 14.30 /
     m = re.fullmatch(r"(\d{1,2})\s*[:.،]\s*(\d{2})", low)
     if m:
         h, mi = int(m.group(1)), int(m.group(2))
         if 0 <= h <= 23 and 0 <= mi <= 59:
             return f"{h:02d}:{mi:02d}", ("time_format" if s != f"{h:02d}:{mi:02d}" else None)
         return None, "invalid_time"
-    # 2 pm / 2:30 PM
     m = re.fullmatch(r"(\d{1,2})(?:\s*[:.]\s*(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)", low)
     if m:
         h = int(m.group(1)) % 12
@@ -200,7 +189,6 @@ def parse_time(v):
         if 0 <= h <= 23 and 0 <= mi <= 59:
             return f"{h:02d}:{mi:02d}", "time_format"
         return None, "invalid_time"
-    # رقم صافي = الساعة
     if re.fullmatch(r"\d{1,2}", low):
         h = int(low)
         if 0 <= h <= 23:

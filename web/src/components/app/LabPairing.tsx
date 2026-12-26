@@ -11,10 +11,6 @@ import { LAB_LOGIN_URL } from "@/lib/labUrl";
 type Intent = { intent: string; expires_at: number };
 export type Paired = { shop_id: string; connections: { id: string; provider_code: string }[] };
 
-// Pairing step of the IDRAK Connect wizard. Security properties:
-// - request/code live only in component memory (no query cache, storage or URL);
-// - every call is pinned to the user + business that started it, and aborts if
-//   either changes; the server binds the request to them and makes codes single-use.
 export default function LabPairing({ onPaired }: { onPaired: (result: Paired) => void }) {
   const tx = useTx();
   const { org, session } = useSession();

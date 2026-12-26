@@ -4,11 +4,15 @@ import clsx from "clsx";
 import { Check, ChevronDown, Mail, Moon, Send } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { useApiMutation, useApiQuery } from "@/lib/useApi";
+import { usePagedRows } from "@/lib/usePaged";
 import { num } from "@/lib/format";
 import { toast } from "@/components/ui/toast";
-import { AskIdrak, ErrorBox, LinkCell, Money, N, Stat, StatSkeleton, useName } from "@/components/app/kit";
+import { ErrorBox, LinkCell, Money, N, Pager, Stat, StatSkeleton, useName } from "@/components/app/kit";
+import { ScreenFilters } from "@/components/app/ScreenFilters";
+import { WhatsAppIcon } from "@/components/app/WhatsApp";
+import { Modal } from "@/components/ui/Modal";
 import { useSession } from "@/components/app/session";
-import { Badge, Button, Card, Empty, Input, Skeleton, Tabs } from "@/components/ui";
+import { Badge, Button, Card, Empty, Input, Skeleton } from "@/components/ui";
 import { PageSkeleton, oneOf, useParamState } from "@/components/insights/common";
 import type { POResult, Reorder, ReorderGroup, ReorderLine, Urgency } from "@/components/insights/types";
 
@@ -16,7 +20,6 @@ const COVERS = ["7", "14", "21", "30"] as const;
 type Edit = { qty: number; on: boolean };
 const lineKey = (l: ReorderLine) => `${l.product_id}|${l.branch_id}`;
 
-/** Suggested purchase orders per supplier. Was /app/insights/reorder. */
 export default function ReorderTab() {
   return <Suspense fallback={<PageSkeleton />}><ReorderScreen /></Suspense>;
 }
@@ -27,21 +30,12 @@ function ReorderScreen() {
   const cover = oneOf(cRaw, COVERS, "14");
   const q = useApiQuery<Reorder>(`/insights/reorder?cover_days=${cover}`);
   const d = q.data;
+  const [messages, setMessages] = useState<POResult["purchase_orders"] | null>(null);
 
   return (
     <div>
-      <p className="mb-4 max-w-2xl text-[14px] text-ink-2">
-        {tx("Suggested quantities per supplier based on how fast each item sells at each branch. Adjust, then send the PO by email.",
-          "كميات مقترحة لكل مورد حسب سرعة بيع كل صنف بكل فرع. عدّل اللي بدك، وابعث الطلبية بالإيميل.")}
-      </p>
-
-      <div className="mb-5 flex flex-wrap items-center gap-3">
-        <span className="text-[13px] text-ink-2">{tx("Order enough for", "اطلب كمية تكفي")}</span>
-        <div data-basira="reorder-cover-days">
-          <Tabs value={cover} onChange={(v) => setCover(v)} items={COVERS.map((c) => ({ value: c, label: tx(`${c} days`, `${c} يوم`) }))} />
-        </div>
-        <AskIdrak className="ms-auto" q={tx("Which purchase orders are most urgent today, and is anything I'm ordering too much of?", "أي طلبيات أكثر استعجال اليوم، وفي إشي عم أطلب منه زيادة عن اللزوم؟")} />
-      </div>
+      <ScreenFilters values={{ cover_days: cover }} onApply={(v) => setCover(v.cover_days)} fields={[
+        { key: "cover_days", base: "14", label: tx("Order enough for", "اطلب كمية تكفي"), options: COVERS.map((c) => ({ value: c, label: tx(`${c} days`, `${c} يوم`) })) }]} />
 
       {q.error ? <ErrorBox error={q.error} retry={() => q.refetch()} /> : (
         <>
@@ -71,24 +65,39 @@ function ReorderScreen() {
             {!d ? [0, 1].map((i) => <Card key={i} className="p-5"><Skeleton className="h-5 w-56" /><Skeleton className="mt-4 h-24 w-full" /></Card>) :
               !d.groups.length && d.history_days === 0 ? <Card><Empty title={tx("No sales to plan from yet", "لسا ما في مبيعات نخطّط منها")} body={tx("Orders are worked out from how fast each item sells. Upload your sales or connect your till first.", "الطلبيات بتنحسب من سرعة بيع كل صنف. ارفع مبيعاتك أو اربط الكاشير أول.")} /></Card> :
               !d.groups.length ? <Card><Empty title={tx("Nothing to order right now", "ما في إشي لازم ينطلب هلأ")} body={tx("Stock covers the chosen period at every branch.", "المخزون بكفي للفترة المختارة بكل الفروع.")} /></Card> :
-                <Groups key={cover} groups={d.groups} />}
+                <Groups key={cover} groups={d.groups} onMessages={setMessages} />}
           </div>
         </>
       )}
+      <Modal open={!!messages} onOpenChange={(o) => { if (!o) setMessages(null); }} title={tx("The order is ready", "الطلبية جاهزة")}>
+        <div className="space-y-4">
+          {messages?.map((p) => (
+            <div key={p.id} className="idrak-rise">
+              <p dir="auto" className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-2xl rounded-ss-md bg-olive-soft px-4 py-3 text-[13.5px] leading-relaxed text-ink">{p.text}</p>
+              <a href={p.whatsapp_url} target="_blank" rel="noopener noreferrer" className="mt-2.5 flex h-10 items-center justify-center gap-2 rounded-full bg-olive text-sm font-medium text-paper hover:brightness-95">
+                <WhatsAppIcon />{messages.length > 1 ? tx(`Open in WhatsApp: ${p.branch}`, `افتح بواتساب: ${p.branch_ar || p.branch}`) : tx("Open in WhatsApp", "افتح بواتساب")}
+              </a>
+            </div>
+          ))}
+          {messages?.some((p) => p.whatsapp_url?.includes("wa.me/?")) && <p className="text-[12.5px] text-ink-3">{tx("This supplier has no phone saved, so choose the chat in WhatsApp.", "هالمورد ما إله رقم مسجّل، فاختار المحادثة من واتساب.")}</p>}
+        </div>
+      </Modal>
     </div>
   );
 }
 
-function Groups({ groups }: { groups: ReorderGroup[] }) {
+function Groups({ groups, onMessages }: { groups: ReorderGroup[]; onMessages: (pos: POResult["purchase_orders"]) => void }) {
   const [edits, setEdits] = useState<Record<string, Edit>>({});
   const [sent, setSent] = useState<Record<string, string[]>>({});
+  const { page, paging } = usePagedRows(groups, { size: 10 });
   return (
     <>
-      {groups.map((g, i) => (
-        <SupplierCard key={g.supplier_id || `none-${i}`} g={g} first={i === 0} defaultOpen={i < 3} edits={edits}
+      {page?.map((g, i) => (
+        <SupplierCard key={g.supplier_id || `none-${i}`} g={g} first={i === 0} defaultOpen={paging.offset + i < 3} edits={edits}
           setEdit={(k, e) => setEdits((s) => ({ ...s, [k]: e }))} sent={g.supplier_id ? sent[g.supplier_id] : undefined}
-          onSent={(pos) => g.supplier_id && setSent((s) => ({ ...s, [g.supplier_id as string]: pos }))} />
+          onSent={(pos) => g.supplier_id && setSent((s) => ({ ...s, [g.supplier_id as string]: pos }))} onMessages={onMessages} />
       ))}
+      <Pager {...paging} className="rounded-[var(--radius-card)] border bg-paper" />
     </>
   );
 }
@@ -100,8 +109,8 @@ function UrgencyBadge({ u }: { u: Urgency }) {
   return <Badge tone="neutral">{tx("Planned", "مخطط")}</Badge>;
 }
 
-function SupplierCard({ g, first, defaultOpen, edits, setEdit, sent, onSent }: {
-  g: ReorderGroup; first: boolean; defaultOpen: boolean; edits: Record<string, Edit>; setEdit: (k: string, e: Edit) => void; sent?: string[]; onSent: (pos: string[]) => void;
+function SupplierCard({ g, first, defaultOpen, edits, setEdit, sent, onSent, onMessages }: {
+  g: ReorderGroup; first: boolean; defaultOpen: boolean; edits: Record<string, Edit>; setEdit: (k: string, e: Edit) => void; sent?: string[]; onSent: (pos: string[]) => void; onMessages: (pos: POResult["purchase_orders"]) => void;
 }) {
   const tx = useTx();
   const locale = useLocale();
@@ -109,20 +118,22 @@ function SupplierCard({ g, first, defaultOpen, edits, setEdit, sent, onSent }: {
   const { can } = useSession();
   const [open, setOpen] = useState(defaultOpen);
   const [note, setNote] = useState("");
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<"email" | "whatsapp" | null>(null);
+  const { page, paging } = usePagedRows(g.lines, { size: 10 });
   const get = (l: ReorderLine): Edit => edits[lineKey(l)] ?? { qty: l.suggested_qty, on: true };
   const chosen = g.lines.filter((l) => get(l).on && get(l).qty > 0);
   const total = chosen.reduce((a, l) => a + get(l).qty * l.cost, 0);
   const branches = new Set(chosen.map((l) => l.branch_id)).size;
   const allowed = can("manager");
 
-  const send = useApiMutation<object, POResult>("POST", "/insights/reorder/send", {
+  const send = useApiMutation<{ whatsapp: boolean }, POResult>("POST", "/insights/reorder/send", {
     invalidate: ["/insights/reorder", "/insights/leaks"],
     errorTitle: tx("Couldn't create the purchase order", "ما قدرنا نعمل الطلبية"),
-    onSuccess: (r) => {
-      setConfirming(false);
+    onSuccess: (r, asked) => {
+      setConfirming(null);
       const pos = r.purchase_orders || [];
       onSent(pos.map((p) => p.po_number));
+      if (asked.whatsapp) return onMessages(pos);
       const failed = pos.filter((p) => !p.email?.ok);
       const nums = pos.map((p) => p.po_number).join(tx(", ", "، "));
       if (!failed.length) {
@@ -136,10 +147,10 @@ function SupplierCard({ g, first, defaultOpen, edits, setEdit, sent, onSent }: {
     },
   });
 
-  const doSend = () => send.mutate({
-    supplier_id: g.supplier_id, note: note || null, send_email: true, locale,
+  const doSend = (whatsapp: boolean) => send.mutate({
+    supplier_id: g.supplier_id, note: note || null, send_email: !whatsapp, whatsapp, locale,
     lines: chosen.map((l) => ({ product_id: l.product_id, branch_id: l.branch_id, quantity: get(l).qty })),
-  });
+  } as { whatsapp: boolean });
 
   const supplierName = nm(g.supplier, g.supplier_ar) || tx("No supplier set", "بدون مورد");
   const disabledReason = !allowed ? tx("Only a manager or the owner can send purchase orders", "بس المدير أو صاحب المحل بيقدر يبعث طلبيات")
@@ -155,7 +166,7 @@ function SupplierCard({ g, first, defaultOpen, edits, setEdit, sent, onSent }: {
             {g.critical > 0 && <Badge tone="danger"><span className="num">{g.critical}</span> {tx("critical", "عاجل")}</Badge>}
             {sent && <Badge tone="olive"><Check size={12} />{tx("Sent", "انبعتت")} · <span className="num">{sent.join(", ")}</span></Badge>}
           </p>
-          <p className="mt-0.5 flex items-center gap-1.5 truncate text-[12.5px] text-ink-3">{g.email ? <><Mail size={12} />{g.email}</> : tx("No email on file", "ما في إيميل مسجّل")}</p>
+          <p className="mt-0.5 flex items-center gap-1.5 truncate text-[12.5px] text-ink-3">{g.email && <><Mail size={12} />{g.email}</>}{g.phone && <span dir="ltr" className="num ms-2 first:ms-0">{g.phone}</span>}{!g.email && !g.phone && tx("No email or phone saved", "ما في إيميل ولا تلفون مسجّل")}</p>
         </div>
         <div className="text-end">
           <Money v={total} className="font-serif text-[20px] text-ink" />
@@ -167,22 +178,22 @@ function SupplierCard({ g, first, defaultOpen, edits, setEdit, sent, onSent }: {
       {open && (
         <div className="border-t border-line/70">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[720px] border-collapse text-[13.5px]">
+            <table className="idrak-cells w-full min-w-[720px] border-collapse text-[13.5px]">
               <thead>
                 <tr className="border-b border-line text-[12px] text-ink-3">
                   <th className="w-10 px-4 py-2.5" />
-                  <th className="px-2 py-2.5 text-start font-medium">{tx("Item", "الصنف")}</th>
-                  <th className="px-3 py-2.5 text-start font-medium">{tx("Branch", "الفرع")}</th>
-                  <th className="px-3 py-2.5 text-end font-medium">{tx("In stock", "الموجود")}</th>
-                  <th className="px-3 py-2.5 text-end font-medium">{tx("Sells / day", "بيع باليوم")}</th>
-                  <th className="px-3 py-2.5 text-end font-medium">{tx("Days left", "بكفي لـ")}</th>
-                  <th className="px-3 py-2.5 text-start font-medium">{tx("Urgency", "الأولوية")}</th>
-                  <th className="px-3 py-2.5 text-end font-medium">{tx("Order qty", "كمية الطلب")}</th>
-                  <th className="px-4 py-2.5 text-end font-medium">{tx("Amount", "المبلغ")}</th>
+                  <th className="px-2 py-2.5 font-medium">{tx("Item", "الصنف")}</th>
+                  <th className="px-3 py-2.5 font-medium">{tx("Branch", "الفرع")}</th>
+                  <th className="px-3 py-2.5 font-medium">{tx("In stock", "الموجود")}</th>
+                  <th className="px-3 py-2.5 font-medium">{tx("Sells / day", "بيع باليوم")}</th>
+                  <th className="px-3 py-2.5 font-medium">{tx("Days left", "بكفي لـ")}</th>
+                  <th className="px-3 py-2.5 font-medium">{tx("Urgency", "الأولوية")}</th>
+                  <th className="px-3 py-2.5 font-medium">{tx("Order qty", "كمية الطلب")}</th>
+                  <th className="px-4 py-2.5 font-medium">{tx("Amount", "المبلغ")}</th>
                 </tr>
               </thead>
               <tbody>
-                {g.lines.map((l) => {
+                {page?.map((l) => {
                   const e = get(l);
                   const k = lineKey(l);
                   return (
@@ -193,38 +204,42 @@ function SupplierCard({ g, first, defaultOpen, edits, setEdit, sent, onSent }: {
                       </td>
                       <td className="px-2 py-2"><LinkCell href={`/${locale}/app/products/${l.product_id}`}>{nm(l.name, l.name_ar)}</LinkCell></td>
                       <td className="px-3 py-2 text-ink-2">{nm(l.branch, l.branch_ar)}</td>
-                      <td className={clsx("px-3 py-2 text-end", l.stock <= 0 && "text-danger")}><N v={l.stock} /></td>
-                      <td className="px-3 py-2 text-end"><N v={l.daily} d={1} /></td>
-                      <td className="px-3 py-2 text-end">{l.cover_days === null ? "—" : <span className={clsx("num", l.cover_days < 2 && "font-medium text-danger")}>{num(l.cover_days, 1)}</span>}</td>
+                      <td className={clsx("px-3 py-2", l.stock <= 0 && "text-danger")}><N v={l.stock} /></td>
+                      <td className="px-3 py-2"><N v={l.daily} d={1} /></td>
+                      <td className="px-3 py-2">{l.cover_days === null ? "—" : <span className={clsx("num", l.cover_days < 2 && "font-medium text-danger")}>{num(l.cover_days, 1)}</span>}</td>
                       <td className="px-3 py-2"><UrgencyBadge u={l.urgency} /></td>
-                      <td className="px-3 py-2 text-end">
+                      <td className="px-3 py-2">
                         <Input type="number" min={0} step={1} inputMode="numeric" value={Number.isFinite(e.qty) ? e.qty : ""} disabled={!e.on}
                           onChange={(ev) => setEdit(k, { ...e, qty: Math.max(0, Math.round(Number(ev.target.value) || 0)) })}
-                          className="num h-8 w-20 text-end" aria-label={tx("Quantity", "الكمية")} />
+                          className="num mx-auto h-8 w-20 text-center" aria-label={tx("Quantity", "الكمية")} />
                         {l.on_order > 0 && <p className="mt-0.5 text-[11px] text-ink-3">+<span className="num">{num(l.on_order)}</span> {tx("on order", "مطلوب")}</p>}
                       </td>
-                      <td className="px-4 py-2 text-end">{l.cost_known === false ? <span className="text-[12px] text-ink-3">{tx("no cost", "بلا تكلفة")}</span> : <Money v={e.on ? e.qty * l.cost : 0} />}</td>
+                      <td className="px-4 py-2">{l.cost_known === false ? <span className="text-[12px] text-ink-3">{tx("no cost", "بلا تكلفة")}</span> : <Money v={e.on ? e.qty * l.cost : 0} />}</td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
+          <Pager {...paging} />
 
           <div className="no-print flex flex-col gap-3 border-t border-line/70 bg-paper-2/50 px-5 py-4 sm:flex-row sm:items-center">
             <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder={tx("Note to supplier (optional) — e.g. deliver before Thursday", "ملاحظة للمورد (اختياري) — مثلاً التوصيل قبل الخميس")} className="sm:flex-1" />
             {confirming ? (
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[12.5px] text-ink-2">
-                  {tx(`Send ${chosen.length} items (${branches} ${branches === 1 ? "branch" : "branches"}) to ${g.email || "supplier"}?`, `تبعث ${chosen.length} صنف (${branches} فرع) لـ ${g.email || "المورد"}؟`)}
+                  {tx(`Send ${chosen.length} items (${branches} ${branches === 1 ? "branch" : "branches"}) by ${confirming === "email" ? "email" : "WhatsApp"}?`, `تبعث ${chosen.length} صنف (${branches} فرع) ${confirming === "email" ? "بالإيميل" : "بواتساب"}؟`)}
                 </span>
-                <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>{tx("Cancel", "إلغاء")}</Button>
-                <Button size="sm" loading={send.isPending} onClick={doSend} data-basira={first ? "send-po-button" : undefined}><Send size={14} />{tx("Yes, send", "أيوه، ابعث")}</Button>
+                <Button size="sm" variant="ghost" onClick={() => setConfirming(null)}>{tx("Cancel", "إلغاء")}</Button>
+                <Button size="sm" loading={send.isPending} variant={confirming === "email" ? "primary" : "olive"} onClick={() => doSend(confirming === "whatsapp")}><Send size={14} />{tx("Yes, send", "أيوه، ابعث")}</Button>
               </div>
             ) : (
-              <span title={disabledReason} className="inline-flex">
-                <Button size="sm" disabled={!!disabledReason} onClick={() => setConfirming(true)} data-basira={first ? "send-po-button" : undefined}>
-                  <Send size={14} />{sent ? tx("Send again", "ابعث مرة ثانية") : tx("Send PO by email", "ابعث الطلبية بالإيميل")}
+              <span title={disabledReason} className="flex flex-wrap gap-2">
+                <Button size="sm" disabled={!!disabledReason || !g.email} title={g.email ? undefined : tx("This supplier has no email saved", "هالمورد ما إله إيميل مسجّل")} onClick={() => setConfirming("email")} data-basira={first ? "send-po-button" : undefined}>
+                  <Mail size={14} />{tx("Send by email", "ابعث بالإيميل")}
+                </Button>
+                <Button size="sm" variant="olive" disabled={!!disabledReason} onClick={() => setConfirming("whatsapp")} data-basira={first ? "send-po-whatsapp" : undefined}>
+                  <WhatsAppIcon size={14} />{tx("Send by WhatsApp", "ابعث بواتساب")}
                 </Button>
               </span>
             )}

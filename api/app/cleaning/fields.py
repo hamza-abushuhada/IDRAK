@@ -4,19 +4,15 @@ from .arabic import match_key
 
 FIELDS: dict[str, tuple[str, list[str]]] = {
     "invoice_number": ("id", ["invoice", "invoice no", "invoice number", "inv", "inv no", "receipt", "receipt no", "bill no", "رقم الفاتورة", "فاتورة", "الفاتورة", "رقم الايصال", "transaction id",
-                                 # أنظمة المطاعم تسمّي الفاتورة "طلب".
                                  "رقم الطلب", "رقم الطلبية", "رقم الاوردر", "order no", "order number", "order id"]),
     "date": ("date", ["date", "day", "sold at", "datetime", "sale date", "transaction date", "invoice date", "order date", "bill date",
                       "receipt date", "تاريخ", "التاريخ", "تاريخ البيع", "تاريخ الفاتورة", "تاريخ الطلب", "time", "الوقت"]),
-    # عمود وقت منفصل عن التاريخ (Night / Afternoon / 14:30). إدراك يخزّن
-    # البيع بتاريخ ووقت مع بعض، فنقرأ العمودين وندمجهم وقت الاستيراد.
     "sale_time": ("time", ["time of sale", "sale time", "time of day", "hour", "shift", "وقت البيع", "وقت العمليه", "الساعة",
                          "وقت الطلب", "order time"]),    "branch": ("branch", ["branch", "store", "shop", "location", "outlet", "store name", "shop name", "mall", "shopping mall",
                           "فرع", "الفرع", "المحل", "الموقع", "المتجر", "المعرض", "مول", "المول"]),
     "cashier": ("person", ["cashier", "employee", "staff", "user", "sales person", "received by", "served by", "كاشير", "الكاشير", "الموظف", "موظف", "البائع",
                           "الصيدلي", "صيدلي", "pharmacist", "waiter", "النادل", "الويتر"]),
     "product": ("product", ["product", "item", "item name", "product name", "description", "sku name", "اسم الصنف", "الصنف", "صنف", "المنتج", "اسم المنتج", "البند", "المادة",
-                          # مطاعم / صيدليات / ألبسة
                           "الوجبة", "اسم الوجبة", "meal", "meal name", "اسم الدواء", "الدواء", "دواء", "medicine", "drug", "drug name",
                           "الموديل", "اسم الموديل", "model", "model name", "article"]),
     "barcode": ("barcode", ["barcode", "ean", "upc", "باركود", "الباركود"]),
@@ -29,9 +25,6 @@ FIELDS: dict[str, tuple[str, list[str]]] = {
     "cost": ("money", ["cost", "unit cost", "purchase price", "التكلفة", "سعر الشراء", "الكلفة"]),
     "total": ("money", ["total", "amount", "line total", "net", "net amount", "value", "transaction amount", "grand total", "الإجمالي", "الاجمالي", "المجموع", "المبلغ", "القيمة"]),
     "discount": ("money", ["discount", "disc", "خصم", "الخصم"]),
-    # A line's profit. Never the total: "total_profit" was read as the line total and
-    # flagged every row as not matching quantity x price. When a file has no cost
-    # column, the importer works the cost out from it (price - profit / quantity).
     "profit": ("money", ["profit", "total profit", "gross profit", "net profit", "line profit", "margin", "profit margin",
                          "الربح", "ربح", "صافي الربح", "اجمالي الربح", "إجمالي الربح", "هامش الربح", "الهامش"]),
     "tax": ("money", ["tax", "vat", "sales tax", "ضريبة", "الضريبة", "ضريبة المبيعات"]),
@@ -46,8 +39,6 @@ FIELDS: dict[str, tuple[str, list[str]]] = {
     "supplier": ("company", ["supplier", "vendor", "distributor", "المورد", "مورد", "الموزع", "اسم المورد", "supplier name", "vendor name"]),
     "carton_price": ("money", ["carton price", "case price", "سعر الكرتونة", "سعر الكرتونه"]),
     "pack_size": ("quantity", ["pack size", "units per case", "case qty", "عدد الحبات بالكرتونة", "عدد الحبات بالكرتونه", "عدد بالكرتونة"]),
-    # Written out with "quantity" in them, or the plain quantity (what a sale moves) wins
-    # the tie and a product list's stock is lost.
     "stock": ("quantity", ["stock", "on hand", "inventory", "balance", "stock quantity", "quantity in stock", "quantity on hand",
                            "available quantity", "quantity available", "inventory quantity", "balance quantity", "كمية المخزون", "الكمية الموجودة", "الكمية الحالية", "المخزون", "الرصيد", "الكمية المتوفرة", "الكمية بالمخزون", "الكمية في المخزون"]),
     "minimum_stock": ("quantity", ["minimum stock", "min stock", "reorder level", "الحد الأدنى", "الحد الادنى", "حد الطلب"]),
@@ -55,8 +46,6 @@ FIELDS: dict[str, tuple[str, list[str]]] = {
     "updated_at": ("date", ["last updated", "updated", "update date", "تاريخ آخر تحديث", "تاريخ التحديث", "اخر تحديث"]),
     "notes": ("text", ["notes", "note", "comment", "comments", "remarks", "ملاحظات", "ملاحظة"]),
     "gender": ("gender", ["gender", "sex", "الجنس"]),
-    # Sector attributes: what a clothes shop, restaurant or pharmacy records that a grocery
-    # doesn't. Kept with the sale (sale_items.attributes / sales.attributes) instead of dropped.
     "size": ("attr", ["size", "sizes", "المقاس", "مقاس", "القياس", "قياس", "الحجم", "حجم", "حجم الوجبة", "portion", "portion size"]),
     "color": ("attr", ["color", "colour", "لون", "اللون"]),
     "season": ("attr", ["season", "الموسم", "موسم"]),
@@ -68,11 +57,8 @@ FIELDS: dict[str, tuple[str, list[str]]] = {
     "table_number": ("attr", ["table", "table no", "table number", "رقم الطاولة", "رقم الطاوله", "الطاولة", "الطاوله", "طاولة"]),
     "insurance": ("attr", ["insurance", "insurer", "insurance company", "شركة التأمين", "شركه التامين", "التأمين", "التامين", "جهة التأمين"]),
 }
-# Which attributes belong to a sale line and which to the whole invoice (stored on sales).
 LINE_ATTRS = ("size", "color", "season", "batch_number", "strength", "expiry_date")
 SALE_ATTRS = ("order_type", "table_number", "insurance")
-ATTR_FIELDS = LINE_ATTRS + SALE_ATTRS
-
 LABELS = {
     "invoice_number": ("Invoice number", "رقم الفاتورة"), "date": ("Date", "التاريخ"), "sale_time": ("Time of sale", "وقت البيع"), "branch": ("Branch", "الفرع"),
     "cashier": ("Cashier", "الكاشير"), "product": ("Product", "الصنف"), "barcode": ("Barcode", "الباركود"), "sku": ("SKU", "رمز الصنف"),
@@ -93,8 +79,6 @@ REQUIRED = {
     "customers": ["customer_name", "phone"],
     "products": ["product", "unit_price"],
     "supplier_prices": ["supplier", "product", "unit_price"],
-    # Purchase invoices from suppliers: who, what, how many, at what cost. The
-    # supplier is optional (a "purchases" log may hold one supplier's invoices).
     "purchases": ["product", "quantity", "unit_price"],
     "unknown": [],
 }
@@ -110,28 +94,19 @@ _SYN = [(match_key(s), f) for f, (_, syns) in FIELDS.items() for s in syns + [f.
 _SYN_KEYS = [k for k, _ in _SYN]
 _EXACT: dict[str, str] = {}
 for _key, _field in _SYN:
-    _EXACT.setdefault(_key, _field)  # أول مرادف يفوز، نفس سلوك الحلقة القديمة
+    _EXACT.setdefault(_key, _field)
 
 
 def header_key(header) -> str:
-    """A header as the matcher reads it; also the key of the shared synonyms and file fingerprints."""
-    # أسماء الأعمدة بالأنظمة كثير فيها شرطات سفلية (item_name، received_by).
-    # match_key بتخلّي "_" لأنها حرف كلمة، فما كانت تطابق المرادفات
-    # المكتوبة بمسافة. نبدّلها قبل التطبيع.
     return match_key(str(header or "").replace("_", " "))
 
 
-# A word in a header that changes what the column is. token_set_ratio scores 100
-# whenever a synonym's words are all inside the header, so "total profit" read as
-# the total, "customer id" as the customer's name and "tax %" as the tax amount.
-# A loose match must carry these words itself ("profit" -> the profit field).
 _CHANGES_MEANING = {match_key(w) for w in (
     "profit", "margin", "ربح", "الربح", "هامش", "الهامش",
     "id", "code", "كود", "الكود", "رمز", "الرمز",
     "percent", "percentage", "pct", "%", "نسبه", "النسبه", "نسبة", "النسبة")}
 _PERCENT = {match_key(w) for w in ("percent", "percentage", "pct", "%", "نسبه", "النسبه", "نسبة", "النسبة")}
 _ID_WORDS = {match_key(w) for w in ("id", "code", "كود", "الكود", "رمز", "الرمز")}
-# A bare "code" / "id" synonym (an item's SKU) must not take another thing's code.
 _OTHER_THINGS = {match_key(w) for w in (
     "customer", "client", "member", "زبون", "الزبون", "عميل", "العميل", "supplier", "vendor", "مورد", "المورد",
     "branch", "store", "فرع", "الفرع", "employee", "cashier", "staff", "موظف", "الموظف", "كاشير",
@@ -142,9 +117,9 @@ def _fits(words: set[str], syn_key: str, field: str) -> bool:
     syn = set(syn_key.split())
     extra = (words & _CHANGES_MEANING) - syn
     if field == "discount":
-        extra -= _PERCENT  # a discount is read as an amount or a percentage
+        extra -= _PERCENT
     if FIELDS[field][0] == "id":
-        extra -= _ID_WORDS  # "invoice id" is still the invoice number
+        extra -= _ID_WORDS
     if extra:
         return False
     return not (syn <= _CHANGES_MEANING and (words & _OTHER_THINGS) - syn)
@@ -156,11 +131,6 @@ def guess_field(header: str) -> tuple[str | None, float]:
         return None, 0.0
     if k in _EXACT:
         return _EXACT[k], 1.0
-    # token_set_ratio يعطي 100 لأي مرادف كل كلماته داخل العنوان: "تاريخ" و
-    # "تاريخ الانتهاء" يتعادلان على "تاريخ الانتهاء للصلاحية"، و"الاسم" و
-    # "المورد" على "اسم المورد". كان يفوز أول مرادف بالقائمة، وهو العام.
-    # الآن أعلى درجة، وعند التعادل الأطول (الأكثر تحديداً). والتقريبية تبقى
-    # ≤ 0.99 حتى تغلبها التامة عند التنافس على نفس الحقل في auto_map.
     hits = process.extract(k, _SYN_KEYS, scorer=fuzz.token_set_ratio, limit=None, score_cutoff=86)
     words = set(k.split())
     hits = [h for h in hits if _fits(words, h[0], _SYN[h[2]][1])]
@@ -171,9 +141,6 @@ def guess_field(header: str) -> tuple[str | None, float]:
     return _SYN[idx][1], min(score, 99) / 100
 
 
-# "الوقت" مرادف للتاريخ لأن بعض الأنظمة تضع التاريخ والوقت بعمود اسمه Time.
-# لكن لما يكون فيه عمود تاريخ مستقل ("التاريخ" + "الوقت")، عمود الوقت هو وقت
-# البيع، وكان يضيع لأن حقل التاريخ محجوز.
 _TIME_WORDS = {match_key(w) for w in ("time", "الوقت", "الساعة", "hour")}
 
 
@@ -181,29 +148,19 @@ def _is_time_header(header: str) -> bool:
     return bool(set(match_key(str(header or "").replace("_", " ")).split()) & _TIME_WORDS)
 
 
-# A shared synonym (a header >= 3 companies confirmed, cleaning/learning.py)
-# is trusted like a good header match; the values still have the last word.
 SHARED_CONF = 0.95
 
 
 def auto_map(headers: list[str], rows: list[list] | None = None,
              shared: dict[str, str] | None = None) -> dict[str, dict]:
-    """Map headers to fields. With rows, the values are checked too (see profile.py):
-    each entry then also carries "review" and "evidence".
-
-    shared: header_key -> field learned across companies (learning.promote). It
-    beats a fuzzy match, never an exact built-in synonym; its columns get
-    source "shared".
-    """
     names = _map_by_name(headers, shared)
     if rows is None:
         return names
-    from .profile import refine_with_values  # profile imports this module
+    from .profile import refine_with_values
     return refine_with_values(headers, rows, names)
 
 
 def _guess(header: str, shared: dict[str, str] | None) -> tuple[str | None, float, str | None, int]:
-    """(field, confidence, source, tier): tier 0 exact built-in, 1 shared, 2 fuzzy, 3 nothing."""
     f, conf = guess_field(header)
     if f and conf >= 1.0:
         return f, conf, "rules", 0
@@ -214,10 +171,6 @@ def _guess(header: str, shared: dict[str, str] | None) -> tuple[str | None, floa
 
 def _map_by_name(headers: list[str], shared: dict[str, str] | None = None) -> dict[str, dict]:
     guesses = {h: _guess(h, shared) for h in headers}
-    # نوزّع الحقول بالأقوى أولاً (التامّة، ثم المرادف المشترك، ثم التقريبية)
-    # حتى لا يحجز عمود تقريبي ("حالة الدفع") حقلاً يطابقه عمود آخر تماماً
-    # ("طريقة الدفع"). عند التعادل: أعمدة الوقت بعد غيرها (فيأخذ "التاريخ"
-    # حقل التاريخ)، ثم ترتيب الأعمدة الأصلي.
     order = sorted(range(len(headers)),
                    key=lambda i: (guesses[headers[i]][3], -guesses[headers[i]][1], _is_time_header(headers[i]), i))
     used: set[str] = set()
@@ -249,7 +202,6 @@ def _starts_with_any(tokens: set[str], prefixes: tuple[str, ...]) -> bool:
 
 
 def _is_invoice_log(fields: set[str]) -> bool:
-    """Lines of invoices (an item, a quantity, a date or invoice number, a price)."""
     return ({"product", "quantity"} <= fields and bool({"date", "invoice_number"} & fields)
             and bool({"unit_price", "carton_price", "cost", "total"} & fields))
 
@@ -263,17 +215,10 @@ def detect_entity(fields: set[str], headers: list[str] | None = None) -> str:
 
 
 def _detect(fields: set[str], tokens: set[str], guards: bool = True) -> tuple[str, str | None]:
-    """(entity, the guard that decided it: "waste" | "purchase" | None)."""
     if guards:
-        # سجلّ هدر/تالف (صنف + كمية + تاريخ) كان يُقرأ مبيعات، فيدخل الهدر كإيراد.
-        # إدراك ما بيدعم الهدر لسا، فالأسلم جدول عام لا يُستورد منه شيء.
         if _starts_with_any(tokens, _WASTE_PREFIXES) and not ({"cashier", "customer_name", "payment_method"} & fields):
             return "unknown", "waste"
-        # فواتير مشتريات من مورد كانت تُقرأ مبيعات (واسم المورد كزبون) فتتسجّل
-        # المشتريات كإيرادات. نعاملها كقائمة أسعار مورد: تحدّث تكلفة الأصناف فقط.
-        # لا ينطبق على مبيعات فيها كاشير/زبون، ولا على كتالوج أصناف فيه مخزون.
         if _looks_purchase(fields, tokens) and not ({"cashier", "customer_name", "stock", "minimum_stock"} & fields):
-            # Invoices (quantities on dates) are purchases; a list of prices is a price list.
             if _is_invoice_log(fields):
                 return "purchases", "purchase"
             if "product" in fields and ({"unit_price", "cost", "carton_price"} & fields):
@@ -285,14 +230,9 @@ def _detect(fields: set[str], tokens: set[str], guards: bool = True) -> tuple[st
 def _detect_by_fields(fields: set[str]) -> str:
     if {"product", "quantity"} <= fields and ({"date", "invoice_number"} & fields):
         return "sales"
-    # Sales by category (a chain's export of "Clothing", "Shoes" without item names):
-    # still a sales log, the category stands in for the item. It was read as a
-    # customer list because a customer column was the only other signal.
     if ("product" not in fields and {"category", "quantity"} <= fields and {"date", "invoice_number"} <= fields
             and ({"unit_price", "total"} & fields)):
         return "sales"
-    # Stock first: a menu or inventory list names a default supplier and a unit of
-    # measure too, and read as supplier prices it lost its selling prices and stock.
     if "product" in fields and ({"stock", "minimum_stock"} & fields):
         return "products"
     if "supplier" in fields and ({"carton_price", "pack_size"} & fields):
@@ -306,32 +246,12 @@ def _detect_by_fields(fields: set[str]) -> str:
     return "unknown"
 
 
-# ── Is the detected file type safe to import without asking? ──────────────────
-# detect_entity() always answers, even when its signals are weak or point two
-# ways. A wrong type is the costliest mistake (purchases imported as revenue, a
-# waste log as sales), so the mapping screen asks the user to confirm the type
-# whenever one of these holds, and clean/apply refuse until they have:
-#   purchase_guard / waste_guard  a guard turned what the fields alone read as
-#                                 another type into supplier_prices / unknown
-#   mixed_signals                 read as sales, but the headers also talk about
-#                                 suppliers, purchases or waste
-#   missing_required              the type's import needs a field no column has
-#   unconfirmed_fields            the type changes if the columns still under
-#                                 review (or filled by the AI alone) are left out
-#   unrecognized                  nothing tells what the file is (generic table)
-
 ENTITIES = tuple(REQUIRED)
 
-# What importing each type really needs; each item is met by any of its fields.
-# The importer derives a sale's unit price from total ÷ quantity, and a supplier
-# price list stores the cost column, else the price.
 STANDS_IN = {("sales", "unit_price"): ["total"], ("sales", "product"): ["category"], ("supplier_prices", "unit_price"): ["cost"],
               ("purchases", "unit_price"): ["carton_price", "cost", "total"]}
 NEEDS = {e: [[f, *STANDS_IN.get((e, f), [])] for f in fs] for e, fs in REQUIRED.items()}
 
-# The user's confirmed type is kept inside uploads.mapping under this key (no
-# schema change). Every reader of mapping looks columns up by header, so a
-# header with this exact name is the only clash, and set_mapping refuses it.
 ENTITY_KEY = "__idrak_entity__"
 
 
@@ -344,10 +264,6 @@ def _mapped(cols: dict[str, dict]) -> set[str]:
 
 
 def entity_check(headers: list[str], cols: dict[str, dict]) -> dict:
-    """Detected type plus the reasons it needs the user's confirmation.
-
-    cols: header -> mapping entry ({"field", "review", ...}), headers only.
-    """
     fields = _mapped(cols)
     tokens = _header_tokens(headers)
     entity, guard = _detect(fields, tokens)
@@ -357,8 +273,6 @@ def entity_check(headers: list[str], cols: dict[str, dict]) -> dict:
     if guard:
         plain = _detect_by_fields(fields)
         if plain != entity:
-            # Not suggested: the fields-only reading (usually sales) is the very
-            # mistake the guard prevents. The user can still choose it.
             reasons.append({"code": f"{guard}_guard", "instead_of": plain})
     elif entity == "sales":
         signal = ("purchase" if _looks_purchase(fields, tokens)
@@ -369,8 +283,6 @@ def entity_check(headers: list[str], cols: dict[str, dict]) -> dict:
                              else "unknown")
     if entity != "unknown" and (missing := missing_for(entity, fields)):
         reasons.append({"code": "missing_required", "fields": missing})
-    # Under review, or filled by the AI alone (no header match): neither may
-    # decide the type without the user seeing it.
     unsure = [h for h in headers if (m := cols.get(h) or {}).get("field")
               and (m.get("review") or m.get("source") == "ai")]
     if unsure:
@@ -386,19 +298,10 @@ def entity_check(headers: list[str], cols: dict[str, dict]) -> dict:
 
 
 def field_signature(cols: dict[str, dict]) -> list[list[str]]:
-    """Which column holds which field; a confirmation is only valid for this mapping."""
     return sorted([h, m["field"]] for h, m in cols.items() if m.get("field"))
 
 
 def remembered_entity(headers: list[str], mapping: dict, carried: dict) -> dict:
-    """What to store under ENTITY_KEY for a type remembered from an earlier file.
-
-    Carried as confirmed only when Idrak reads this file the same way, or isn't
-    sure itself. A confident, different reading means the old choice was likely
-    made under an older, wrong detection (a menu once confirmed as "supplier
-    prices" came back that way after the file was deleted and re-uploaded), so the
-    old choice becomes a question instead of a silent answer.
-    """
     check = entity_check(headers, {h: mapping.get(h) or {} for h in headers})
     if carried.get("entity") == check["detected"] or check["needs_confirmation"]:
         return carried
@@ -406,17 +309,10 @@ def remembered_entity(headers: list[str], mapping: dict, carried: dict) -> dict:
 
 
 def entity_state(headers: list[str], mapping: dict | None) -> dict:
-    """entity_check() plus the user's saved confirmation, read from uploads.mapping.
-
-    "entity" is the type to clean and import with (the confirmed one, else the
-    detected one) and "blocked" means it may not be cleaned or imported yet.
-    """
     mapping = mapping or {}
     cols = {h: mapping.get(h) or {} for h in headers}
     state = entity_check(headers, cols)
     saved = mapping.get(ENTITY_KEY) or {}
-    # The type the company chose for its last file with these columns, set aside
-    # because Idrak now reads the file differently (see remembered_entity): ask.
     remembered = saved.get("remembered")
     if remembered in ENTITIES and remembered != state["detected"] and not saved.get("entity"):
         state["reasons"].append({"code": "remembered_differs", "remembered": remembered})
@@ -425,7 +321,6 @@ def entity_state(headers: list[str], mapping: dict | None) -> dict:
             state["suggested"].append(remembered)
     ok = saved.get("entity") in ENTITIES and saved.get("fields") == field_signature(cols)
     state["confirmed"] = saved["entity"] if ok else None
-    # "file": carried over from the company's last file with the same columns.
     state["confirmed_via"] = saved.get("via") if ok else None
     state["entity"] = state["confirmed"] or state["detected"]
     state["blocked"] = state["needs_confirmation"] and not state["confirmed"]

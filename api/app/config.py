@@ -14,18 +14,15 @@ def _env(name: str, default: str = "") -> str:
 
 class Settings:
     supabase_url = _env("SUPABASE_URL").rstrip("/")
-    supabase_anon_key = _env("SUPABASE_ANON_KEY")
     supabase_service_key = _env("SUPABASE_SERVICE_ROLE_KEY")
     supabase_jwt_secret = _env("SUPABASE_JWT_SECRET")
     supabase_ref = _env("SUPABASE_PROJECT_REF")
-    anthropic_api_key = _env("ANTHROPIC_API_KEY")
-    ai_model = _env("AI_MODEL", "claude-opus-5-5")
-    ai_fast_model = _env("AI_FAST_MODEL", "claude-haiku-5-5")
+    gemini_api_key = _env("GEMINI_API_KEY")
+    gemini_flash_model = _env("GEMINI_FLASH_MODEL", "gemini-3-flash-preview")
+    gemini_lite_model = _env("GEMINI_LITE_MODEL", "gemini-3.5-flash-lite")
+    gemini_backup_model = _env("GEMINI_BACKUP_MODEL", "gemini-3.1-flash-lite")
     resend_api_key = _env("RESEND_API_KEY")
     resend_from = _env("RESEND_FROM_EMAIL", "onboarding@resend.dev")
-    # عنوان مستلم نموذج "اتصل بنا". الافتراضي example.com نطاق محجوز للتوثيق
-    # لا يستقبل بريداً، فبدون ضبط هذا المتغيّر في البيئة كل رسالة ستفشل
-    # بحالة 503. اضبطه لإيميل حقيقي يصل إليك.
     contact_recipient = _env("CONTACT_RECIPIENT_EMAIL", "team@idrak.example.com")
     web_url = _env("WEB_URL", "http://localhost:3000").rstrip("/")
     cors_origins = [o.strip() for o in _env("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",") if o.strip()]

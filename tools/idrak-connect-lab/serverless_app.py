@@ -1,4 +1,3 @@
-"""Single-origin serverless simulator using only a dedicated PostgreSQL database."""
 import base64
 import hmac
 import json
@@ -30,7 +29,6 @@ async def authentication(request, call_next):
     principal = await run_in_threadpool(
         lab.authenticate, request.headers.get('authorization', ''), request.url.path, request.method, expected)
     cookie_principal = await run_in_threadpool(browser_auth.authenticate, request.cookies and request.headers.get('cookie'))
-    # A browser shop session takes precedence over cached operator Basic auth.
     if browser_auth.COOKIE in request.cookies:
         principal = cookie_principal
     if principal is None and public:
@@ -57,7 +55,7 @@ async def authentication(request, call_next):
 def static_file(filename, principal=None):
     assets = lab.ROOT / 'server_assets'
     if not assets.is_dir():
-        assets = lab.ROOT / 'public'  # Local development before the Vercel build.
+        assets = lab.ROOT / 'public'
     text = (assets / filename).read_text(encoding='utf-8')
     if filename.endswith('.html'):
         text = text.replace('http://127.0.0.1:8766/', '/simulator/').replace('http://127.0.0.1:8765/', '/')
@@ -112,8 +110,6 @@ async def dispatch(path: str, request: Request):
             if cookie is not None:
                 response.headers['Set-Cookie'] = browser_auth.cookie_header(cookie, request.url.scheme == 'https' or request.url.hostname not in ('localhost', '127.0.0.1', '::1'))
             return response
-        # The order is saved inside handle_source_post; IDRAK notifications are queued and
-        # sent after the response, so a slow or unreachable IDRAK never delays or fails a sale.
         import idrak_notify
         queue = idrak_notify.start_deferring()
         result = await run_in_threadpool(

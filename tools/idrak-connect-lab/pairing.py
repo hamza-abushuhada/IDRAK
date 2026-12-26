@@ -1,4 +1,3 @@
-"""Lab-only pairing protocol. No IDRAK imports, arbitrary destinations or plaintext credentials."""
 import base64
 import hashlib
 import hmac
@@ -25,9 +24,6 @@ CREATE TABLE IF NOT EXISTS lab_bindings (
 
 
 def key():
-    # Pairing hands IDRAK a per-shop webhook key derived from SIGNING_SECRET, so
-    # refuse to pair at all unless that secret is deployment-specific. This holds
-    # for every entry point, including the localhost demo server.
     if not lab.signing_secret_is_safe():
         raise lab.LabAuthError(503, 'Pairing is not configured')
     value = os.environ.get('IDRAK_LAB_PAIRING_KEY', '')
@@ -50,7 +46,6 @@ def read_intent(value):
         if not hmac.compare_digest(signature, expected):
             raise ValueError()
         data = json.loads(base64.urlsafe_b64decode(encoded))
-        # Redirect-flow requests allow time to sign in to the POS; codes stay at TTL.
         ttl = REDIRECT_TTL if data.get('flow') == 'redirect' else TTL
         if data['aud'] != 'idrak-lab-pairing-v1' or type(data['exp']) is not int or not time.time() < data['exp'] <= time.time() + ttl + 5:
             raise ValueError()
@@ -73,7 +68,6 @@ def issue(principal, intent):
         binding = db.execute('SELECT org_id FROM lab_bindings WHERE shop_id=?', (principal.shop_id,)).fetchone()
         if binding and binding['org_id'] != data['org']:
             raise lab.LabAuthError(409, 'Shop is already linked to another organization')
-        # A new request supersedes outstanding codes for this shop.
         db.execute('DELETE FROM lab_pairing_codes WHERE shop_id=? OR expires_at<?', (principal.shop_id, int(time.time())))
         db.execute('INSERT INTO lab_pairing_codes(code_hash,shop_id,org_id,user_id,intent_hash,expires_at) VALUES(?,?,?,?,?,?)',
                    (digest(code), principal.shop_id, data['org'], data['user'], digest(intent), expires))
@@ -114,7 +108,6 @@ def exchange(raw, authorization):
                    'ON CONFLICT(shop_id) DO UPDATE SET integration_token_hash=excluded.integration_token_hash',
                    (shop, data['org'], digest(secret), lab.iso_now()))
         db.execute('UPDATE lab_pairing_codes SET used=1 WHERE code_hash=?', (digest(code),))
-    # This response is server-to-server only. Never forward it to the browser.
     return {'shop_id': shop, 'org_id': data['org'], 'token': f'lc.{shop}.{secret}', 'webhook_secret': lab.shop_secret(shop),
             'shop_name': enabled['name']}
 

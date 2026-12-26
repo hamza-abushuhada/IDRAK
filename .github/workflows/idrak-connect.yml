@@ -45,8 +45,6 @@ jobs:
           loader = unittest.TestLoader()
           suite = loader.discover("app/services/pos", pattern="test_*.py", top_level_dir=".")
           suite.addTests(loader.loadTestsFromName("app.routers.test_integrations"))
-          # T5.3: the engines, frozen against the Phase 2 dataset with Connect data
-          # arriving. If this file ever stops loading, the final gate is gone.
           suite.addTests(loader.loadTestsFromName("app.routers.test_engine_parity"))
           for module in ("test_jobs_pg", "test_identity_pg", "test_backfill_pg", "test_sync_pg",
                          "test_reconcile", "test_reconcile_pg", "test_excel_history_pg",
@@ -58,17 +56,12 @@ jobs:
               tests = loader.loadTestsFromName("app.services.pos." + module)
               if not tests.countTestCases() or loader.errors:
                   raise SystemExit(f"Missing integration tests in {module}: {loader.errors}")
-          # The defects a real WooCommerce store found (2026-12-22). Named one by
-          # one, so a regression cannot be lost by deleting a class and leaving a
-          # module that still loads.
           for case in ("LinkedStoreImportsRegressions", "StockTheSourceOwnsRegressions",
                        "RevokedKeyRegressions", "AmountOnlyRefundRegressions",
                        "AutomaticSchedulingRegressions"):
               tests = loader.loadTestsFromName("app.services.pos.test_woocommerce_pg." + case)
               if not tests.countTestCases() or loader.errors:
                   raise SystemExit(f"Missing real-store regression tests: {case} {loader.errors}")
-          # The defects a real Loyverse merchant found (2026-12-22), named the
-          # same way and for the same reason.
           for case in ("app.services.pos.test_coverage.WhatARealShopFound",
                        "app.services.pos.test_loyverse.TheShopOwnsItsStock"):
               tests = loader.loadTestsFromName(case)
@@ -83,9 +76,6 @@ jobs:
               raise SystemExit("Connect tests failed or were skipped")
           PY
 
-      # T5.1 / T5.2: the promises the Connect screens make to a merchant. Node's
-      # own runner, no dependency to install, and a failure here means a screen
-      # started saying something the data cannot support.
       - uses: actions/setup-node@v4
         with:
           node-version: "22"

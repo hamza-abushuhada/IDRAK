@@ -1,17 +1,3 @@
--- WooCommerce updates by notification, for every organization.
---
--- 1. The secret a store signs its notifications with, encrypted like its key,
---    and the ids of the hooks IDRAK made there.
--- 2. What the owner was asked to approve. Existing stores approved reading and
---    nothing more, and stay exactly as they are until their owner approves
---    instant updates.
--- 3. When a notification was about something, when it arrived and when it was
---    dealt with, so how fast a shop really updates can be measured.
---
--- Additive and idempotent: safe under the release before it. Nothing is deleted
--- and no figure changes here. To undo, deploy the release before this one; the
--- columns can stay.
-
 alter table pos_wc_credentials add column if not exists webhook_secret_encrypted text;
 alter table pos_wc_credentials add column if not exists webhook_ids jsonb not null default '[]'::jsonb;
 

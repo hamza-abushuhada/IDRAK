@@ -1,7 +1,7 @@
 "use client";
 import { useParams } from "next/navigation";
 import { useRouter } from "@/lib/router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
 import { AlertTriangle, Check, History, ScanSearch, Sparkles, Users, Wand2 } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
@@ -11,12 +11,10 @@ import { ErrorBox, PageHeader, Section } from "@/components/app/kit";
 import { Badge, Button, Select, Skeleton } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import BatchNav from "@/components/data/BatchNav";
+import TidyStage from "@/components/data/TidyStage";
 
-// ما يقوله شكل القيم عن العمود (api/app/cleaning/profile.py).
 type Evidence = { type: "mismatch" | "discovered" | "line_total"; kind: string; share: number };
-// رأي الذكاء الاصطناعي كحَكَم (api/app/cleaning/referee.py): يوافق أو يقترح حقلاً آخر.
 type AiVerdict = { field: string | null; confidence: number; reason: string; agrees: boolean; taken_by?: string };
-// لماذا نوع الملف يحتاج تأكيد (api/app/cleaning/fields.py: entity_check).
 type EntityReason =
   | { code: "purchase_guard" | "waste_guard"; instead_of: string }
   | { code: "mixed_signals"; signal: "purchase" | "waste" }
@@ -25,8 +23,6 @@ type EntityReason =
   | { code: "unrecognized" }
   | { code: "remembered_differs"; remembered: string };
 
-// What importing each file type writes, so the choice is an informed one: a menu
-// once confirmed as "supplier prices" lost its selling prices and stock.
 const ENTITY_EFFECT: Record<string, [string, string]> = {
   sales: ["Each row is a sale line: revenue, profit, branches, cashiers and customers.",
           "كل سطر بيصير بيعة: الإيراد والربح والفروع والكاشير والزبائن."],
@@ -43,14 +39,11 @@ const ENTITY_EFFECT: Record<string, [string, string]> = {
 type EntityCheck = {
   detected: string; entity: string; confirmed: string | null; needs_confirmation: boolean; blocked: boolean;
   reasons: EntityReason[]; suggested: string[];
-  // "file": التأكيد انتقل من آخر ملف للشركة بنفس الأعمدة (api/app/cleaning/learning.py).
   confirmed_via?: string | null;
 };
 type Upload = {
   batch_id: string | null; status: string;
   id: string; file_name: string; entity: string; row_count: number; column_count: number; columns: string[];
-  // source: rules | shared (اسم أكّدته ≥3 شركات) | values | ai | memory | user.
-  // via "file": الربط رجع من آخر ملف للشركة بنفس الأعمدة (بصمة الملف).
   mapping: Record<string, {
     field: string | null; confidence: number; source: string | null; reason?: string;
     review?: boolean; evidence?: Evidence | null; ai?: AiVerdict | null; via?: string | null;
@@ -59,12 +52,10 @@ type Upload = {
   entity_check: EntityCheck; entities: Record<string, { en: string; ar: string; needs: string[][] }>;
   sector_check?: SectorCheck;
 };
-// نوع النشاط المكتشف من الأعمدة وأول 25 صف (api/app/cleaning/sector.py).
 type SectorCheck = {
   detected: string; confidence: number; chosen: string | null; sector: string;
   scores: Record<string, number>; signals?: string[]; labels: Record<string, { en: string; ar: string }>;
 };
-// What each business type changes in cleaning, so the badge says what choosing it does.
 const SECTOR_EFFECT: Record<string, [string, string]> = {
   supermarket: ["Amounts written in fils are found by comparing each product's rows. Missing expiry dates are flagged.",
                 "المبالغ المكتوبة بالفلس بتنكشف بمقارنة صفوف كل صنف. وتاريخ الصلاحية الناقص بينعلّم."],
@@ -77,7 +68,6 @@ const SECTOR_EFFECT: Record<string, [string, string]> = {
   general: ["Standard cleaning, as before.", "تنظيف عادي، متل قبل."],
 };
 
-// أنواع القيم كما تظهر للمستخدم، بمفاتيح profile.py.
 const KINDS: Record<string, [string, string]> = {
   phone: ["phone numbers", "أرقام هواتف"], email: ["emails", "إيميلات"], time: ["times", "أوقات"],
   date: ["dates", "تواريخ"], payment: ["payment methods", "طرق دفع"], city: ["city names", "أسماء مدن"],
@@ -94,8 +84,6 @@ function FieldPicker({ value, options, labelOf, onChange }: {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const current = value ? labelOf(value) : tx("— don't use —", "— لا تستخدم —");
-  // التصفية تعمل على الاسم العربي والإنجليزي ومفتاح الحقل معاً، فيكفي
-  // يكتب "خصم" أو "discount" ويلاقيه فوراً.
   const filtered = useMemo(() => {
     const s = q.trim().toLowerCase();
     if (!s) return options;
@@ -150,7 +138,6 @@ export default function MappingPage() {
   const q = useApiQuery<Upload>(`/data/uploads/${id}`);
   const [mapping, setMapping] = useState<Record<string, string | null>>({});
   const [confirmed, setConfirmed] = useState<Record<string, boolean>>({});
-  // نوع الملف اللي اختاره أو أكّده المستخدم بهالجلسة (null = ما لمسه).
   const [entityChoice, setEntityChoice] = useState<string | null>(null);
   const [sectorChoice, setSectorChoice] = useState<string | null>(null);
   const [cleaning, setCleaning] = useState(false);
@@ -161,20 +148,16 @@ export default function MappingPage() {
   }, [q.data]);
   useEffect(() => {
     if (!cleaning) return;
-    const t = setInterval(() => setPhase((p) => Math.min(p + 1, 5)), 700);
+    const t = setInterval(() => setPhase((p) => (p + 1) % 6), 1600);
     return () => clearInterval(t);
   }, [cleaning]);
 
   if (q.error) return <ErrorBox error={q.error} retry={() => q.refetch()} />;
   const u = q.data;
   const label = (k: string) => { const f = u?.fields.find((x) => x.key === k); return f ? tx(f.en, f.ar) : k; };
-  // أعمدة إدراك مش متأكد منها ولسا ما انراجعت. إذا المستخدم أكّدها أو غيّر
-  // حقلها تعتبر مراجَعة. التنظيف ينتظر حتى تخلص، لأن ربطاً غلطاً يمرّ بصمت
-  // (مورد مقروء كزبون) يخرّب الأرقام بعد الاستيراد.
   const pending = u ? u.columns.filter((c) => u.mapping[c]?.review && !confirmed[c]
     && (mapping[c] ?? null) === (u.mapping[c]?.field ?? null)) : [];
   const why = (e: Evidence) => {
-    // "Unit price" that grows with the quantity (5 × 300.08 = 1500.40): read as the line total.
     if (e.type === "line_total") return tx("Grows with the quantity, so it's the line total, not the unit price",
       "بيكبر مع الكمية، يعني هو إجمالي السطر مش سعر الحبة");
     const [en, ar] = KINDS[e.kind] ?? [e.kind, e.kind];
@@ -185,8 +168,6 @@ export default function MappingPage() {
   };
   const columnsAr = (n: number) => (n === 1 ? "عمود واحد" : n === 2 ? "عمودين" : n <= 10 ? `${n} أعمدة` : `${n} عمود`);
 
-  // نوع الملف: إذا إشاراته ضعيفة أو متضاربة، التنظيف ينتظر تأكيد المستخدم
-  // (والسيرفر كمان يرفض). نفس فكرة الأعمدة الصفراء.
   const check = u?.entity_check;
   const sc = u?.sector_check;
   const sector = sectorChoice ?? sc?.sector ?? "general";
@@ -227,7 +208,6 @@ export default function MappingPage() {
       const saved = await api<{ entity_check: EntityCheck }>(`/data/uploads/${id}/mapping`, {
         method: "PUT", json: { mapping, ...(entityChoice ? { entity: entityChoice } : {}), ...(sectorChoice ? { sector: sectorChoice } : {}) },
       });
-      // تغيير الأعمدة ممكن يغيّر نوع الملف: إذا صار بدّه تأكيد، نوقف ونسأل.
       if (saved.entity_check?.blocked) {
         toast(tx("Confirm the file type", "أكّد نوع الملف"),
               tx("Your column changes made Idrak unsure what this file is. Pick its type, then clean.",
@@ -250,8 +230,8 @@ export default function MappingPage() {
 
   return (
     <div>
-      <PageHeader eyebrow={tx("Step 1 of 2 · Map columns", "خطوة 1 من 2 · ربط الأعمدة")} title={u ? <bdi>{u.file_name}</bdi> : <Skeleton className="h-8 w-64" />}
-        subtitle={u ? tx(`${u.row_count.toLocaleString()} rows · ${u.column_count} columns · detected: ${entityLabel(entity)}`, `${u.row_count.toLocaleString()} صف · ${u.column_count} عمود · نوع الملف: ${entityLabel(entity)}`) : undefined}
+      <PageHeader title={u ? <bdi>{u.file_name}</bdi> : <Skeleton className="h-8 w-64" />}
+        meta={u ? tx(`${u.row_count.toLocaleString()} rows · ${u.column_count} columns · ${entityLabel(entity)}`, `${u.row_count.toLocaleString()} صف · ${u.column_count} عمود · ${entityLabel(entity)}`) : undefined}
         actions={<Button size="lg" onClick={clean} loading={cleaning} disabled={!u || pending.length > 0 || entityPending} data-basira="clean-button"
           title={entityPending ? tx("Confirm the file type first", "أكّد نوع الملف أولاً")
             : pending.length ? tx("Check the yellow columns first", "راجع الأعمدة الصفراء أولاً") : undefined}>
@@ -341,10 +321,12 @@ export default function MappingPage() {
       )}
 
       {cleaning && (
-        <div className="mb-6 rounded-[var(--radius-card)] border border-line bg-cocoa px-6 py-5 font-mono text-[13px] text-[#EDE3D4]">
-          {phases.slice(0, phase + 1).map((p, i) => (
-            <p key={p} className="flex gap-2"><span className={i < phase ? "text-olive" : "animate-pulse text-saffron"}>●</span>{p}{i < phase && <span className="text-[#8f7f70]"> ✓</span>}</p>
-          ))}
+        <div role="status" className="idrak-rise grain relative mb-6 flex flex-col items-center gap-6 overflow-hidden rounded-3xl bg-saffron-soft/50 px-6 py-9 text-center sm:flex-row sm:justify-center sm:gap-10 sm:text-start">
+          <TidyStage />
+          <div className="relative w-full max-w-[290px]">
+            <p className="font-serif text-[22px] text-ink">{tx("Cleaning your file", "عم ننظّف ملفك")}</p>
+            <p key={phase} className="idrak-rise mt-1.5 min-h-[42px] text-[13.5px] text-ink-2">{phases[phase]}</p>
+          </div>
         </div>
       )}
 
@@ -355,9 +337,6 @@ export default function MappingPage() {
               const m = u.mapping[c];
               const samples = u.preview.map((r) => r[ci]).filter((v) => v !== null && v !== "").slice(0, 4);
               const chosen = mapping[c] ?? "";
-              // حقول أخرى استُخدمت بأعمدة تانية — نخفيها من القائمة.
-              // القائمة كانت ٣٠ خياراً بلا سياق، والشخص يختار واحداً
-              // ويطلع الحقل محجوزاً أصلاً.
               const takenBy = (field: string) => Object.entries(mapping).find(([col, f]) => col !== c && f === field)?.[0];
               const options = u.fields.filter((f) => f.key === chosen || !takenBy(f.key));
               const remembered = m?.source === "memory";
@@ -367,7 +346,6 @@ export default function MappingPage() {
               const reason = m?.evidence
                 ? (fromLastFile && m.evidence.type === "mismatch" ? tx("Changed since your last file · ", "تغيّر عن ملفك السابق · ") : "") + why(m.evidence)
                 : m?.reason || (isPending ? tx("Not sure about this match", "إدراك مش متأكد من هالربط") : null);
-              // اقتراح الحَكَم: لا نعرض زر "استخدمه" لحقل مأخوذ بعمود ثاني الآن.
               const ai = m?.ai;
               const aiTaken = ai?.field ? takenBy(ai.field) : undefined;
               return (
@@ -436,8 +414,8 @@ export default function MappingPage() {
       {u && (
         <Section className="mt-6" title={tx("Raw preview (as uploaded)", "معاينة الملف كما هو")} bodyClass="p-0">
           <div className="overflow-x-auto">
-            <table className="w-full text-[12.5px]">
-              <thead><tr className="border-b border-line text-ink-3">{u.columns.map((c) => <th key={c} className="whitespace-nowrap px-3 py-2 text-start font-medium">{c}</th>)}</tr></thead>
+            <table className="idrak-cells w-full text-[12.5px]">
+              <thead><tr className="border-b border-line text-ink-3">{u.columns.map((c) => <th key={c} className="whitespace-nowrap px-3 py-2 font-medium">{c}</th>)}</tr></thead>
               <tbody>{u.preview.slice(0, 12).map((r, i) => <tr key={i} className="border-b border-line/50">{u.columns.map((_, j) => <td key={j} className="whitespace-nowrap px-3 py-1.5 font-mono text-ink-2">{r[j] === null ? "" : String(r[j])}</td>)}</tr>)}</tbody>
             </table>
           </div>

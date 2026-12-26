@@ -1,12 +1,3 @@
-"""The four connection states and the coverage derivation (T5.2).
-
-Every case here is about not lying to a merchant. A link that cannot read stock
-must not show empty shelves; a store that keeps no cost of goods must not look
-like pure margin; a connection that only polls must not be dressed up as
-near-real-time; and nothing, anywhere, may be rendered as a percentage of a sync
-nobody can measure.
-"""
-
 import datetime as dt
 import unittest
 
@@ -42,8 +33,6 @@ class StateTests(unittest.TestCase):
         self.assertEqual(coverage.state(quiet, now=NOW), coverage.CONNECTED)
 
     def test_records_waiting_for_an_answer_are_not_a_late_sync(self):
-        """The shop's connection works; three of its records need a decision. Saying
-        "update delayed" sent the owner to look for a fault that did not exist."""
         self.assertEqual(coverage.state(conn(), open_errors=3, now=NOW), coverage.REVIEW)
         self.assertEqual(coverage.state(conn(last_error='source_unreachable'), open_errors=3, now=NOW),
                          coverage.DELAYED, 'a stopped sync is still the more urgent news')
@@ -57,7 +46,6 @@ class StateTests(unittest.TestCase):
                          coverage.RECONNECT)
 
     def test_reconnection_outranks_everything_else_a_merchant_could_be_told(self):
-        """Only one thing can be the next action, so it must be the real one."""
         both = conn(last_error='reconnect_required')
         self.assertEqual(coverage.state(both, running=True, open_errors=9, now=NOW),
                          coverage.RECONNECT)
@@ -91,7 +79,6 @@ class CoverageTests(unittest.TestCase):
                                                     now=NOW)['unavailable'])
 
     def test_without_the_items_scope_loyverse_states_no_cost_either(self):
-        """The cost lives on the item, so no items means no cost — not a zero cost."""
         self.assertEqual(coverage.data_coverage(conn(), caps(catalog=False))['cost'], coverage.NO)
 
     def test_woocommerce_keeps_a_cost_only_where_the_merchant_turned_it_on(self):
@@ -110,7 +97,6 @@ class CoverageTests(unittest.TestCase):
                                  coverage.NO)
 
     def test_every_kind_is_answered_for_every_supported_platform(self):
-        """A missing key would let a screen fall back to a zero by accident."""
         for code in ('loyverse', 'woocommerce', 'lab_pos', 'demo'):
             with self.subTest(code):
                 cov = coverage.data_coverage(conn(provider_code=code), caps())
@@ -125,8 +111,6 @@ class UpdatesTests(unittest.TestCase):
                          'webhook')
 
     def test_a_woocommerce_store_with_no_secret_is_polling_not_real_time(self):
-        """A read key cannot create a hook, so claiming near-real-time would have a
-        merchant waiting for updates that were never going to arrive."""
         self.assertEqual(coverage.updates_by(conn(provider_code='woocommerce',
                                                   config={'auto_sync': True})), 'polling')
 
@@ -164,7 +148,6 @@ class SummaryTests(unittest.TestCase):
     def test_instant_updates_say_what_is_true_of_the_store(self):
         def of(**cfg):
             return coverage.summary(conn(provider_code='woocommerce', config={'auto_sync': True, **cfg}), now=NOW)
-        # Connected before there was a choice: reading only, on the schedule.
         self.assertEqual((of()['instant_updates'], of()['updates_by']), ('off', 'polling'))
         approved = {'key_scope': 'read_write', 'autosync': 'webhook'}
         self.assertEqual((of(**approved)['instant_updates'], of(**approved)['updates_by']), ('setting_up', 'polling'))
@@ -183,18 +166,7 @@ class SummaryTests(unittest.TestCase):
 
 
 class WhatARealShopFound(unittest.TestCase):
-    """Two things a live Loyverse merchant exposed that no fixture had.
-
-    Both were failures of honesty in the merchant's own direction: the screen
-    understated what the link could do. A merchant who grants ten scopes and is
-    told that products, stock, cost and staff are unavailable has been given a
-    reason to reconnect that does not exist; one whose receipts arrive by signed
-    webhook and is told "polling" will not trust the figures they see.
-    """
-
     def test_a_connection_with_live_webhooks_is_not_called_polling(self):
-        # The subscription is recorded on the connection; the ids stay with the
-        # credentials, where coverage can never see them.
         subscribed = conn(config={'auto_sync': True,
                                   'webhooks': ['inventory_levels.update', 'items.update', 'receipts.update']})
         self.assertEqual(coverage.updates_by(subscribed), 'webhook')
@@ -204,33 +176,19 @@ class WhatARealShopFound(unittest.TestCase):
         self.assertEqual(coverage.updates_by(conn()), 'polling')
 
     def test_full_consent_is_never_reported_as_nothing_but_sales(self):
-        """The list endpoint omitted `permissions`, so every capability defaulted
-        to false and the integrations screen contradicted the detail view of the
-        same connection. Coverage must be derived wherever it is shown."""
         granted = coverage.data_coverage(conn(), caps())
         self.assertEqual({k: v for k, v in granted.items() if k != 'expenses'},
                          {'sales': 'yes', 'catalog': 'yes', 'inventory': 'yes',
                           'cost': 'yes', 'customers': 'yes', 'employees': 'yes'})
-        # And the fallback, when nothing is known, must not claim coverage either.
         self.assertEqual(coverage.data_coverage(conn(), None)['catalog'], 'no')
 
 
 def job(**over) -> dict:
-    """The newest sales job of a connection, as the router selects it."""
     base = {'state': 'success', 'error': None, 'attempts': 0, 'at': NOW - dt.timedelta(minutes=5)}
     return {**base, **over}
 
 
 class SyncHealthTests(unittest.TestCase):
-    """Four honest kinds, and the line between "late" and "stopped".
-
-    Production taught this one: a store went off the air, its job spent all
-    eight attempts and died, and the screen kept a green tick for seven hours
-    because the failure lived only on the job row. The opposite error is just as
-    bad -- telling a shop to reconnect when a cable is out -- so the cases below
-    pin both directions.
-    """
-
     def test_a_link_that_is_working_is_simply_ok(self):
         self.assertEqual(coverage.sync_health(conn(), job())['health'], coverage.SYNC_OK)
 
@@ -244,13 +202,11 @@ class SyncHealthTests(unittest.TestCase):
         self.assertEqual(h['health'], coverage.SYNC_STOPPED)
 
     def test_the_connection_column_alone_still_says_stopped(self):
-        """The job row may age out; the durable record must still speak."""
         h = coverage.sync_health(conn(last_error=coverage.SOURCE_UNREACHABLE))
         self.assertEqual(h['health'], coverage.SYNC_STOPPED)
         self.assertEqual(h['reason'], coverage.SOURCE_UNREACHABLE)
 
     def test_an_unreachable_store_is_never_asked_to_reconnect(self):
-        """No OAuth round-trip cures a network outage, and saying so is a lie."""
         for reason in coverage.SYNC_STOPPED_ERRORS:
             with self.subTest(reason=reason):
                 c = conn(last_error=reason)
@@ -268,12 +224,10 @@ class SyncHealthTests(unittest.TestCase):
         self.assertEqual(h['health'], coverage.SYNC_BLOCKED)
 
     def test_a_stopped_link_reads_as_delayed_on_the_badge(self):
-        """Visible, and never a green tick -- the whole point of the fix."""
         self.assertEqual(coverage.state(conn(last_error=coverage.SYNC_FAILED), now=NOW),
                          coverage.DELAYED)
 
     def test_an_old_failure_does_not_override_a_newer_success(self):
-        """A webhook can succeed without ever writing a job row."""
         stale = job(state='failed', error='worker_error', attempts=8,
                     at=NOW - dt.timedelta(hours=3))
         h = coverage.sync_health(conn(last_success_at=NOW - dt.timedelta(minutes=1)), stale)
@@ -291,7 +245,6 @@ class SyncHealthTests(unittest.TestCase):
         self.assertEqual(h['health'], coverage.SYNC_STOPPED)
 
     def test_a_record_level_failure_is_not_a_transport_failure(self):
-        """"3 records failed" is a review queue, not a dead link."""
         h = coverage.sync_health(conn(), job(state='partial', error='records_failed'))
         self.assertNotEqual(h['health'], coverage.SYNC_STOPPED)
 
@@ -311,8 +264,6 @@ class SyncHealthTests(unittest.TestCase):
         self.assertNotIn('should-never-appear', str(coverage.sync_health(secretive)))
 
     def test_a_dead_job_moves_the_badge_even_with_a_clean_column(self):
-        """The production row at the moment the defect was found: job failed,
-        column empty, and the screen a green tick for seven hours."""
         c = conn(last_error=None, last_success_at=NOW - dt.timedelta(hours=7))
         dead = job(state='failed', error='worker_error', attempts=8, at=NOW)
         self.assertEqual(coverage.state(c, job=dead, now=NOW), coverage.DELAYED)

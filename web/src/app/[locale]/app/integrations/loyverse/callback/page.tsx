@@ -11,9 +11,6 @@ import { readOAuthReturn, returnInOwnLanguage, setFlash, takePending, type OAuth
 
 type View = { kind: "working" } | { kind: "denied" } | { kind: "error"; message: string; diag?: OAuthDiag };
 
-// Loyverse sends the owner back here (registered redirect URI) with ?code&state.
-// The code is single-use and only exchanged server-side with the app secret;
-// the request is re-verified against this user, business and the state this tab issued.
 export default function LoyverseCallbackPage() {
   const tx = useTx();
   const router = useRouter();
@@ -22,14 +19,14 @@ export default function LoyverseCallbackPage() {
   const captured = useRef<{ code: string; state: string; denied: boolean; diag: OAuthDiag; pending: Pending | null } | null>(null);
   const started = useRef(false);
   const leaving = useRef(false);
-  const home = `/${tx.locale}/app/integrations`;
+  const home = `/${tx.locale}/app/data?tab=connect`;
 
   useEffect(() => {
     if (captured.current || leaving.current) return;
     const own = returnInOwnLanguage("loyverse", tx.locale, window.location);
-    if (own) { leaving.current = true; window.location.replace(own); return; }  // nothing is consumed yet
+    if (own) { leaving.current = true; window.location.replace(own); return; }
     const ret = readOAuthReturn(window.location.search, window.location.hash);
-    window.history.replaceState(null, "", window.location.pathname);  // drop the code from the address bar/history
+    window.history.replaceState(null, "", window.location.pathname);
     captured.current = { ...ret, pending: takePending("loyverse") };
   }, [tx.locale]);
 

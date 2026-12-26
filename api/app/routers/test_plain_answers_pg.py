@@ -1,10 +1,3 @@
-"""Answers a shop can act on, against a real PostgreSQL.
-
-A catalogue imported before any sale was called dead stock; supplier terms and
-delivery times nobody had given were shown as facts; a cut-off link read as a
-busy server; and a branch a till was selling into could be deleted.
-"""
-
 import datetime as dt
 import uuid
 from unittest.mock import AsyncMock, patch
@@ -90,7 +83,7 @@ class ActivityLog(Shop):
             await self.pool.execute(add, self.org, "pos.sync", quiet, i)
         for i, loud in enumerate(({**quiet, "imported": 3}, {**quiet, "failed": 1}, {**quiet, "initial": True}, {**quiet, "trigger": "manual"})):
             await self.pool.execute(add, self.org, "pos.sync", loud, 1000 + i)
-        rows = [r for r in await me.audit_log(ctx=self.ctx) if r["entity"] == "x"]
+        rows = [r for r in (await me.audit_log(ctx=self.ctx))["items"] if r["entity"] == "x"]
         self.assertEqual([r["action"] for r in rows], ["pos.sync"] * 4 + ["branch.merged"])
         self.assertEqual(await self.pool.fetchval("select count(*) from audit_log where org_id=$1 and entity='x'", self.org), 210)
 
@@ -194,7 +187,7 @@ class ACutOffLink(Shop):
     async def test_it_says_not_found_in_both_languages(self):
         r = self.ask(DataError("invalid input for query argument $1: 'x' (invalid UUID 'x': length must be between 32..36 characters, got 1)"))
         self.assertEqual(r.status_code, 404)
-        self.assertIn("access-control-allow-origin", r.headers)      # or the browser reads it as no answer
+        self.assertIn("access-control-allow-origin", r.headers)
         self.assertIn("Not found", r.json()["detail"]["en"])
         self.assertTrue(r.json()["detail"]["ar"])
 

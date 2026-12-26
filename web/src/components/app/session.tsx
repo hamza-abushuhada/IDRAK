@@ -12,7 +12,7 @@ import { useLocale } from "@/i18n";
 
 export type Role = "owner" | "manager" | "accountant" | "cashier";
 export type Org = { id: string; name: string; name_ar: string | null; industry: string; city: string | null; plan: string; role: Role; is_demo: boolean; branches: number };
-export type Me = { id: string; email: string; full_name: string | null; locale: string; is_super_admin: boolean; orgs: Org[] };
+type Me = { id: string; email: string; full_name: string | null; avatar_url?: string | null; locale: string; is_super_admin: boolean; orgs: Org[] };
 
 type Ctx = {
   session: Session | null;
@@ -20,8 +20,6 @@ type Ctx = {
   org: Org | null;
   role: Role | null;
   loading: boolean;
-  // Set once we have stopped trying to reach the API. Signed in, but the
-  // server never answered — the shell must say so instead of spinning.
   unreachable: boolean;
   retry: () => void;
   switchOrg: (id: string) => void;
@@ -31,9 +29,6 @@ type Ctx = {
 };
 
 const RANK: Record<Role, number> = { cashier: 1, accountant: 2, manager: 3, owner: 4 };
-// The last answer to "who am I and which businesses are mine", kept beside the
-// sign-in it belongs to, so a reload opens the workspace at once while the server
-// is asked again. It decides nothing: every request is authorised by the server.
 function rememberedMe(userId: string): Me | null {
   try {
     const m = JSON.parse(besideSignIn().getItem(ME_KEY) || "null") as Me | null;
@@ -41,7 +36,7 @@ function rememberedMe(userId: string): Me | null {
   } catch { return null; }
 }
 function rememberMe(m: Me | null) {
-  try { if (m) besideSignIn().setItem(ME_KEY, JSON.stringify(m)); else besideSignIn().removeItem(ME_KEY); } catch { /* storage full or blocked */ }
+  try { if (m) besideSignIn().setItem(ME_KEY, JSON.stringify(m)); else besideSignIn().removeItem(ME_KEY); } catch { }
 }
 
 const SessionCtx = createContext<Ctx | null>(null);
@@ -68,7 +63,6 @@ export function SessionProvider({ children, requireOrg = true }: { children: Rea
       current = m.orgs[0]?.id ?? null;
       setOrgId(current);
     }
-    // What was read in one business, or with one role, is not carried into another.
     const now = `${m.id}:${current}:${m.orgs.find((o) => o.id === current)?.role}`;
     if (shown.current && shown.current !== now) forget();
     shown.current = now;
@@ -87,17 +81,13 @@ export function SessionProvider({ children, requireOrg = true }: { children: Rea
     }
   }, [accept]);
 
-  /** Ask again who this is here: the owner may have changed the role since the page opened. */
   const recheck = useCallback(async (why: "routine" | "denied") => {
-    // A refusal is newer than any routine answer, so it has a clock of its own.
     if (!shown.current || Date.now() - asked.current[why] < (why === "denied" ? 5_000 : 30_000)) return;
     asked.current[why] = Date.now();
     const m = await refresh();
     if (m && requireOrg && m.orgs.length === 0) router.replace(`/${locale}/onboarding`);
   }, [refresh, requireOrg, router, locale]);
 
-  /** The account shown here was signed out in another tab. Load the page afresh: nothing the tab
-   *  remembers may stay on screen, and it does not become whoever may have signed in since. */
   const leave = useCallback(() => {
     setMe(null);
     setLoading(true);
@@ -119,14 +109,9 @@ export function SessionProvider({ children, requireOrg = true }: { children: Rea
       }
       if (holdTab(data.session.user.id, leave, () => void recheck("denied"))) forget();
       asked.current.routine = Date.now();
-      // A business made or joined a moment ago is not in the remembered list. Opening
-      // from that list would swap it for the first one, so wait for the server.
       const known = rememberedMe(data.session.user.id);
       const picked = getOrgId();
       if (known && (!picked || known.orgs.some((o) => o.id === picked))) { accept(known); setLoading(false); }
-      // The API is serverless and can be cold, so a first failure is not yet
-      // news. Keep trying for about a minute — then stop and say so. Spinning
-      // on forever tells the user nothing and offers them no way out.
       let m = await refresh();
       for (let i = 0; !m && alive && i < 20; i++) {
         await new Promise((r) => setTimeout(r, 3000));
@@ -146,7 +131,7 @@ export function SessionProvider({ children, requireOrg = true }: { children: Rea
   useEffect(() => {
     const back = () => {
       if (document.visibilityState !== "visible" || !shown.current) return;
-      setOrgId(getOrgId()); // a link opened from here in a new tab opens in this tab's business
+      setOrgId(getOrgId());
       void recheck("routine");
     };
     document.addEventListener("visibilitychange", back);
@@ -164,8 +149,6 @@ export function SessionProvider({ children, requireOrg = true }: { children: Rea
   const org = me?.orgs.find((o) => o.id === orgId) ?? null;
   const value: Ctx = {
     session, me, org, role: org?.role ?? null, loading, refresh, unreachable,
-    // Reset here rather than in the effect, so the effect never sets state as
-    // it runs; bumping `attempt` is what makes it run again.
     retry: () => { setUnreachable(false); setLoading(true); setAttempt((n) => n + 1); },
     switchOrg: (id) => { setOrgId(id); if (me) accept(me); router.push(`/${locale}/app`); },
     signOut: async () => { releaseTab(); await supabase().auth.signOut(); rememberMe(null); setOrgId(null); shown.current = null; forget(); router.replace(`/${locale}/login`); },

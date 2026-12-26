@@ -1,12 +1,3 @@
-"""One branch, one product, whatever the spelling or language.
-
-Run from api/:  python -m unittest app.cleaning.test_duplicates
-
-From a restaurant account that ended up with 30 branches for ~10 real ones
-("Khalda", "خلدا", "خلده", "فرع خلدا") and every dish twice, in English and in
-Arabic, each with half the sales.
-"""
-
 import unittest
 from collections import Counter
 
@@ -44,7 +35,6 @@ class Branches(unittest.TestCase):
         self.assertEqual(out["Irbid"][0], "Irbid")
 
     def test_a_branch_is_not_a_spelling_of_another_because_the_consonants_agree(self):
-        """Branch "East" was offered as a spelling of the existing "South"."""
         m = Matcher([{"name": n, "keys": [n, ""]} for n in ("North", "South")], loose=True, places=True)
         for new in ("East", "West"):
             self.assertIsNone(m.match(new)[0], new)
@@ -89,7 +79,6 @@ class Products(unittest.TestCase):
         self.assertGreater(score("Pepsi 1L", "بيبسي 1 لتر"), 0)
 
     def test_same_price_different_dish_never_pairs(self):
-        # Same price and category, different dish: fajita vs half chicken would need words in common.
         self.assertEqual(pair({"Fajita Chicken Meal": (4.5, "وجبات شرقية")}, MENU_AR), {})
 
     def test_engine_proposes_the_merge_for_review(self):

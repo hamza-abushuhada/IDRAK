@@ -10,7 +10,9 @@ echarts.use([BarChart, LineChart, PieChart, HeatmapChart, ScatterChart, GridComp
   MarkAreaComponent, MarkLineComponent, DataZoomComponent, CanvasRenderer]);
 
 export const PALETTE = ["#C2593A", "#6B7A3A", "#D99A2B", "#4F7C8A", "#7A4B5C", "#A9462A", "#9AA66A", "#E3B866"];
-export const INK = "#2B211B", INK3 = "#8A786A", LINE = "#E2D6C3";
+export const INK = "#2B211B";
+const INK3 = "#8A786A";
+const LINE = "#E2D6C3";
 
 const baseOption = (rtl: boolean): EChartsCoreOption => ({
   color: PALETTE,
@@ -28,7 +30,7 @@ export const axisStyle = {
   axisLabel: { color: INK3, fontSize: 11 }, splitLine: { lineStyle: { color: "#EFE6D8", type: "dashed" as const } },
 };
 
-export default function Chart({ option, height = 260, className, onClick }: { option: EChartsCoreOption; height?: number; className?: string; onClick?: (p: any) => void }) {
+export default function Chart({ option, height = 260, className, onClick }: { option: EChartsCoreOption; height?: number | string; className?: string; onClick?: (p: any) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const inst = useRef<echarts.ECharts | null>(null);
   useEffect(() => {

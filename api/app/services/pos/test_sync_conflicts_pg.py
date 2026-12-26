@@ -1,11 +1,3 @@
-"""Two syncs at once must never hurt each other.
-
-Production's database log held one deadlock: a manual sync landed on a business
-whose first import was still running, and PostgreSQL cancelled one of the two.
-These run the real writers side by side, in the orders that used to lock each
-other out, and check that both finish and that nothing is counted twice.
-"""
-
 import asyncio
 import datetime as dt
 import unittest.mock as mock
@@ -68,7 +60,6 @@ class ConflictCase(ConnectPostgresCase):
             lines=[model.SaleLine(model.ProductRef(name='x', external_id=str(item)), Decimal(1), Decimal(5))]))
 
     def slowly(self, seconds=0.05):
-        """Give the other writer time to arrive between two rows."""
         real = pipeline._process_event
 
         async def step(c, *a):
@@ -79,7 +70,6 @@ class ConflictCase(ConnectPostgresCase):
 
 class TwoSystemsOfOneBusiness(ConflictCase):
     async def test_a_sync_during_another_systems_first_import_cancels_neither(self):
-        """The same shelf, counted by both systems in opposite orders."""
         till, shop = await self.connect('loyverse', 'till'), await self.connect('woocommerce', 'shop.example.com')
         up, down = list(range(8)), list(reversed(range(8)))
         with self.slowly():
@@ -142,8 +132,6 @@ class AnAnswerDuringASync(ConflictCase):
 
 
 class SyncNowDuringAFirstImport(ConflictCase):
-    """Support pressing Sync now, over and over, while the first import runs."""
-
     def adapter(self, windows=4, entered=None, go=None):
         case, state = self, {'n': 0}
 
@@ -174,7 +162,6 @@ class SyncNowDuringAFirstImport(ConflictCase):
         return mock.patch.object(pipeline, '_adapter_for', mock.AsyncMock(return_value=shop))
 
     async def press(self, cid):
-        """What the route does: ask, and start work only when something was queued."""
         asked = await jobs.request_sync(self.org, cid, self.user)
         if asked and asked['status'] == 'queued':
             await jobs.refresh(self.org, cid, budget_seconds=20)
@@ -241,7 +228,6 @@ class SyncNowDuringAFirstImport(ConflictCase):
 
 class NewsThatArrivesDuringAPass(ConflictCase):
     async def test_a_notification_during_a_stock_pass_asks_for_one_more(self):
-        """It used to be dropped: the open pass may have read past the change already."""
         cid = await self.connect('woocommerce', 'shop.example.com')
         await jobs.enqueue_stream(self.org, cid, 'inventory')
         await jobs.claim(self.org, cid, ('inventory',))
@@ -258,7 +244,6 @@ class NewsThatArrivesDuringAPass(ConflictCase):
         await jobs.enqueue(self.org, cid, trigger='webhook', named=[1, 2])
         await jobs._finish(job, {'status': 'success'})
         row = await self.pool.fetchrow('select state, payload from pos_jobs where connection_id=$1', cid)
-        # Order 1 changed again while it was being read: it is read again.
         self.assertEqual((row['state'], row['payload'].get('reading'), sorted(row['payload']['named'])),
                          ('queued', None, ['1', '2']))
 
@@ -290,9 +275,6 @@ class ABusyDatabaseIsNotABadRecord(ConflictCase):
 
 
 class TheOwnersAnswersAreFollowedByASync(ConflictCase):
-    """Both of these queued a job under a reason the queue does not accept: the
-    answer was saved, the screen got an error, and no sync followed."""
-
     async def test_matching_a_product_queues_the_sync_that_lets_its_sales_in(self):
         cid = await self.connect('woocommerce', 'shop.example.com')
         await self.pool.execute("delete from pos_entity_map where connection_id=$1 and external_id='7'", cid)

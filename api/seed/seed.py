@@ -594,9 +594,6 @@ EXTRA_TENANTS = [
 
 
 async def main():
-    # هذا السكربت ينشئ حسابات بكلمة مرور مشتركة، ويحذف صفوفاً من
-    # waitlist و health_checks و contact_messages. لا يجوز تشغيله على بيئة
-    # إنتاج. الحارس صريح بدل الاعتماد على الانتباه.
     if os.getenv("IDRAK_ALLOW_SEED") != "yes":
         sys.exit(
             "Refusing to seed: this creates shared-password demo accounts and "

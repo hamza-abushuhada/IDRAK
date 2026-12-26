@@ -1,6 +1,3 @@
-"""Redirect authorization (no copy/paste): consent, approval, denial, expiry,
-reuse, wrong shop, cashier refusal, cross-org binding and revocation.
-Temporary SQLite only, through the serverless app (same code as Lab Staging)."""
 import base64
 import hashlib
 import hmac
@@ -60,7 +57,6 @@ class ConnectFlowTests(unittest.TestCase):
     def fragment(url):
         return {k: v[0] for k, v in parse_qs(urlsplit(url).fragment).items()}
 
-    # ---------------------------------------------------------------
     def test_full_journey_owner_approves_and_idrak_redeems_server_to_server(self):
         c = self.owner(self.a)
         intent, state = self.request()
@@ -89,7 +85,7 @@ class ConnectFlowTests(unittest.TestCase):
         creds = self.exchange(params['code'], intent)
         self.assertEqual((creds['shop_id'], creds['org_id'], creds['shop_name']), (self.a['shop_id'], self.org, 'Shop A'))
         with self.assertRaises(lab.LabAuthError):
-            self.exchange(params['code'], intent)  # code is single-use
+            self.exchange(params['code'], intent)
 
     def test_request_is_single_use(self):
         c = self.owner(self.a)
@@ -104,9 +100,9 @@ class ConnectFlowTests(unittest.TestCase):
         for bad in (secrets.token_urlsafe(32), state[:-1], '', state + 'x'):
             self.assertEqual(self.ctx(c, intent, bad).status_code, 400)
             self.assertEqual(self.approve(c, intent, bad, self.a).status_code, 400)
-        manual, _ = self.request(flow=None)  # manual pairing intents can't drive a redirect
+        manual, _ = self.request(flow=None)
         self.assertEqual(self.ctx(c, manual, state).status_code, 400)
-        self.assertEqual(self.ctx(c, intent[:-2] + 'aa', state).status_code, 400)  # tampered signature
+        self.assertEqual(self.ctx(c, intent[:-2] + 'aa', state).status_code, 400)
         bad_lang, s2 = self.request(lang='fr')
         self.assertEqual(self.ctx(c, bad_lang, s2).status_code, 400)
 
@@ -142,12 +138,12 @@ class ConnectFlowTests(unittest.TestCase):
         c = self.owner(self.a)
         first, s1 = self.request()
         code = self.fragment(self.approve(c, first, s1, self.a).json()['redirect'])['code']
-        self.exchange(code, first)  # shop A now belongs to self.org
+        self.exchange(code, first)
         other, s2 = self.request(org=str(uuid4()))
         shop = self.ctx(c, other, s2).json()['shops'][0]
         self.assertEqual((shop['linked_elsewhere'], shop['can_approve']), (True, False))
         self.assertEqual(self.approve(c, other, s2, self.a).status_code, 409)
-        again, s3 = self.request()  # the same organization may renew its own link
+        again, s3 = self.request()
         self.assertTrue(self.ctx(c, again, s3).json()['shops'][0]['linked_here'])
         self.assertEqual(self.approve(c, again, s3, self.a).status_code, 200)
 
@@ -166,7 +162,7 @@ class ConnectFlowTests(unittest.TestCase):
         c = self.owner(self.a)
         token = self.invite(self.b, 'owner-a@example.org')
         r = c.post('/auth/activate', json={'token': token, 'password': OWNER_PW}, headers=self.O)
-        self.assertEqual(r.status_code, 200, r.text)  # same user now owns A and B (session on B)
+        self.assertEqual(r.status_code, 200, r.text)
         intent, state = self.request()
         self.assertEqual(len(self.ctx(c, intent, state).json()['shops']), 2)
         with lab.connect(lab.SOURCE_DB) as db:

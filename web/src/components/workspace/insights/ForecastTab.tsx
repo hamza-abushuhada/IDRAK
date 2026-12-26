@@ -5,15 +5,15 @@ import type { EChartsCoreOption } from "echarts/core";
 import { useLocale, useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
 import { date, num } from "@/lib/format";
-import { AskIdrak, ErrorBox, Money, N, Section, Stat, StatSkeleton, Table, useName } from "@/components/app/kit";
+import { ErrorBox, Money, N, Section, Stat, StatSkeleton, Table, useName } from "@/components/app/kit";
 import Chart, { INK, PALETTE, axisStyle } from "@/components/app/Chart";
-import { Badge, Card, Empty, Select, Skeleton, Tabs } from "@/components/ui";
+import { ScreenFilters } from "@/components/app/ScreenFilters";
+import { Badge, Card, Empty, Skeleton } from "@/components/ui";
 import { ChartSkeleton, PageSkeleton, forecastGap, oneOf, useParamState, useSetParams } from "@/components/insights/common";
 import type { Forecast } from "@/components/insights/types";
 
 const HORIZONS = ["30", "90", "180"] as const;
 
-/** Demand forecast. Was /app/insights/forecast. */
 export default function ForecastTab() {
   return <Suspense fallback={<PageSkeleton />}><ForecastScreen /></Suspense>;
 }
@@ -25,7 +25,7 @@ function ForecastScreen() {
   const [productId] = useParamState("product_id", "");
   const [categoryId] = useParamState("category_id", "");
   const setParams = useSetParams();
-  const [hRaw, setHorizon] = useParamState("horizon", "90");
+  const [hRaw] = useParamState("horizon", "90");
   const horizon = oneOf(hRaw, HORIZONS, "90");
   const qs = new URLSearchParams({ horizon });
   if (productId) qs.set("product_id", productId);
@@ -34,42 +34,22 @@ function ForecastScreen() {
   const d = q.data;
 
   const scopeValue = productId ? `p:${productId}` : categoryId ? `c:${categoryId}` : "all";
-  const onScope = (v: string) => setParams({
-    product_id: v.startsWith("p:") ? v.slice(2) : "",
-    category_id: v.startsWith("c:") ? v.slice(2) : "",
-  });
   const scopeName = productId ? nm(d?.products.find((p) => p.id === productId)?.name, d?.products.find((p) => p.id === productId)?.name_ar)
     : categoryId ? nm(d?.categories.find((c) => c.id === categoryId)?.name, d?.categories.find((c) => c.id === categoryId)?.name_ar) : tx("the whole shop", "المحل كامل");
 
   return (
     <div>
-      <p className="mb-4 max-w-2xl text-[14px] text-ink-2">
-        {tx("Daily units for the coming weeks, based on your weekdays and Ramadan. Eid and holidays are marked for you — so you buy the right amount, not too much.",
-          "الكميات اليومية للأسابيع الجاية، حسب أيام الأسبوع ورمضان. العيد والعطل معلّمين إلك — عشان تشتري الكمية الصح، مش زيادة.")}
-      </p>
 
-      <div className="mb-5 flex flex-wrap items-center gap-3">
-        <Select data-basira="forecast-product-picker" value={scopeValue} onChange={(e) => onScope(e.target.value)} className="min-w-0 max-w-full flex-1 sm:max-w-sm" aria-label={tx("What to forecast", "شو بدك تتوقع")}>
-          <option value="all">{tx("Whole shop (all products)", "المحل كامل (كل الأصناف)")}</option>
-          {!!d?.categories.length && (
-            <optgroup label={tx("Categories", "الأقسام")}>
-              {d.categories.map((c) => <option key={c.id} value={`c:${c.id}`}>{nm(c.name, c.name_ar)}</option>)}
-            </optgroup>
-          )}
-          {!!d?.products.length && (
-            <optgroup label={tx("Products", "الأصناف")}>
-              {d.products.map((p) => <option key={p.id} value={`p:${p.id}`}>{nm(p.name, p.name_ar)}</option>)}
-            </optgroup>
-          )}
-        </Select>
-        <div data-basira="forecast-horizon">
-          <Tabs value={horizon} onChange={(v) => setHorizon(v)} items={[
-            { value: "30", label: tx("30 days", "30 يوم") }, { value: "90", label: tx("90 days", "90 يوم") }, { value: "180", label: tx("6 months", "6 شهور") },
-          ]} />
-        </div>
-        {q.isFetching && d && <span className="text-[12px] text-ink-3">{tx("Updating…", "عم نحدّث…")}</span>}
-        <AskIdrak className="ms-auto" q={tx(`What should I stock up on before Ramadan, and how much more of ${scopeName} will I need?`, `شو لازم أخزّن قبل رمضان، وقدّيش رح أحتاج زيادة من ${scopeName}؟`)} />
-      </div>
+      <ScreenFilters values={{ scope: scopeValue, horizon }} onApply={(v) => setParams({
+        product_id: v.scope.startsWith("p:") ? v.scope.slice(2) : "", category_id: v.scope.startsWith("c:") ? v.scope.slice(2) : "", horizon: v.horizon === "90" ? "" : v.horizon,
+      })} fields={[
+        { key: "horizon", base: "90", label: tx("How far ahead", "لقدّام قديش"), options: [{ value: "30", label: tx("30 days", "30 يوم") }, { value: "90", label: tx("90 days", "90 يوم") }, { value: "180", label: tx("6 months", "6 شهور") }] },
+        { key: "scope", base: "all", label: tx("What to forecast", "شو بدك تتوقع"), options: [
+          { value: "all", label: tx("The whole shop", "المحل كامل") },
+          ...(d?.categories || []).map((c) => ({ value: `c:${c.id}`, label: nm(c.name, c.name_ar), group: tx("Categories", "الأقسام") })),
+          ...(d?.products || []).map((p) => ({ value: `p:${p.id}`, label: nm(p.name, p.name_ar), group: tx("Products", "الأصناف") }))] },
+      ]} />
+      {q.isFetching && d && <p className="mb-3 text-[12px] text-ink-3">{tx("Updating…", "عم نحدّث…")}</p>}
 
       {d && daysBetween(d.data_end, d.today) > 1 && (
         <p className="mb-4 rounded-lg border border-saffron/50 bg-saffron/10 px-4 py-2.5 text-[13px] text-ink">
@@ -100,17 +80,16 @@ function ForecastScreen() {
           </Section>
 
           <div className="mt-5 grid gap-5 lg:grid-cols-5">
-            <Section id="ramadan-movers" className="lg:col-span-3" bodyClass="p-0" title={tx("What jumps in Ramadan", "شو بيطلع برمضان")}
-              subtitle={tx("Products whose daily sales rose the most last Ramadan — order these early", "الأصناف اللي زاد بيعها أكثر إشي برمضان الماضي — اطلبها بكير")}>
-              <Table dense rows={d?.ramadan_movers} rowKey={(r) => r.id} empty={tx("No Ramadan history yet", "ما في بيانات رمضان لسّا")} onRow={(r) => onScope(`p:${r.id}`)} cols={[
+            <Section id="ramadan-movers" className="lg:col-span-3" bodyClass="p-0" title={tx("What jumps in Ramadan", "شو بيطلع برمضان")}>
+              <Table dense rows={d?.ramadan_movers} rowKey={(r) => r.id} empty={tx("No Ramadan history yet", "ما في بيانات رمضان لسّا")} onRow={(r) => setParams({ product_id: r.id, category_id: "" })} cols={[
                 { key: "name", label: tx("Product", "الصنف"), render: (r) => <span className="font-medium text-ink">{nm(r.name, r.name_ar)}</span> },
-                { key: "base", label: tx("Normal / day", "يوم عادي"), align: "end", render: (r) => <N v={r.base_daily} d={1} /> },
-                { key: "ram", label: tx("Ramadan / day", "يوم برمضان"), align: "end", render: (r) => <N v={r.ram_daily} d={1} /> },
-                { key: "uplift", label: tx("Jump", "الزيادة"), align: "end", render: (r) => <Badge tone={r.uplift >= 3 ? "terra" : "saffron"}><span className="num">×{num(r.uplift, 1)}</span></Badge> },
+                { key: "base", label: tx("Normal / day", "يوم عادي"), render: (r) => <N v={r.base_daily} d={1} /> },
+                { key: "ram", label: tx("Ramadan / day", "يوم برمضان"), render: (r) => <N v={r.ram_daily} d={1} /> },
+                { key: "uplift", label: tx("Jump", "الزيادة"), render: (r) => <Badge tone={r.uplift >= 3 ? "terra" : "saffron"}><span className="num">×{num(r.uplift, 1)}</span></Badge> },
               ]} />
               {!!d?.ramadan_movers.length && <p className="border-t border-line/60 px-5 py-2.5 text-[12px] text-ink-3">{tx("Tap a product to see its forecast.", "اضغط على أي صنف لتشوف توقعه.")}</p>}
             </Section>
-            <Section id="forecast-events" className="lg:col-span-2" title={tx("Coming up", "شو جاي")} subtitle={tx("Seasons and holidays inside this forecast", "مواسم وعطل ضمن فترة التوقع")}>
+            <Section id="forecast-events" className="lg:col-span-2" title={tx("Coming up", "شو جاي")}>
               {!d ? <div className="space-y-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-10 w-full" />)}</div> : !d.events.length ? (
                 <p className="text-sm text-ink-3">{tx("No special dates in this window. Try 6 months.", "ما في مناسبات بهالفترة. جرّب 6 شهور.")}</p>
               ) : (

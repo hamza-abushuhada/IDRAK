@@ -1,35 +1,9 @@
-"""Five synthetic QA businesses for the production acceptance test.
-
-Each one is a real small-business story with a problem planted on purpose, so
-that IDRAK's insights can be judged against something known rather than against
-IDRAK's own output. Nothing here is a real merchant: every organization is
-is_demo, every name starts with "QA", and every address is in example.com.
-
-The shapes are the seeder's own (api/seed/seed.py), so these businesses are
-built by the same supported path that made the existing demo tenants:
-
-    products  (cat, brand, name, name_ar, [(size, size_ar, cost, price)…],
-               pop, shelf_life_days|None, supplier_key)
-    suppliers key -> (name, name_ar, contact, category, payment_terms_days)
-    categories     (key, en, ar, tax_pct)
-
-Cities are limited to Amman and Irbid because those are the ones catalog.AREAS
-carries areas for.
-"""
-
 import datetime as dt
 
 from seed import catalog as C
 from seed.seed import END, in_ramadan, near, is_summer, is_winter, back_to_school, EID_FITR, EID_ADHA
 
 YEAR = 365
-
-# ---------------------------------------------------------------------------
-# 1. Coffee shop — busy and growing, quietly losing its margin
-# ---------------------------------------------------------------------------
-# The planted problem: the roaster and the dairy both raise their prices, and
-# the menu never moves. Cups sold go UP all year while gross margin goes DOWN —
-# the trap a busy owner misses, because the till looks healthy.
 
 COFFEE_SUPPLIERS = {
     "roaster": ("Jordan Roastery Co.", "محمصة الأردن", "Samer Qawasmi", "Coffee beans", 14),
@@ -69,10 +43,9 @@ COFFEE_PRODUCTS = [
 
 
 def coffee_mult(p, d):
-    """Cold in summer, hot in winter, and a shop that gets busier all year."""
     m = 1.0
     age = (d - (END - dt.timedelta(days=YEAR))).days / YEAR
-    m *= 1.0 + 0.38 * age                      # the growth that hides the margin slide
+    m *= 1.0 + 0.38 * age
     if p["cat"] == "cold":
         m *= 1.55 if is_summer(d) else 0.55
     if p["cat"] == "hot":
@@ -81,7 +54,7 @@ def coffee_mult(p, d):
         m *= 1.25
     r = in_ramadan(d)
     if r is not None:
-        m *= 0.35                               # nobody drinks coffee by day in Ramadan
+        m *= 0.35
     if near(d, EID_FITR) or near(d, EID_ADHA):
         m *= 1.20
     return m
@@ -96,16 +69,9 @@ COFFEE = dict(
     salaries={"supervisor": [600, 640], "cashier": [360, 380, 400]},
     customers=190, suppliers=COFFEE_SUPPLIERS, categories=COFFEE_CATEGORIES, products=COFFEE_PRODUCTS,
     mult=coffee_mult, items_mean=1.8, start=END - dt.timedelta(days=YEAR),
-    price_rise_supplier="dairy",                # milk goes up; the menu does not
+    price_rise_supplier="dairy",
     below_cost=["Flat White", "Frappe Caramel", "Fresh Orange Juice"],
 )
-
-# ---------------------------------------------------------------------------
-# 2. Supermarket — shortages on the fast movers, money asleep on the slow ones
-# ---------------------------------------------------------------------------
-# Reuses the Jordanian grocery catalogue the seeder already ships, because the
-# products are real ones and the point here is the inventory story, not novelty.
-# Planted: stock-outs on popular lines, dead stock, and shrinkage at one branch.
 
 def market_mult(p, d):
     m = 1.0
@@ -137,17 +103,11 @@ SUPERMARKET = dict(
     customers=380, suppliers=C.SUPPLIERS, categories=C.CATEGORIES, products=C.P,
     mult=market_mult, items_mean=3.0, start=END - dt.timedelta(days=YEAR),
     churn=True,
-    shrink_branch="RB",                          # stock walks out of Jubeiha
+    shrink_branch="RB",
     compliance_branch="RB",
     below_cost=["Kinder Bueno", "Pringles Original", "Kiri Cheese Squares"],
     price_rise_supplier="gulfbev",
 )
-
-# ---------------------------------------------------------------------------
-# 3. Clothing store — seasons, markdowns, and too many returns
-# ---------------------------------------------------------------------------
-# Planted: hard seasonality, a bad-cashier discount habit, and a return rate of
-# roughly 14% — the number the acceptance test checks IDRAK can actually see.
 
 FASHION_SUPPLIERS = {
     "istanbul": ("Istanbul Textiles", "منسوجات إسطنبول", "Burak Yilmaz", "Apparel", 45),
@@ -189,7 +149,6 @@ FASHION_PRODUCTS = [
 
 
 def fashion_mult(p, d):
-    """Clothes sell by season, and by the feast everyone buys new clothes for."""
     m = 1.0
     summer_lines = ("Summer Dress", "Linen Blouse", "Sandals", "Polo Shirt", "Sunglasses")
     winter_lines = ("Wool Coat", "Knit Cardigan", "Puffer Jacket", "Winter Boots", "Wool Scarf", "Kids Hoodie")
@@ -200,7 +159,7 @@ def fashion_mult(p, d):
     if p["cat"] == "kids" and back_to_school(d):
         m *= 2.4
     if near(d, EID_FITR, before=18, after=2):
-        m *= 2.6                                  # the Eid clothes rush
+        m *= 2.6
     if near(d, EID_ADHA, before=12, after=2):
         m *= 1.9
     if in_ramadan(d) is not None:
@@ -219,16 +178,10 @@ CLOTHING = dict(
     salaries={"supervisor": [580, 620], "cashier": [350, 370, 390]},
     customers=240, suppliers=FASHION_SUPPLIERS, categories=FASHION_CATEGORIES, products=FASHION_PRODUCTS,
     mult=fashion_mult, items_mean=1.9, start=END - dt.timedelta(days=YEAR),
-    bad_cashier_branch="KZ",                      # the one who discounts to close a sale
-    return_rate=0.140,                            # the planted problem: 14% come back
+    bad_cashier_branch="KZ",
+    return_rate=0.140,
     below_cost=["Formal Suit"],
 )
-
-# ---------------------------------------------------------------------------
-# 4. Restaurant — the kitchen costs more every month, the menu board does not
-# ---------------------------------------------------------------------------
-# Planted: the meat and rice suppliers raise prices, several dishes cross below
-# cost, and the margin narrows while covers stay flat.
 
 RESTO_SUPPLIERS = {
     "meatco": ("Al-Diyar Meat", "لحوم الديار", "Ibrahim Tarawneh", "Meat & poultry", 14),
@@ -272,13 +225,13 @@ def resto_mult(p, d):
     m = 1.0
     r = in_ramadan(d)
     if r is not None:
-        m *= 2.2                                   # iftar fills every table
+        m *= 2.2
         if p["cat"] == "sweets":
             m *= 1.6
     if near(d, EID_FITR, before=1, after=4) or near(d, EID_ADHA, before=1, after=4):
         m *= 1.7
     if d.weekday() == 4:
-        m *= 1.45                                  # Friday family lunch
+        m *= 1.45
     elif d.weekday() == 3:
         m *= 1.2
     if is_summer(d) and p["cat"] == "drinks":
@@ -297,15 +250,9 @@ RESTAURANT = dict(
     salaries={"supervisor": [640, 680], "cashier": [360, 380, 400]},
     customers=260, suppliers=RESTO_SUPPLIERS, categories=RESTO_CATEGORIES, products=RESTO_PRODUCTS,
     mult=resto_mult, items_mean=2.6, start=END - dt.timedelta(days=YEAR),
-    price_rise_supplier="meatco",                  # meat is what moved
+    price_rise_supplier="meatco",
     below_cost=["Mixed Grill", "Lamb Mandi", "Grilled Half Chicken"],
 )
-
-# ---------------------------------------------------------------------------
-# 5. Electronics — three branches that are not doing equally well
-# ---------------------------------------------------------------------------
-# Planted: one strong branch, one middling, one weak; big-ticket items with thin
-# margins next to accessories with fat ones; and dead stock in last year's model.
 
 ELEC_SUPPLIERS = {
     "mobileworld": ("Mobile World Distribution", "عالم الموبايل للتوزيع", "Ziad Khalaf", "Mobile phones", 30),
@@ -355,14 +302,14 @@ def elec_mult(p, d):
     if near(d, EID_FITR, before=10, after=3) or near(d, EID_ADHA, before=8, after=3):
         m *= 1.8
     if d.month == 11:
-        m *= 1.45                                  # the November sales season
+        m *= 1.45
     if is_summer(d) and p["base"] == "Standing Fan":
         m *= 3.2
     if is_winter(d) and p["base"] == "Electric Heater":
         m *= 3.6
     if p["base"] == "Galaxy A14 (2024)":
         age = (d - (END - dt.timedelta(days=YEAR))).days / YEAR
-        m *= max(0.05, 0.9 - 1.1 * age)            # last year's model dying off
+        m *= max(0.05, 0.9 - 1.1 * age)
     return m
 
 
@@ -385,9 +332,6 @@ ELECTRONICS = dict(
 
 ALL = [COFFEE, SUPERMARKET, CLOTHING, RESTAURANT, ELECTRONICS]
 
-# Every account these businesses need, with the role it holds. The password is
-# the product's own shared demo password, which already ships in the web bundle
-# and in api/seed/seed.py — these are demo tenants, not merchant accounts.
 USERS = [
     ("owner@qa-sanad.example.com", "Sanad Al-Qudah", "سند القضاة"),
     ("owner@qa-rawdah.example.com", "Rawan Al-Bitar", "روان البيطار"),

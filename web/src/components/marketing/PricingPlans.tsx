@@ -76,13 +76,13 @@ export function PricingPlans() {
       <Container className="py-20 sm:py-28">
         <h2 id="compare" className="font-serif text-[32px] font-[400] tracking-[-0.018em] text-ink sm:text-[40px] rtl:font-semibold rtl:tracking-normal">{P.compareTitle}</h2>
         <div className="relative mt-8 overflow-x-auto">
-          <table className="w-full min-w-[640px] border-collapse text-start">
+          <table className="idrak-cells w-full min-w-[640px] border-collapse">
             <caption className="sr-only">{P.compareTitle}</caption>
             <thead>
               <tr className="border-b border-ink/80">
-                <th scope="col" className="w-[40%] py-4 pe-4 text-start text-[13px] font-normal text-ink-3">{P.feature}</th>
+                <th scope="col" className="w-[40%] py-4 pe-4 text-[13px] font-normal text-ink-3">{P.feature}</th>
                 {c.plans.items.map((p) => (
-                  <th key={p.key} scope="col" className={clsx("px-4 py-4 text-start", p.key === "growth" && "bg-paper-2")}>
+                  <th key={p.key} scope="col" className={clsx("px-4 py-4", p.key === "growth" && "bg-paper-2")}>
                     <span className="block font-serif text-[19px] font-normal text-ink rtl:font-semibold">{p.name}</span>
                     <span className="num text-[13px] font-normal text-ink-3">{yearly ? p.monthly * 10 : p.monthly} {c.common.jd}</span>
                   </th>
@@ -92,11 +92,11 @@ export function PricingPlans() {
             {P.groups.map((g) => (
               <tbody key={g.name}>
                 <tr>
-                  <th colSpan={4} scope="colgroup" className="pb-2 pt-8 text-start font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-terra rtl:font-sans rtl:text-[13px] rtl:tracking-normal">{g.name}</th>
+                  <th colSpan={4} scope="colgroup" className="pb-2 pt-8 font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-terra rtl:font-sans rtl:text-[13px] rtl:tracking-normal">{g.name}</th>
                 </tr>
                 {g.rows.map((r) => (
                   <tr key={r.label} className="border-b border-line">
-                    <th scope="row" className="py-3.5 pe-4 text-start text-[15px] font-normal text-ink">{r.label}</th>
+                    <th scope="row" className="py-3.5 pe-4 text-[15px] font-normal text-ink">{r.label}</th>
                     {r.values.map((v, i) => (
                       <td key={i} className={clsx("px-4 py-3.5 text-[14.5px] text-ink-2", i === 1 && "bg-paper-2")}>
                         {v === true ? (

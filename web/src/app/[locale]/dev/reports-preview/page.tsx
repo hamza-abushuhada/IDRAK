@@ -1,19 +1,4 @@
 "use client";
-/**
- * The Reports Centre rendered from invented data, for looking at.
- *
- * Development only — it returns nothing in a production build. It exists so the
- * centre and the ten reports can be photographed in both languages without a
- * database and without anyone's real figures: it renders the SAME components
- * the signed-in centre uses, fed by `api/tools/report_preview_server.py`.
- *
- *   cd api && python tools/report_preview_server.py
- *   cd web && npm run dev
- *   open /en/dev/reports-preview  and  /ar/dev/reports-preview
- *
- * It holds no logic of its own worth trusting: the authenticated page at
- * /app/reports is the real one, and the figures here are fiction.
- */
 import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { useTx } from "@/i18n";
 import { Button } from "@/components/ui";

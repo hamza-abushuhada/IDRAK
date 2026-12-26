@@ -1,14 +1,3 @@
-"""What a cashier may read: sales, stock and customers, and no money but sales.
-
-Each answer below is built from the fields a cashier is meant to have, never by
-taking the others out. A field somebody adds later stays hidden until it is
-listed here, instead of leaking until somebody notices.
-
-The figures behind them are kept in one cache for the whole business, whoever
-asked first (db.cached). So nothing here changes what it is given: every
-function returns new objects and leaves the shared answer as it was.
-"""
-
 from __future__ import annotations
 
 from ..auth import PERMISSIONS, ROLE_RANK
@@ -26,7 +15,7 @@ PRODUCT = ("id", "sku", "barcode", "name", "name_ar", "brand", "unit", "size", "
            "reorder_level", "is_perishable", "shelf_life_days", "is_active", "category", "category_ar",
            "window", "sold30", "revenue30")
 CUSTOMER = ("id", "full_name", "full_name_ar", "phone", "email", "gender", "city", "area", "loyalty_card",
-            "loyalty_points", "first_seen", "first_visit")
+            "loyalty_points", "first_seen", "first_visit", "standing")
 ORG = ("id", "name", "name_ar", "industry", "city", "country", "currency", "locale", "is_demo",
        "onboarding_completed", "branches", "data_range", "role")
 
@@ -70,31 +59,24 @@ def product(p: dict) -> dict:
 
 def customer(c: dict) -> dict:
     return {**pick(c, CUSTOMER),
-            "sales": pick_all(c["sales"], ("id", "invoice_number", "sold_at", "total", "branch", "branch_ar")),
             "favorites": pick_all(c["favorites"], ("name", "name_ar", "q", "rev")),
             "monthly": pick_all(c["monthly"], ("m", "rev", "n"))}
 
 
 def org(o: dict) -> dict:
-    """The rent, the opening cash and the plan belong to the owner's side of the business."""
     return pick(o, ORG)
 
 
-# ── IDRAK AI ────────────────────────────────────────────────────────────────
-
-# query_business_data is not here: it runs SQL written by the model, and the role
-# that SQL runs under may read every cost there is.
 AI_TOOLS = frozenset({"get_kpis", "find_records", "navigate_to", "highlight", "render_chart"})
 AI_RECORDS = frozenset({"product", "customer", "branch"})
 AI_CLOSED_COMMANDS = frozenset({"report", "leaks", "reorder", "forecast", "clean"})
-SCREENS = frozenset({"/app", "/app/assistant", "/app/sales", "/app/products", "/app/products?tab=inventory",
-                     "/app/customers", "/app/customers?tab=customers", "/app/customers?tab=insights"})
+SCREENS = frozenset({"/app", "/app/assistant", "/app/sales", "/app/products", "/app/customers", "/app/notifications", "/app/settings"})
 PRODUCT_FILTERS = frozenset({"filter=low_stock", "filter=dead", "filter=expiring"})
 
 NOT_YOURS = {
-    "en": "Your role is Cashier, so I can help with the dashboard, sales, products & stock, and customers. "
+    "en": "Your role is Cashier, so I can help with the dashboard, sales, products and customers. "
           "For anything else, ask the owner or a manager.",
-    "ar": "دورك كاشير، فبقدر أساعدك بلوحة التحكم والمبيعات والأصناف والمخزون والزبائن. "
+    "ar": "دورك كاشير، فبقدر أساعدك بلوحة التحكم والمبيعات والأصناف والزبائن. "
           "لأي إشي تاني اسأل المالك أو المدير.",
 }
 OFF_TOPIC = {
@@ -103,23 +85,19 @@ OFF_TOPIC = {
 }
 HELP = {
     "en": "**Quick commands**\n\n| Command | What it does |\n|---|---|\n"
-          "| `/goto screen` | Open a screen: dashboard, sales, products, stock, customers |\n| `/help` | This list |\n\n"
+          "| `/goto screen` | Open a screen: dashboard, sales, products, customers, notifications, language |\n| `/help` | This list |\n\n"
           "Or just ask: *What sold the most this week?*",
     "ar": "**أوامر سريعة**\n\n| الأمر | شو بيعمل |\n|---|---|\n"
-          "| `/goto شاشة` | افتح شاشة: الرئيسية، المبيعات، الأصناف، المخزون، الزبائن |\n| `/help` | هالقائمة |\n\n"
+          "| `/goto شاشة` | افتح شاشة: الرئيسية، المبيعات، الأصناف، الزبائن، الإشعارات، اللغة |\n| `/help` | هالقائمة |\n\n"
           "وبتقدر تسألني بأي لهجة: *شو أكثر صنف انباع هالأسبوع؟*",
 }
 
-# Written into every answer IDRAK AI gives a cashier. Somebody who was a manager
-# last month keeps their old chats, and those may hold any figure at all: as a
-# cashier they get back only the chats whose every answer carries this.
 MARK = {"type": "role", "role": "cashier"}
 OWN_CHATS = """not exists (select 1 from chat_messages old where old.session_id=s.id and old.role='assistant'
                and not coalesce(old.events, '[]'::jsonb) @> '[{"type":"role","role":"cashier"}]'::jsonb)"""
 
 
 def is_limited(role: str) -> bool:
-    """A role nobody has heard of is limited too."""
     return ROLE_RANK.get(role, 0) < ROLE_RANK[PERMISSIONS["view_finance"]]
 
 

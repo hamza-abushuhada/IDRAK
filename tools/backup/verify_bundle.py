@@ -1,6 +1,3 @@
-"""Prove the pre-migration bundle restores: decrypt it, rebuild the schema and
-every chunk into a fresh local database, then compare each table's restored row
-count with what was copied, and re-read each chunk back out and checksum it."""
 import asyncio, ctypes, datetime, hashlib, io, json, subprocess, sys, zipfile
 from pathlib import Path
 import asyncpg
@@ -10,7 +7,7 @@ BACKUP = Path(sys.argv[1])
 CONTAINER = 'idrak-staging-review-pg17'
 DB = 'idrak_premig_verify_' + datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dt%H%M%Sz')
 sys.path.insert(0, r'C:/Users/ayman/OneDrive/Documents/ChatGPT/idrak-new/.diagnostics')
-from staging_checks import BASE          # local throwaway container only
+from staging_checks import BASE
 
 class Blob(ctypes.Structure):
     _fields_ = [('size', ctypes.c_ulong), ('data', ctypes.POINTER(ctypes.c_ubyte))]

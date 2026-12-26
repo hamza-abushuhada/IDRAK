@@ -1,22 +1,7 @@
-"""Ten reports, four ways to read them — and all four must say the same thing.
-
-These run with no database: `samples.synthetic_business()` stands in for the
-query layer, so the REAL builders, the REAL filter resolution and the REAL PDF,
-workbook and CSV renderers run end to end over invented rows.
-
-What that proves is the part the figures cannot vary: that every report builds
-and renders in both languages, that a workbook carries numbers as numbers, that
-a CSV cannot smuggle a formula into someone's Excel, and above all that the
-value in a file is the value on the screen. Whether the FIGURES are right is a
-question about SQL, and it is answered in `test_reports_integration.py`
-against a real PostgreSQL.
-"""
-
 from __future__ import annotations
 
 import asyncio
 import csv
-import datetime as dt
 import io
 import unittest
 import zipfile
@@ -46,7 +31,6 @@ def all_docs() -> dict[str, D.Document]:
 
 
 def cells(doc: D.Document):
-    """Every table cell in the document, as (table title, column, raw, formatted)."""
     for s in doc.sections:
         if not s.table:
             continue
@@ -68,7 +52,6 @@ class Catalogue(unittest.TestCase):
             self.assertTrue(card["icon"], s.id)
 
     def test_snapshot_reports_do_not_claim_to_be_period_scoped(self):
-        """Stock on hand and leak estimates are "now", not "the last 30 days"."""
         snapshots = {s.id for s in REG.SPECS if not s.period_scoped}
         self.assertEqual(snapshots, {"inventory", "money_leaks"})
 
@@ -108,7 +91,6 @@ class EveryReportBuilds(unittest.TestCase):
                 self.assertTrue(doc.sections, rid)
 
     def test_every_label_in_a_document_is_bilingual(self):
-        """One missing Arabic string is a page that silently falls back to English."""
         for rid, doc in self.docs.items():
             with self.subTest(rid):
                 for k in doc.kpis:
@@ -119,7 +101,6 @@ class EveryReportBuilds(unittest.TestCase):
                         self.assertTrue(c.label["ar"].strip(), f"{rid}: column {c.key}")
 
     def test_an_unavailable_indicator_shows_a_reason_and_never_a_zero(self):
-        """The spec's rule, enforced structurally: no invented value."""
         seen = 0
         for rid, doc in self.docs.items():
             for k in doc.kpis:
@@ -147,13 +128,11 @@ class EveryReportBuilds(unittest.TestCase):
         self.assertIn("tied_up", keys)
         self.assertIn("measured", keys)
         self.assertNotEqual(keys["tied_up"].value, keys["measured"].value)
-        # The disabled shrinkage estimate must not reappear under any name.
         text = (" ".join(p["en"].lower() for p in doc.summary)
                 + " ".join(k.label["en"].lower() for k in doc.kpis))
         self.assertNotIn("shrinkage", text)
 
     def test_finding_tables_name_their_rows_and_their_branch_in_both_languages(self):
-        """An employee or a supplier is not a "Product", and an Arabic table does not name branches in English."""
         from app.services.reports import builders as B
         row = {"name": "Omar", "name_ar": "عمر", "branch": "Khalda", "branch_ar": "خلدا", "pct": 9.0}
         for kind, head in {"cashier_anomaly": "Employee", "supplier_price": "Supplier", "stockout": "Product"}.items():
@@ -177,11 +156,6 @@ class EveryReportBuilds(unittest.TestCase):
         self.assertTrue({"known", "anon_share"} <= keys, keys)
 
     def test_channel_rows_add_back_up_to_net_sales(self):
-        """Every counted sale sits in exactly one channel and in exactly one source.
-
-        The report tells the reader so in a note, and the shares are computed
-        against that total, so the arithmetic has to hold.
-        """
         doc = self.docs["sales_channels"]
         net = next(k.value for k in doc.kpis if k.key == "net_sales")
         for key in ("channels", "sources"):
@@ -201,7 +175,6 @@ class EveryReportBuilds(unittest.TestCase):
                         self.assertGreaterEqual(k.value, 0.0)
 
     def test_a_table_page_declares_its_own_size(self):
-        """The screen pages; a file does not. Both have to say which they are."""
         paged = [s.table for d in self.docs.values() for s in d.sections
                  if s.table and s.table.page_size]
         self.assertTrue(paged)
@@ -217,7 +190,6 @@ class Formatting(unittest.TestCase):
                 self.assertEqual(D.fmt_value(None, fmt, loc), "—", f"{fmt}/{loc}")
 
     def test_a_real_zero_still_prints_as_zero(self):
-        """A branch that sold nothing sold zero — that is a fact, not a gap."""
         self.assertIn("0", D.fmt_value(0, "money", "en"))
         self.assertEqual(D.fmt_value(0, "int", "en"), "0")
 
@@ -227,9 +199,7 @@ class Formatting(unittest.TestCase):
         self.assertEqual(D.money_decimals(18420.0), 0)
 
     def test_a_margin_is_printed_without_a_plus_sign(self):
-        """A 23% margin is a level, not a change: only deltas carry a sign."""
         self.assertEqual(D.fmt_value(23.6, "pct", "en"), "23.6%")
-        # A real minus sign (U+2212), not a hyphen: it lines up with digits.
         self.assertEqual(D.fmt_value(-4.2, "pct", "en"), "\u22124.2%")
 
     def test_the_currency_is_named_in_both_languages(self):
@@ -264,7 +234,6 @@ class Exports(unittest.TestCase):
                     self.assertGreater(len(blob), 8000, "suspiciously empty PDF")
 
     def test_no_indicator_text_runs_out_of_its_box(self):
-        """A long note used to print on one line, across the box beside it."""
         cell = render_pdf.ReportPDF.cell
         wide = []
 
@@ -285,7 +254,7 @@ class Exports(unittest.TestCase):
         section = next(s for s in self.docs["money_leaks"].sections
                        if s.table and s.table.rows and not (s.note or s.chart or s.findings))
         for loc in LOCALES:
-            for room in range(12, 60, 4):          # whatever is left of the page
+            for room in range(12, 60, 4):
                 pdf = render_pdf.ReportPDF(self.docs["money_leaks"], loc)
                 pdf.add_page()
                 pdf.set_y(render_pdf.A4_H - 20 - room)
@@ -297,7 +266,6 @@ class Exports(unittest.TestCase):
                 self.assertEqual(seen[0], seen[1], f"{loc}, {room} mm left")
 
     def test_a_pdf_numbers_its_pages_rather_than_printing_the_alias(self):
-        """fpdf's {nb} alias cannot survive text shaping, so we count pages ourselves."""
         for loc in LOCALES:
             blob = render_pdf.to_pdf(self.docs["business_overview"], loc)
             self.assertNotIn(b"{nb}", blob)
@@ -345,12 +313,11 @@ class Exports(unittest.TestCase):
                 with self.subTest(f"{rid}/{loc}"):
                     blob = render_sheets.to_csv(doc, loc)
                     self.assertTrue(blob.startswith(b"\xef\xbb\xbf"), "missing UTF-8 BOM")
-                    blob.decode("utf-8")       # raises if we wrote anything else
+                    blob.decode("utf-8")
         ar = render_sheets.to_csv(self.docs["customers"], "ar").decode("utf-8-sig")
         self.assertRegex(ar, r"[\u0600-\u06FF]")
 
     def test_the_comparison_is_numbers_in_a_spreadsheet_and_to_the_fils(self):
-        """It was written as the screen words it: "JD 116.6", which cannot be summed and drops two decimals."""
         from openpyxl import load_workbook
         doc = build("sales_performance")
         want = {pick["label"]["en"]: pick for s in doc.sections if s.key == "comparison" for pick in s.table.rows}
@@ -399,7 +366,6 @@ class Exports(unittest.TestCase):
             self.assertEqual(render_sheets.csv_safe(ordinary), ordinary)
 
     def test_a_negative_number_is_still_a_number_in_the_csv(self):
-        """Escaping a leading minus would turn −12.4% into text; numbers pass through."""
         self.assertEqual(render_sheets.csv_safe(-12.4), "-12.4")
         self.assertEqual(render_sheets.csv_safe(-0.0), "-0.0")
 
@@ -412,20 +378,12 @@ class Exports(unittest.TestCase):
         self.assertIn(period["label"]["en"], text)
 
     def test_the_file_says_the_same_as_the_screen(self):
-        """The claim the whole centre rests on, checked value by value.
-
-        Every detail-table cell the API would hand the web app has to appear in
-        the CSV the API builds from the same document. One builder, four
-        renderers, nothing recomputed anywhere.
-        """
         for rid, doc in self.docs.items():
             with self.subTest(rid):
                 text = render_sheets.to_csv(doc, "en").decode("utf-8-sig")
                 rows = {tuple(r) for r in csv.reader(io.StringIO(text))}
                 flat = {c for row in rows for c in row}
                 checked = 0
-                # A row that mixes kinds of figure is worded on screen and a number in
-                # the file: worded the same way, that number has to be the screen's.
                 for row in (r for sec in doc.sections if sec.table for r in sec.table.rows if "format" in r):
                     for key in ("current", "previous"):
                         exact = D.raw_value(row[f"{key}_value"], row["format"])
@@ -438,7 +396,6 @@ class Exports(unittest.TestCase):
                         else raw.get("en", "")
                     if shown in ("—", ""):
                         continue
-                    # To the fils, the way the money is stored; not a division's leftovers.
                     expected = D.raw_value(raw, col.fmt) if isinstance(raw, (int, float)) else shown
                     self.assertIn(str(expected) if not isinstance(raw, dict) else shown, flat,
                                   f"{rid}: {col.key}={shown!r} is on screen but not in the file")
@@ -474,8 +431,6 @@ class Pagination(unittest.TestCase):
 
 
 class WithoutData(unittest.TestCase):
-    """A shop with nothing in it still gets a readable report, not a crash."""
-
     @classmethod
     def setUpClass(cls):
         cls.ctx = empty_business()
@@ -495,7 +450,6 @@ class WithoutData(unittest.TestCase):
                 render_sheets.to_csv(doc, "ar")
 
     def test_nothing_is_invented_to_fill_the_gap(self):
-        """With no rows behind it, a figure is either absent or an honest zero."""
         for rid, doc in self.docs.items():
             with self.subTest(rid):
                 for k in doc.kpis:

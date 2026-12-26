@@ -1,22 +1,15 @@
-// The one piece of browser state the redirect flow needs: what this tab asked
-// the Lab for, so the return can be matched to it (state check, CSRF) and sent
-// back to the server, which re-verifies intent + state against the signed-in
-// user and business. Tab-scoped (sessionStorage), short-lived, read once.
 const KEY = "idrak-connect-pending";
 const LOYVERSE_KEY = "idrak-loyverse-pending";
 const WOO_KEY = "idrak-woocommerce-pending";
 const FLASH = "idrak-connect-flash";
 
 export type Pending = { intent: string; state: string; org: string; user: string; expires_at: number;
-                        /** Months of history the owner chose before leaving (T2.4). */
                         import_months?: number;
-                        /** The WooCommerce store this tab asked to link (host[:port]), for the return check. */
                         store?: string;
-                        /** The language the owner started in: Loyverse always returns to one registered address. */
                         locale?: string };
 export type Flash = { name: string; ok: boolean };
 
-export type Provider = "lab" | "loyverse" | "woocommerce";
+type Provider = "lab" | "loyverse" | "woocommerce";
 
 function keyFor(provider: Provider) {
   return provider === "loyverse" ? LOYVERSE_KEY : provider === "woocommerce" ? WOO_KEY : KEY;
@@ -26,12 +19,6 @@ export function savePending(value: Pending, provider: Provider = "lab") {
   sessionStorage.setItem(keyFor(provider), JSON.stringify(value));
 }
 
-/**
- * Where to continue when the return page is in another language than the one the
- * owner started in, or null to stay. Loyverse accepts a single registered return
- * address (/ar/...), so an owner working in English came back to Arabic screens.
- * The pending request is only looked at here: takePending still consumes it once.
- */
 export function returnInOwnLanguage(provider: Provider, here: string, loc: { pathname: string; search: string; hash: string }): string | null {
   let started: unknown;
   try { started = JSON.parse(sessionStorage.getItem(keyFor(provider)) || "null")?.locale; } catch { return null; }
@@ -39,7 +26,6 @@ export function returnInOwnLanguage(provider: Provider, here: string, loc: { pat
   return `/${started}${loc.pathname.slice(here.length + 1)}${loc.search}${loc.hash}`;
 }
 
-/** Returns the pending request once and removes it, so a return can't be replayed. */
 export function takePending(provider: Provider = "lab"): Pending | null {
   const key = keyFor(provider);
   const raw = sessionStorage.getItem(key);
@@ -64,7 +50,6 @@ export function takeFlash(): Flash | null {
   try { return raw ? (JSON.parse(raw) as Flash) : null; } catch { return null; }
 }
 
-/** The callback's parameters arrive in the URL fragment: never sent to a server or written to logs. */
 export function readReturn(hash: string) {
   const p = new URLSearchParams(hash.replace(/^#/, ""));
   const code = p.get("code") || "", state = p.get("state") || "", error = p.get("error") || "";
@@ -77,9 +62,6 @@ export function readReturn(hash: string) {
 
 export type OAuthDiag = { query: string[]; fragment: string[]; code: { present: boolean; length: number; classes: string[] } };
 
-/** Raw query/fragment parsing: decodeURIComponent only, so a literal "+" in a code is
- *  never turned into a space (URLSearchParams would). No format is assumed for the
- *  vendor's authorization code beyond sane bounds; the server-side exchange decides. */
 export function readOAuthReturn(search: string, hash: string) {
   const parse = (s: string) => {
     const out = new Map<string, string>();

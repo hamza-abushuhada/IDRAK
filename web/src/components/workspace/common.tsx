@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useRouter } from "@/lib/router";
@@ -44,24 +44,24 @@ export function useQueryParams() {
   return { get, set };
 }
 
-export function qs(params: Record<string, string | number | null | undefined>) {
-  const n = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) if (v !== null && v !== undefined && v !== "") n.set(k, String(v));
-  const s = n.toString();
-  return s ? `?${s}` : "";
-}
-
-export function SearchBox({ value, onChange, placeholder, id, className }: { value: string; onChange: (v: string) => void; placeholder: string; id?: string; className?: string }) {
+export function SearchBox({ value, onChange, placeholder, id, className, autoFocus }: { value: string; onChange: (v: string) => void; placeholder: string; id?: string; className?: string; autoFocus?: boolean }) {
+  const tx = useTx();
+  const input = useRef<HTMLInputElement>(null);
   return (
-    <div data-basira={id} className={clsx("relative w-full sm:w-72", className)}>
-      <Search size={15} className="pointer-events-none absolute start-3 top-1/2 -translate-y-1/2 text-ink-3" />
-      <input
-        type="search"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        className="h-10 w-full rounded-lg border border-line bg-paper ps-9 pe-3 text-sm text-ink outline-none placeholder:text-ink-3 focus:border-terra/60 focus:ring-2 focus:ring-terra/15"
-      />
+    <div data-basira={id} role="search"
+      className={clsx("group flex h-[52px] w-full items-center gap-3 rounded-2xl border border-line bg-[#FFFCF7] ps-2 pe-2 shadow-[0_1px_2px_rgba(43,33,27,.04)] transition-[border-color,box-shadow] duration-200 hover:border-sand-2 focus-within:border-terra/50 focus-within:shadow-[0_0_0_4px_rgba(194,89,58,.12)]", className)}>
+      <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-sand/70 text-ink-3 transition-colors duration-200 group-focus-within:bg-terra-soft group-focus-within:text-terra-2">
+        <Search size={17} aria-hidden />
+      </span>
+      <input ref={input} type="search" autoFocus={autoFocus} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} aria-label={placeholder}
+        onKeyDown={(e) => { if (e.key === "Escape" && value) { e.preventDefault(); onChange(""); } }}
+        className="h-full min-w-0 flex-1 bg-transparent text-[15px] text-ink outline-none placeholder:text-ink-3 [&::-webkit-search-cancel-button]:hidden" />
+      {value && (
+        <button type="button" onClick={() => { onChange(""); input.current?.focus(); }} aria-label={tx("Clear search", "امسح البحث")}
+          className="idrak-pop grid size-9 shrink-0 place-items-center rounded-xl text-ink-3 outline-none hover:bg-sand hover:text-ink focus-visible:bg-sand">
+          <X size={16} />
+        </button>
+      )}
     </div>
   );
 }
@@ -148,9 +148,7 @@ export const PAYMENTS = [
   { v: "cliq", en: "CliQ", ar: "كليك" },
   { v: "wallet", en: "Wallet", ar: "محفظة" },
   { v: "online", en: "Online", ar: "أونلاين" },
-  // A sale whose payment method was missing or unknown in the file (kept, not dropped).
   { v: "other", en: "Not recorded", ar: "غير مسجّلة" },
-  // Stated by a connected till: one receipt paid in two ways, a cheque, or no payment at all.
   { v: "mixed", en: "Split payment", ar: "أكثر من طريقة" },
   { v: "check", en: "Cheque", ar: "شيك" },
   { v: "unspecified", en: "Not stated", ar: "غير محدّدة" },

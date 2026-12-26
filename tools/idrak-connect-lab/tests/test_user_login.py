@@ -1,5 +1,3 @@
-"""Independent POS accounts: email/password login, invites, owner/cashier roles,
-throttling, logout revocation and shop isolation. Temporary SQLite only."""
 import base64
 import hashlib
 import hmac
@@ -79,7 +77,6 @@ class UserLoginTests(unittest.TestCase):
         c = client or self.client()
         return c, c.post('/auth/login', json={'email': email, 'password': password}, headers=self.O)
 
-    # ---------------------------------------------------------------
     def test_activation_sets_hashed_password_and_secure_session(self):
         token = self.invite(self.a, 'Owner-A@Example.org')
         info = self.client().post('/auth/invite', json={'token': token}, headers=self.O).json()
@@ -147,7 +144,6 @@ class UserLoginTests(unittest.TestCase):
             res = cashier.get(page, follow_redirects=False)
             self.assertEqual((res.status_code, res.headers.get('location')), (303, '/pos'), page)
         self.assertEqual(cashier.get('/pos').status_code, 200)
-        # Owner removes the cashier: the existing cashier session stops working at once.
         cid = next(m['user_id'] for m in owner.get('/api/team').json()['members'] if m['role'] == 'cashier')
         self.assertEqual(owner.post('/api/team/remove', json={'user_id': cid}, headers=self.O).status_code, 200)
         self.assertEqual(cashier.get('/api/products').status_code, 401)
@@ -156,7 +152,6 @@ class UserLoginTests(unittest.TestCase):
         owner = self.owner(self.a)
         self.assertEqual(owner.get('/api/orders', headers={'X-Lab-Shop': self.b['shop_id']}).status_code, 403)
         self.assertEqual(owner.post('/auth/switch-shop', json={'shop_id': self.b['shop_id']}, headers=self.O).status_code, 401)
-        # Same owner invited to shop B: an invite never resets an existing password.
         token_b = self.invite(self.b, 'owner-a@example.org')
         self.assertTrue(self.client().post('/auth/invite', json={'token': token_b}, headers=self.O).json()['has_account'])
         _, wrong = self.activate(token_b, 'not-my-password-1')
@@ -206,7 +201,6 @@ class UserLoginTests(unittest.TestCase):
         return owner, c
 
     def test_no_owner_markup_sent_to_cashier(self):
-        """No authorization UI flash: the role is decided in the HTML the server sends."""
         owner, cashier = self.cashier()
         html = cashier.get('/pos').text
         self.assertIn('data-role="cashier"', html)
@@ -248,7 +242,6 @@ class UserLoginTests(unittest.TestCase):
             self.assertEqual(c.post(path, json=body, headers=self.O).status_code, 403, path)
         for page in ('/', '/operator', '/shop', '/admin', '/simulator', '/simulator/'):
             self.assertEqual(c.get(page, follow_redirects=False).headers.get('location'), '/pos', page)
-        # Still allowed: selling and reading its own shop's products and orders.
         self.assertEqual(c.post('/api/pos/sales', json={'items': [{'sku': 'BRG-001', 'quantity': 1}], 'payment_method': 'cash'}, headers=self.O).status_code, 200)
         self.assertEqual(len(c.get('/api/orders').json()['orders']), 1)
 

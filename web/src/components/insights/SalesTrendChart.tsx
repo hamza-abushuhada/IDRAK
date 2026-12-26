@@ -6,7 +6,7 @@ import { date, jd, num } from "@/lib/format";
 import Chart, { PALETTE, axisStyle } from "@/components/app/Chart";
 import type { Dashboard } from "./types";
 
-export default function SalesTrendChart({ series, height = 280, animation = true, profit = true }: { series: Dashboard["series"]; height?: number; animation?: boolean; profit?: boolean }) {
+export default function SalesTrendChart({ series, height = 280, animation = true, profit = true }: { series: Dashboard["series"]; height?: number | string; animation?: boolean; profit?: boolean }) {
   const tx = useTx();
   const locale = useLocale();
   const option = useMemo<EChartsCoreOption>(() => {

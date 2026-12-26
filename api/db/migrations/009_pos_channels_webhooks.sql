@@ -1,19 +1,6 @@
--- IDRAK Connect — قنوات البيع الموحّدة + استقبال webhook الموقّع + موصّلات المختبر.
---
--- (أ) sales.channel: قناة كل فاتورة (in_store / online / other) لتوحيد تحليلات
---     القنوات داخل تقارير إدراك الحالية دون لوحة منفصلة ودون ازدواج — كل فاتورة
---     تنتمي لقناة واحدة فمجموع القنوات = الإجمالي.
--- (ب) pos_webhook_deliveries: حماية إعادة التشغيل/التكرار على مستوى النقل —
---     نفس event_id لا يُعالَج مرّتين عبر webhook.
--- (ج) بذر موصّلَي المختبر lab_pos / lab_web (منفّذان، للتجربة المحلية).
---
--- idempotent (if exists/if not exists)، نفس أعراف 001–008. لا يُنفَّذ على الإنتاج.
-
--- (أ) قناة البيع على الفاتورة.
 alter table sales add column if not exists channel text;
 create index if not exists sales_channel_idx on sales(org_id, channel) where channel is not null;
 
--- (ب) سجلّ تسليم الـ webhook: idempotency + replay protection على مستوى النقل.
 create table if not exists pos_webhook_deliveries (
   id uuid primary key default gen_random_uuid(),
   org_id uuid not null references organizations(id) on delete cascade,
@@ -26,8 +13,6 @@ alter table pos_webhook_deliveries enable row level security;
 revoke all on pos_webhook_deliveries from anon, authenticated;
 create index if not exists pos_webhook_deliveries_conn_idx on pos_webhook_deliveries(connection_id, received_at desc);
 
--- (ج) موصّلا المختبر: منفّذان فعلاً (يقرآن من demo_server.py المحلّي). مُعلَّمان
--- بوضوح كموصّلات تجربة، لا كأنظمة POS تجارية حقيقية مدعومة.
 insert into pos_providers (code, name, name_ar, category, status, is_implemented, capabilities, description, description_ar, sort) values
   ('lab_pos', 'IDRAK Lab — POS (test)', 'مختبر إدراك — كاشير (تجربة)', 'cloud_api', 'available', true,
      '{"initial_import": true, "incremental": true, "refunds": true, "inventory": true, "webhook": true}'::jsonb,

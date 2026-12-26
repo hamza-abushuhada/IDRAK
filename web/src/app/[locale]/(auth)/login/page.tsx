@@ -10,12 +10,6 @@ import { Button, Field, Input } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import GoogleButton, { OrDivider } from "@/components/GoogleButton";
 
-// الدخول التجريبي بنقرة واحدة. كلمة المرور تصل إلى المتصفّح بحكم التصميم،
-// فهذه الحسابات يجب أن تفتح مستأجرين تجريبيين ببيانات اصطناعية فقط —
-// ولا يجوز أن يحمل أيٌّ منها صلاحية is_super_admin.
-// حساب المؤسس أُزيل من هذه القائمة: كان يمنح وصولاً إلى /admin/overview
-// (كل المستأجرين + قائمة الانتظار + رسائل التواصل) بنقرة من أي زائر.
-// اضبط NEXT_PUBLIC_ENABLE_DEMO_LOGIN=0 لإخفاء الكتلة كلياً في الإنتاج.
 const DEMO_PASSWORD = process.env.NEXT_PUBLIC_DEMO_PASSWORD || "Idrak@Demo2026";
 const DEMO_ENABLED = process.env.NEXT_PUBLIC_ENABLE_DEMO_LOGIN !== "0";
 const DEMOS = [

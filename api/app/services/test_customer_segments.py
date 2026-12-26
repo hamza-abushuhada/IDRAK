@@ -1,8 +1,3 @@
-"""The customers screen says how many customers segments need, before there are any.
-
-Run from api/:  python -m unittest app.services.test_customer_segments
-"""
-
 import datetime as dt
 import unittest
 from unittest import mock

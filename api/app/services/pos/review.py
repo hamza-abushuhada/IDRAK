@@ -1,16 +1,3 @@
-"""What a person is asked to decide, in the terms they know it by.
-
-A record Connect cannot file safely is held back and reported, never guessed at.
-That was only half of the job: the shop saw "inventory · 28d1e6a4:…" and two
-buttons, neither of which answered the question, so the record stayed out for
-good. Here each question carries the item's own name, code and price, the
-products of the shop it is most likely to be, and an answer that settles it:
-this is that product, it is a new one, or leave it out.
-
-An answer is remembered under the source's own identifier for the item, so one
-choice settles every held record that names it, now and later.
-"""
-
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
@@ -23,11 +10,11 @@ from .identity import barcode
 
 LIMIT = 500
 SUGGESTIONS = 3
-LIKELY = 60            # below this a name is only a coincidence of letters
+LIKELY = 60
 
 
 class NotPossible(ValueError):
-    """The answer cannot be applied; the text is safe to show."""
+    pass
 
 
 def _dec(value) -> Decimal:
@@ -38,7 +25,6 @@ def _dec(value) -> Decimal:
 
 
 def item_of(event_type: str, body: dict, reference: str | None) -> dict | None:
-    """The product the source was talking about, read from the refused record."""
     if event_type in ("inventory", "product"):
         ref, extra = body.get("product") or {}, {
             "price": body.get("price"),
@@ -48,7 +34,7 @@ def item_of(event_type: str, body: dict, reference: str | None) -> dict | None:
         if reference:
             lines = [l for l in lines if (l.get("product") or {}).get("external_id") == reference]
         elif len(lines) != 1:
-            return None          # nothing says which of them it was
+            return None
         if not lines:
             return None
         ref, extra = lines[0].get("product") or {}, {
@@ -60,7 +46,6 @@ def item_of(event_type: str, body: dict, reference: str | None) -> dict | None:
 
 
 def suggest(item: dict, products: list[dict]) -> list[dict]:
-    """The shop's own products this could be, best first, each with why."""
     code, sku = barcode(item.get("barcode")), (item.get("sku") or "").strip().lower()
     out, seen = [], set()
 
@@ -118,9 +103,6 @@ async def questions(org_id: str, status: str = "open", limit: int = 100) -> list
            where k.org_id=$1 and k.status=$2 and p.removed_at is null
            order by k.created_at desc limit $3""", org_id, status, limit)
     if status == "open":
-        # A record can also fail without raising a question: a receipt whose parts
-        # do not add up to its own total. It held the connection at "delayed" and
-        # was named on no screen, so nobody could see it or set it aside.
         rows = list(rows) + list(await db.fetch(
             """select e.id, e.connection_id, p.display_name, p.provider_code, e.event_type,
                       e.external_id, 'record' as kind, null::text as reference_id, 'unreadable_record' as reason,
@@ -147,7 +129,6 @@ async def questions(org_id: str, status: str = "open", limit: int = 100) -> list
 
 
 async def waiting(org_id: str) -> int:
-    """How many answers are asked for: an item sold a hundred times is one question."""
     return await db.fetchval(
         """select count(*) from (
              select distinct k.connection_id, k.kind,
@@ -165,11 +146,6 @@ async def waiting(org_id: str) -> int:
 
 
 async def _lock_connection_of(c, org_id: str, question_id: str) -> None:
-    """Take the connection before the question, the order every sync takes them in.
-
-    Taken the other way round, an owner answering while the shop was being read
-    and the sync closing the same question each waited for the other.
-    """
     await c.fetchval(
         """select id from pos_connections where org_id=$1 and id in (
                select connection_id from pos_conflicts where id=$2 and org_id=$1
@@ -179,7 +155,6 @@ async def _lock_connection_of(c, org_id: str, question_id: str) -> None:
 
 async def match(org_id: str, user_id: str, conflict_id: str, *, product_id: str | None,
                 create: bool) -> dict:
-    """Record which product the source means, and close every question about it."""
     if bool(product_id) == bool(create):
         raise NotPossible("Choose a product or create a new one")
     async with db.transaction() as c:
@@ -197,8 +172,6 @@ async def match(org_id: str, user_id: str, conflict_id: str, *, product_id: str 
         body = (q["payload"] or {}).get("payload") or {}
         item = item_of(q["event_type"], body, q["reference_id"]) or {}
         if not reference:
-            # Without the source's identifier there is nothing to remember the
-            # answer under, and guessing by name is what IDRAK refuses to do.
             raise NotPossible("This item has no code of its own in the source, so it cannot be linked")
         if create:
             if not item.get("name"):
@@ -236,7 +209,6 @@ async def match(org_id: str, user_id: str, conflict_id: str, *, product_id: str 
 
 
 async def set_aside(org_id: str, user_id: str, question_id: str, note: str = "") -> bool:
-    """Leave this record out, and do not ask the same thing about it again."""
     async with db.transaction() as c:
         await _lock_connection_of(c, org_id, question_id)
         row = await c.fetchrow(
@@ -256,8 +228,6 @@ async def set_aside(org_id: str, user_id: str, question_id: str, note: str = "")
                                              sync_error_id,status,resolved_at)
                    values($1,$2,$3,$4,'record',$5,$6,'dismissed',now())""",
                 org_id, row["connection_id"], row["event_type"], row["external_id"], row["reason"], question_id)
-        # The error behind the question goes with it. Left open, it kept the
-        # connection at "update delayed" after the owner had already answered.
         await c.execute(
             """update pos_sync_errors set status='resolved', resolved_at=now()
                where org_id=$1 and connection_id=$2 and event_type=$3 and external_id=$4 and status='open'""",

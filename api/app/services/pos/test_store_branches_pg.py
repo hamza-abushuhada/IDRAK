@@ -1,10 +1,3 @@
-"""A connected store takes the branch the shop already named, or one of its own.
-
-A shop that listed Jubaiha, Khalda and Sweifieh while signing up and then connected
-its till was left with six branches: every store made a second one. These run the
-matching and the merge against a real database.
-"""
-
 import asyncio
 import datetime as dt
 import types
@@ -103,7 +96,7 @@ class AStoreFindsItsBranch(StoreBranchCase):
         async def connect(connection, store):
             adp = types.SimpleNamespace(fetch_stores=lambda: {store: "Khalda"})
             return await pipeline.refresh_stores(str(self.org), {"id": connection}, adp)
-        await asyncio.gather(*(self.pool.fetchval("select 1") for _ in range(4)))     # connections ready, so both start together
+        await asyncio.gather(*(self.pool.fetchval("select 1") for _ in range(4)))
         await asyncio.gather(connect(self.connection_id, "s1"), connect(other, "s2"))
         used = [b for r in await self.pool.fetch("select config from pos_connections where org_id=$1", self.org)
                 for b in r["config"]["branch_map"].values()]
@@ -111,7 +104,6 @@ class AStoreFindsItsBranch(StoreBranchCase):
         self.assertIn(khalda, used)
 
     async def test_a_store_already_linked_never_moves(self):
-        """What every connection live today looks like: its links stay exactly as they are."""
         first, copy = await self.branch("Khalda", "خلدا"), await self.branch("Khalda")
         await self.link({"s1": copy})
         adp = types.SimpleNamespace(fetch_stores=lambda: {"s1": "Khalda"})

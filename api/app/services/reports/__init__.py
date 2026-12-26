@@ -1,5 +1,3 @@
-"""The Reports Centre: one document per report, four ways of showing it."""
-
 from .builders import BUILDERS
 from .document import Document
 from .filters import Filters, resolve

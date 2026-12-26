@@ -1,14 +1,3 @@
-"""The repair for the rows the refund defects already wrote (migration 029).
-
-It corrects no figure by hand. It rewinds each affected connection's sales
-cursor to the floor its owner chose, so the fixed code re-reads that history
-from the store and the pipeline replaces the stored documents through its
-ordinary update path. What is tested here is the part a migration can get
-wrong: who it touches, what it remembers, and whether running it twice does
-anything the second time.
-"""
-
-import json
 import pathlib
 import uuid
 
@@ -30,7 +19,6 @@ class RepairCase(ConnectPostgresCase):
                              'delete from pos_repair_journal where migration=$1', NAME)
 
     async def a_shop(self, *, ref=None) -> str:
-        """A WooCommerce connection with a floor and a cursor that has moved on."""
         return await self.pool.fetchval(
             """insert into pos_connections(org_id, provider_code, account_ref, display_name,
                                            status, config, cursor)
@@ -86,8 +74,6 @@ class WhoItTouches(RepairCase):
         self.assertEqual((await self.cursor_of(shop))['updated_at_min'], '2026-11-22T22:28:48')
 
     async def test_a_healthy_shop_is_left_exactly_as_it_was(self):
-        """The repair has to be narrow, or it re-reads history for merchants who
-        never had the defect and spends their request budget doing it."""
         shop = await self.a_shop()
         await self.a_sale(shop, invoice='40', status='completed', subtotal='10.000')
         await self.a_sale(shop, invoice='40-R9', status='returned', subtotal='3.000')
@@ -98,9 +84,6 @@ class WhoItTouches(RepairCase):
             NAME, shop))
 
     async def test_a_loyverse_shop_is_never_touched(self):
-        """Loyverse has always normalised a refund with abs(); the defect was
-        WooCommerce's alone, and this must not disturb the provider that was
-        right."""
         await self.pool.execute(
             """update pos_connections set cursor='{"updated_at_min": "2026-12-22T23:58:57"}'::jsonb
                 where id=$1""", self.connection_id)
@@ -140,8 +123,6 @@ class WhatItRemembers(RepairCase):
         self.assertEqual(before['open_refund_errors'], 1)
 
     async def test_the_journal_is_enough_to_put_the_cursor_back(self):
-        """Reversible means reversible with what was written down, not with a
-        memory of what it used to be."""
         shop = await self.a_shop()
         await self.a_refused_refund(shop)
         await self.run_repair()
@@ -159,8 +140,6 @@ class RunningItTwice(RepairCase):
         shop = await self.a_shop()
         await self.a_refused_refund(shop)
         await self.run_repair()
-        # The shop re-reads, and its cursor walks forward again, as it would in
-        # ordinary use. A second run must not drag it back.
         await self.pool.execute(
             """update pos_connections set cursor = cursor || '{"updated_at_min": "2026-12-23T10:00:00"}'::jsonb
                 where id=$1""", shop)

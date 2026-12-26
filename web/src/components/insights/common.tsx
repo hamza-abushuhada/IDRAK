@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useRouter } from "@/lib/router";
 import clsx from "clsx";
@@ -42,15 +42,6 @@ export function oneOf<T extends string>(v: string, allowed: readonly T[], def: T
   return (allowed as readonly string[]).includes(v) ? (v as T) : def;
 }
 
-export function useDebounced<T>(value: T, ms = 350): T {
-  const [v, setV] = useState(value);
-  useEffect(() => {
-    const t = setTimeout(() => setV(value), ms);
-    return () => clearTimeout(t);
-  }, [value, ms]);
-  return v;
-}
-
 export function useOrgDetail() {
   return useApiQuery<OrgDetail>("/org", { staleTime: 5 * 60_000 });
 }
@@ -68,7 +59,7 @@ export function PageSkeleton({ stats = 4 }: { stats?: number }) {
   );
 }
 
-export function ChartSkeleton({ height = 260 }: { height?: number }) {
+export function ChartSkeleton({ height = 260 }: { height?: number | string }) {
   return <div className="animate-pulse rounded-md bg-sand/70" style={{ height }} />;
 }
 
@@ -77,23 +68,6 @@ export function SeverityBadge({ s }: { s: "high" | "medium" | "low" | string }) 
   if (s === "high") return <Badge tone="danger">{tx("High", "عالية")}</Badge>;
   if (s === "medium") return <Badge tone="saffron">{tx("Medium", "متوسطة")}</Badge>;
   return <Badge tone="neutral">{tx("Low", "منخفضة")}</Badge>;
-}
-
-export const JO_WEEK_ORDER = [6, 7, 1, 2, 3, 4, 5];
-export const DOW = {
-  en: { 1: "Mon", 2: "Tue", 3: "Wed", 4: "Thu", 5: "Fri", 6: "Sat", 7: "Sun" } as Record<number, string>,
-  ar: { 1: "الاثنين", 2: "الثلاثاء", 3: "الأربعاء", 4: "الخميس", 5: "الجمعة", 6: "السبت", 7: "الأحد" } as Record<number, string>,
-};
-export const isWeekend = (dow: number) => dow === 5 || dow === 6;
-
-export function paymentLabel(m: string, isAr: boolean) {
-  const map: Record<string, [string, string]> = {
-    cash: ["Cash", "كاش"], card: ["Card", "بطاقة"], cliq: ["CliQ", "كليك"], wallet: ["E-wallet", "محفظة إلكترونية"], credit: ["On account", "دين"],
-    online: ["Online", "أونلاين"], other: ["Not recorded", "غير مسجّلة"],
-    mixed: ["Split payment", "أكثر من طريقة"], check: ["Cheque", "شيك"], unspecified: ["Not stated", "غير محدّدة"],
-  };
-  const v = map[m];
-  return v ? (isAr ? v[1] : v[0]) : m;
 }
 
 export function RoleNotice({ min }: { min: "accountant" | "manager" }) {
@@ -107,35 +81,12 @@ export function RoleNotice({ min }: { min: "accountant" | "manager" }) {
   );
 }
 
-/** Opens a screen only to those the server will answer. The menu already leaves it out for everyone else. */
 export function RoleGate({ min, children }: { min: "accountant" | "manager"; children: React.ReactNode }) {
   const { can, loading, org } = useSession();
   if (loading || !org) return <PageSkeleton />;
   return can(min) ? <>{children}</> : <RoleNotice min={min} />;
 }
 
-export async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    try {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand("copy");
-      ta.remove();
-      return ok;
-    } catch {
-      return false;
-    }
-  }
-}
-
-/** Why there is no forecast yet, in days the merchant can count. */
 export function forecastGap(b: { history_days: number; selling_days: number; min_history_days: number; min_selling_days: number } | undefined,
   tx: (en: string, ar: string) => string) {
   if (!b || !b.history_days) return tx("No sales are recorded yet.", "لسّا ما في مبيعات مسجّلة.");

@@ -16,13 +16,11 @@ export default function InvitePage() {
   const tx = useTx();
   const router = useRouter();
   const [inv, setInv] = useState<Invitation | "none" | "unreachable" | undefined>(undefined);
-  // Who this browser is signed in as: null for nobody, undefined until it is known.
   const [account, setAccount] = useState<string | null | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   useEffect(() => {
     publicApi<Invitation>(`/invitations/${token}`).then(setInv)
       .catch((e) => setInv(e instanceof ApiError && e.status === 404 ? "none" : "unreachable"));
-    // Followed, not read once: the account can be signed out in another tab while this page is open.
     const { data } = supabase().auth.onAuthStateChange((_e, s) => setAccount(s?.user.email ?? null));
     return () => data.subscription.unsubscribe();
   }, [token]);

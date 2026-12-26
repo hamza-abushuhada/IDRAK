@@ -8,7 +8,6 @@ def rows(fn):
     with open(os.path.join(base,fn), encoding="utf-8-sig") as f:
         yield from csv.DictReader(f)
 
-# master costs from 02_products_stock.csv, keyed by product name (importer matches on name/barcode)
 master={}; mprice={}
 for r in rows("02_products_stock.csv"):
     nm=r["product"].strip()
@@ -44,7 +43,6 @@ for fn in sales:
         t=r["tax"].strip()
         if t: tax+=D(t)
 
-# returns
 rgross=Z; rcogs_hist=Z; rcogs_master=Z; rlines=0
 for r in rows("11_returns.csv"):
     q=D(r["quantity"].strip())

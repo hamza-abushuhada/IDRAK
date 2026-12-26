@@ -39,14 +39,6 @@ export function ArrowOut({ size = 16, className }: { size?: number; className?: 
   return <ArrowUpRight size={size} className={clsx("shrink-0 rtl:-scale-x-100", className)} aria-hidden />;
 }
 
-export function Rule({ className }: { className?: string }) {
-  return <hr className={clsx("border-0 border-t border-line", className)} />;
-}
-
-export function Ltr({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <bdi dir="ltr" className={className}>{children}</bdi>;
-}
-
 export function PageHeader({ kicker, title, sub, children, className }: { kicker: React.ReactNode; title: React.ReactNode; sub?: React.ReactNode; children?: React.ReactNode; className?: string }) {
   return (
     <header className={clsx("border-b border-line", className)}>

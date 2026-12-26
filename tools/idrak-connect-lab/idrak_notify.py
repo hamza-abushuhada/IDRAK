@@ -1,14 +1,3 @@
-"""Tell IDRAK that a PAIRED shop has new sales, so it can pull them right away.
-
-- Sent only for shops bound to an IDRAK organization (lab_bindings), only to the
-  single address in IDRAK_CONNECT_NOTIFY_URL (HTTPS, fixed path, no redirects).
-  Unset -> nothing is ever sent.
-- Carries no sales data: shop id, organization id, channel, time and a random
-  nonce, signed with the shop's own webhook secret (the same per-shop key IDRAK
-  received at pairing). IDRAK verifies it and pulls the events itself.
-- Never breaks a sale: failures are logged (status only) and the next sale or a
-  manual "Sync now" in IDRAK catches up from the saved cursor.
-"""
 import hashlib
 import hmac
 import json
@@ -24,24 +13,21 @@ import demo_server as lab
 
 log = logging.getLogger(__name__)
 PATH = '/integrations/lab/notify'
-TIMEOUT = 20            # approval-link (paired) notifications: unchanged behavior
-STORE_KEY_TIMEOUT = 5   # API-key notifications: at most 5 s, one attempt (catch-up covers misses)
+TIMEOUT = 20
+STORE_KEY_TIMEOUT = 5
 SIG_PREFIX = b'idrak-lab-notify:'
 
-# Per-request queue set by the web entrypoint: notifications are sent AFTER the response.
 import contextvars
 _DEFERRED: contextvars.ContextVar = contextvars.ContextVar('idrak_notify_deferred', default=None)
 
 
 def start_deferring():
-    """Called by the web entrypoint before handling a request; returns the queue to flush later."""
     queue = []
     _DEFERRED.set(queue)
     return queue
 
 
 def defer(shop, channel):
-    """Queue (shop, channel) when this request defers notifications; False = send now."""
     queue = _DEFERRED.get()
     if queue is None:
         return False
@@ -51,11 +37,10 @@ def defer(shop, channel):
 
 
 def flush(queue):
-    """Send queued notifications (runs after the response). Never raises."""
     for shop, channel in queue or []:
         try:
             notify(shop, channel)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.warning('IDRAK deferred notify error: %s', type(exc).__name__)
 
 
@@ -100,8 +85,6 @@ def store_key_signature(key_id, raw):
 
 
 def notify(shop, channel, opener=None):
-    """Best effort, never raises. Returns the HTTP status of the paired-shop signal (or None).
-    Online-store changes are also signalled to every API key of the shop that subscribed."""
     if channel == 'web':
         notify_store_keys(shop, opener)
     try:
@@ -111,28 +94,26 @@ def notify(shop, channel, opener=None):
         with lab.connect(lab.SOURCE_DB) as db:
             row = db.execute('SELECT org_id FROM lab_bindings WHERE shop_id=?', (shop,)).fetchone()
         if not row:
-            return None  # not linked to IDRAK
+            return None
         raw = body_for(shop, row['org_id'], channel)
         return _send(url, raw, signature(shop, raw), opener)
-    except Exception as exc:  # noqa: BLE001 - a sale must never fail because of IDRAK
+    except Exception as exc:
         log.warning('IDRAK notify error: %s', type(exc).__name__)
         return None
 
 
 def notify_store_keys(shop, opener=None):
-    """Signal 'this store changed' for each subscribed API key. No order data is sent;
-    IDRAK pulls the events with the key. Never raises."""
     statuses = []
     try:
         url = target()
         if not url:
             return statuses
-        url = url[:-len(PATH)] + STORE_KEY_PATH  # same verified IDRAK host, fixed path
+        url = url[:-len(PATH)] + STORE_KEY_PATH
         import api_keys
         for key_id in api_keys.subscribers(shop):
             raw = store_key_body(shop, key_id)
             statuses.append(_send(url, raw, store_key_signature(key_id, raw), opener, timeout=STORE_KEY_TIMEOUT, attempts=1))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.warning('IDRAK store notify error: %s', type(exc).__name__)
     return statuses
 
