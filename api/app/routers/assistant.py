@@ -47,18 +47,20 @@ async def chat(body: ChatIn, ctx: Ctx = Depends(org_ctx)):
     q: asyncio.Queue = asyncio.Queue()
 
     async def emit(e: dict):
-        await q.put(e)
+        if e.get("type") != "done":
+            await q.put(e)
 
     async def worker():
         try:
             await A.chat(ctx.org_id, ctx.user, ctx.role, body.message[:4000], body.session_id, body.locale, body.page, emit)
         except Exception as e:
             await q.put({"type": "error", "text": str(e)[:300]})
-            await q.put({"type": "done"})
         finally:
             # نحرّر الحجز بعد انتهاء الطلب (نجح أو فشل أو أُلغي)؛ التكلفة
-            # الفعلية بقيت مسجّلة على العدّاد عبر ai.track.
+            # الفعلية بقيت مسجّلة على العدّاد عبر ai.track. "done" تُرسل بعده:
+            # gen يلغي العامل عند وصولها، فكانت تقطع التحرير ويضيع الحجز.
             await _ai.budget_release(ctx.org_id)
+            await q.put({"type": "done"})
 
     task = asyncio.create_task(worker())
 
