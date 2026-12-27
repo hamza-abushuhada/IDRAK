@@ -54,10 +54,11 @@ async def connection(request: Request, ctx: Ctx = Depends(require("view_finance"
 
 
 class ConnectIn(BaseModel):
-    phone_number_id: str = Field(max_length=64)
-    waba_id: str = Field(max_length=64)
-    token: str = Field(max_length=1000)
-    app_secret: str = Field(max_length=128)
+    # Roomy on purpose: a token pasted in the wrong box gets W.connect's explanation, not a length error.
+    phone_number_id: str = Field(max_length=2000)
+    waba_id: str = Field(max_length=2000)
+    token: str = Field(max_length=2000)
+    app_secret: str = Field(max_length=2000)
 
 
 @router.post("/connection")
@@ -65,7 +66,7 @@ async def connect(body: ConnectIn, request: Request, ctx: Ctx = Depends(require(
     try:
         conn = await W.connect(ctx.org_id, ctx.user.id, **body.model_dump())
     except W.Problem as e:
-        raise HTTPException(422, e.detail) from None
+        raise HTTPException(422, {**e.detail, "fields": e.fields}) from None
     await db.audit(ctx.org_id, ctx.user.id, "whatsapp.connected", "whatsapp", conn["display_phone"], {"name": conn["verified_name"]})
     return {"available": True, "connection": _shown(conn, request, True)}
 

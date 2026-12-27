@@ -12,7 +12,8 @@ export const setOrgId = (id: string | null) => {
 };
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  /** `fields`: form box -> what is wrong with it, when the server can tell which box it is. */
+  constructor(public status: number, message: string, public fields: Record<string, string> = {}) { super(message); }
 }
 
 export function inPageLanguage(m: { en: string; ar: string }): string {
@@ -24,8 +25,13 @@ async function errorFromResponse(res: Response): Promise<ApiError> {
   if (res.status === 403) wasDenied();
   let msg: unknown = res.statusText;
   try { const j = await res.json(); msg = j.detail || msg; } catch {}
-  if (msg && typeof msg === "object" && "en" in msg && "ar" in msg) msg = inPageLanguage(msg as { en: string; ar: string });
-  return new ApiError(res.status, typeof msg === "string" ? msg : JSON.stringify(msg));
+  let fields: Record<string, string> = {};
+  if (msg && typeof msg === "object" && "en" in msg && "ar" in msg) {
+    const m = msg as { en: string; ar: string; fields?: Record<string, { en: string; ar: string }> };
+    fields = Object.fromEntries(Object.entries(m.fields ?? {}).map(([k, v]) => [k, inPageLanguage(v)]));
+    msg = inPageLanguage(m);
+  }
+  return new ApiError(res.status, typeof msg === "string" ? msg : JSON.stringify(msg), fields);
 }
 
 async function headers(extra?: HeadersInit, json = true): Promise<Headers> {

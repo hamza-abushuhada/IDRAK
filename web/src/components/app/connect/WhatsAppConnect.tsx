@@ -58,26 +58,33 @@ export default function WhatsAppConnect({ open, onOpenChange }: { open: boolean;
 function ConnectForm({ onDone }: { onDone: () => void }) {
   const tx = useTx();
   const [f, setF] = useState(EMPTY);
+  const [sent, setSent] = useState(EMPTY);
   const save = useApiMutation<typeof EMPTY, WhatsAppState>("POST", "/whatsapp/connection", {
     invalidate: ["/whatsapp"], errorTitle: tx("Couldn't connect", "ما زبط الربط"),
     onSuccess: () => { setF(EMPTY); onDone(); },
   });
-  const field = (k: keyof typeof EMPTY, label: string, hidden = false) => (
-    <Field label={label}><Input dir="ltr" type={hidden ? "password" : "text"} autoComplete="off" spellCheck={false} value={f[k]} onChange={(e) => setF((s) => ({ ...s, [k]: e.target.value }))} /></Field>
+  // An error belongs to the value that was sent: it goes away as soon as that box is edited.
+  const wrong = (k: keyof typeof EMPTY) => (f[k] === sent[k] ? save.error?.fields[k] : undefined);
+  // "new-password" keeps the browser from filling a saved login password in; it ignores "off" on password boxes.
+  const field = (k: keyof typeof EMPTY, label: string, { hidden = false, hint }: { hidden?: boolean; hint?: string } = {}) => (
+    <Field label={label} hint={hint} error={wrong(k)}>
+      <Input dir="ltr" name={`whatsapp_${k}`} aria-label={label} aria-invalid={!!wrong(k)} className={wrong(k) && "border-danger"} type={hidden ? "password" : "text"}
+        autoComplete={hidden ? "new-password" : "off"} spellCheck={false} value={f[k]} onChange={(e) => setF((s) => ({ ...s, [k]: e.target.value }))} />
+    </Field>
   );
   return (
-    <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save.mutate(f); }}>
+    <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); setSent(f); save.mutate(f); }}>
       <p className="text-[13.5px] leading-relaxed text-ink-2">
         {tx("You need a WhatsApp Business number on Meta's platform. Copy these four values from your Meta app: the first three are under WhatsApp → API Setup, the last under App settings → Basic.",
           "بتحتاج رقم واتساب أعمال على منصة Meta. انسخ هالأربع قيم من تطبيقك بـ Meta: أول ثلاثة من WhatsApp ← API Setup، والأخيرة من App settings ← Basic.")}
       </p>
       <a href="https://developers.facebook.com/apps" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-[13.5px] font-medium text-terra underline-offset-4 hover:underline">{tx("Open my Meta apps", "افتح تطبيقاتي بـ Meta")}<ExternalLink size={13} /></a>
       <div className="grid gap-4 sm:grid-cols-2">
-        {field("phone_number_id", tx("Phone number ID", "معرّف رقم الهاتف"))}
-        {field("waba_id", tx("WhatsApp Business account ID", "معرّف حساب واتساب للأعمال"))}
+        {field("phone_number_id", tx("Phone number ID", "معرّف رقم الهاتف"), { hint: tx("Not the phone number itself", "مش رقم التلفون نفسه") })}
+        {field("waba_id", tx("WhatsApp Business account ID", "معرّف حساب واتساب للأعمال"), { hint: tx("Digits only", "أرقام بس") })}
       </div>
-      {field("token", tx("Access token", "رمز الدخول"), true)}
-      {field("app_secret", tx("App secret", "سر التطبيق"), true)}
+      {field("token", tx("Access token", "رمز الدخول"), { hidden: true })}
+      {field("app_secret", tx("App secret", "سر التطبيق"), { hidden: true, hint: tx("32 characters", "32 خانة") })}
       <p className="text-[12.5px] text-ink-3">{tx("They are stored encrypted. Meta may charge you for messages you send.", "بتنحفظ مشفّرة. Meta ممكن تحاسبك على الرسائل اللي بتبعثها.")}</p>
       <Button type="submit" variant="olive" className="w-full" loading={save.isPending} disabled={Object.values(f).some((v) => !v.trim())}><WhatsAppIcon />{tx("Connect WhatsApp", "اربط واتساب")}</Button>
     </form>
