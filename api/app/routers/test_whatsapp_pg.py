@@ -258,6 +258,8 @@ class WritingFirst(Orders):
     async def test_their_reply_joins_that_order_and_opens_free_writing(self):
         o = await self.pasted()
         await self.first(o["id"], first=True)
+        # Meta gives times in whole seconds, so a reply in the same second would look older than what it answers.
+        await self.pool.execute("update whatsapp_messages set sent_at=sent_at - interval '1 minute' where direction='out'")
         with self.reads(is_order=False):
             await self.meta("تمام")
         after = await self.only()
