@@ -10,7 +10,7 @@ import { useSession, type Role } from "@/components/app/session";
 import { Badge, Button, Field, Input, Select } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import SettingsNav from "@/components/workspace/SettingsNav";
-import { RoleNote, ROLES, useRoleLabel } from "@/components/workspace/common";
+import { OwnerNote, ROLES, useRoleLabel } from "@/components/workspace/common";
 
 type Member = { id: string; role: Role; created_at: string; email: string; full_name: string | null };
 type Invite = { id: string; email: string; role: Role; status: string; created_at: string; expires_at: string };
@@ -22,8 +22,8 @@ export default function TeamPage() {
   const tx = useTx();
   const locale = useLocale();
   const roleLabel = useRoleLabel();
-  const { me, can } = useSession();
-  const owner = can("owner");
+  const { me, org, can } = useSession();
+  const owner = can("owner") && !org?.is_demo;
   const { data, error, refetch } = useApiQuery<TeamResp>("/team");
   const members = usePagedRows(data?.members);
   const invites = usePagedRows(data?.invites, { size: 10 });
@@ -161,7 +161,7 @@ function InviteForm({ owner }: { owner: boolean }) {
   return (
     <Section id="invite-form" title={tx("Invite someone", "ادعِ حدا")}>
       {!owner ? (
-        <RoleNote>{tx("Only the owner can invite people or change roles.", "بس المالك بيقدر يدعي ناس أو يغيّر الصلاحيات.")}</RoleNote>
+        <OwnerNote>{tx("Only the owner can invite people or change roles.", "بس المالك بيقدر يدعي ناس أو يغيّر الصلاحيات.")}</OwnerNote>
       ) : (
         <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (valid) invite.mutate({ email: email.trim(), role }); }}>
           <Field label={tx("Email", "الإيميل")}><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" dir="ltr" required /></Field>

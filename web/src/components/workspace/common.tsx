@@ -8,7 +8,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowLeft, ArrowRight, Search, X } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { Card, Skeleton } from "@/components/ui";
-import type { Role } from "@/components/app/session";
+import { useSession, type Role } from "@/components/app/session";
 
 export function useHref() {
   const locale = useLocale();
@@ -165,6 +165,13 @@ export const SEGMENT_TONE: Record<string, "olive" | "terra" | "saffron" | "dange
 
 export function RoleNote({ children }: { children: React.ReactNode }) {
   return <p className="rounded-lg border border-dashed border-sand-2 bg-paper-2 px-3 py-2 text-[12.5px] text-ink-2">{children}</p>;
+}
+
+/** Why an owner-only form is closed: the reason given, or that this is the demo business. */
+export function OwnerNote({ children }: { children: React.ReactNode }) {
+  const tx = useTx();
+  const { org } = useSession();
+  return <RoleNote>{org?.is_demo ? tx("This is the demo business. Its team and settings can't be changed.", "هاد المشروع التجريبي. ما بتقدر تغيّر فريقه أو إعداداته.") : children}</RoleNote>;
 }
 
 export function useScrollToHighlighted(tableId: string, active: unknown, ready: boolean) {

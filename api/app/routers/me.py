@@ -260,11 +260,16 @@ async def delete_branch(branch_id: str, ctx: Ctx = Depends(require("manage_org")
     return {"ok": True}
 
 
+INVITES_A_DAY = 30
+
+
 @router.get("/team")
 async def team(ctx: Ctx = Depends(require("view_finance"))):
     members = await db.fetch("""select m.id, m.role, m.created_at, u.email, p.full_name from memberships m join auth.users u on u.id=m.user_id
-                                left join profiles p on p.id=m.user_id where m.org_id=$1 order by m.created_at""", ctx.org_id)
-    invites = await db.fetch("select id,email,role,status,created_at,expires_at from invitations where org_id=$1 and status='pending' order by created_at desc", ctx.org_id)
+                                left join profiles p on p.id=m.user_id
+                                where m.org_id=$1 and (not $2 or u.email like '%.example.com') order by m.created_at""", ctx.org_id, ctx.demo)
+    invites = await db.fetch("""select id,email,role,status,created_at,expires_at from invitations
+                                where org_id=$1 and status='pending' and (not $2 or email like '%.example.com') order by created_at desc""", ctx.org_id, ctx.demo)
     return {"members": members, "invites": invites, "my_role": ctx.role}
 
 
@@ -277,17 +282,27 @@ class InviteIn(BaseModel):
 async def invite(i: InviteIn, ctx: Ctx = Depends(require("manage_team"))):
     if i.role not in ("owner", "manager", "accountant", "cashier"):
         raise HTTPException(422, "Bad role")
+    from .reports import recipients
+    to = recipients([i.email])[0]
     token = secrets.token_urlsafe(24)
-    await db.execute("insert into invitations(org_id,email,role,token,invited_by) values($1,$2,$3,$4,$5)", ctx.org_id, i.email.lower().strip(), i.role, token, ctx.user.id)
+    async with db.transaction() as c:
+        for whose in (ctx.org_id, ctx.user.id):
+            await c.execute("select pg_advisory_xact_lock(hashtextextended($1, 0))", f"invites:{whose}")
+        sent = await c.fetchval("""select count(*) from invitations
+                                   where (org_id=$1 or invited_by=$2) and created_at > now() - interval '1 day'""", ctx.org_id, ctx.user.id)
+        if sent >= INVITES_A_DAY:
+            raise HTTPException(429, {"en": "You reached today's limit for invitations. Try again tomorrow.", "ar": "وصلت حد الدعوات لليوم. جرّب بكرا."})
+        await c.execute("insert into invitations(org_id,email,role,token,invited_by) values($1,$2,$3,$4,$5)", ctx.org_id, to, i.role, token, ctx.user.id)
     org = await db.fetchrow("select name, name_ar, locale from organizations where id=$1", ctx.org_id)
     loc = org["locale"] or "ar"
     ar = loc == "ar"
     link = f"{settings.web_url}/{loc}/invite/{token}"
     roles_ar = {"owner": "مالك", "manager": "مدير", "accountant": "محاسب", "cashier": "كاشير"}
-    body = (f"<p>{html.escape(ctx.user.full_name or ctx.user.email)} " + (f"دعاك تنضم لـ <b>{html.escape(org['name_ar'] or org['name'])}</b> على إدراك كـ {roles_ar[i.role]}." if ar else
-            f"invited you to join <b>{html.escape(org['name'])}</b> on Idrak as {i.role}.") + "</p>")
-    res = await email.send(i.email, "دعوة للانضمام إلى إدراك" if ar else "You're invited to Idrak", email.layout("دعوة فريق" if ar else "Team invitation", body, loc, ("قبول الدعوة" if ar else "Accept invitation", link)))
-    await db.audit(ctx.org_id, ctx.user.id, "team.invited", "invitation", i.email, {"role": i.role, "email_ok": res.get("ok")})
+    inviter, shop = (html.escape(" ".join(n.split())[:60]) for n in (ctx.user.full_name or ctx.user.email, (org["name_ar"] if ar else None) or org["name"]))
+    body = (f"<p>{inviter} " + (f"دعاك تنضم لـ <b>{shop}</b> على إدراك كـ {roles_ar[i.role]}." if ar else
+            f"invited you to join <b>{shop}</b> on Idrak as {i.role}.") + "</p>")
+    res = await email.send(to, "دعوة للانضمام إلى إدراك" if ar else "You're invited to Idrak", email.layout("دعوة فريق" if ar else "Team invitation", body, loc, ("قبول الدعوة" if ar else "Accept invitation", link)))
+    await db.audit(ctx.org_id, ctx.user.id, "team.invited", "invitation", to, {"role": i.role, "email_ok": res.get("ok")})
     return {"ok": True, "link": link, "email": res}
 
 
@@ -315,7 +330,6 @@ async def accept_invite(token: str, user: User = Depends(current_user)):
         await c.execute("update invitations set status='accepted' where id=$1", inv["id"])
         await c.execute("""update invitations set status='revoked'
                            where org_id=$1 and status='pending' and lower(trim(email))=lower(trim($2))""", inv["org_id"], inv["email"])
-    db.cache_evict(("member", str(user.id), str(inv["org_id"])))
     await db.audit(inv["org_id"], user.id, "team.joined", "membership", user.id, {"role": inv["role"]})
     return {"org_id": inv["org_id"]}
 
@@ -342,7 +356,6 @@ async def change_role(membership_id: str, p: RolePatch, ctx: Ctx = Depends(requi
             if owners <= 1:
                 raise HTTPException(400, {"en": "Can't demote the last owner", "ar": "ما بصير تغيّر دور آخر مالك."})
         await c.execute("update memberships set role=$3 where id=$1 and org_id=$2", membership_id, ctx.org_id, p.role)
-    db.cache_evict(("member", str(target["user_id"]), ctx.org_id))
     await db.audit(ctx.org_id, ctx.user.id, "team.role_changed", "membership", membership_id,
                    {"member": await _email_of(target["user_id"]), "from": target["role"], "to": p.role})
     return {"ok": True}
@@ -366,7 +379,6 @@ async def remove_member(membership_id: str, ctx: Ctx = Depends(require("manage_t
         await c.execute(
             "delete from memberships where id=$1 and org_id=$2",
             membership_id, ctx.org_id)
-    db.cache_evict(("member", str(target["user_id"]), ctx.org_id))
     await db.audit(ctx.org_id, ctx.user.id, "team.removed", "membership", membership_id,
                    {"member": await _email_of(target["user_id"]), "role": target["role"]})
     return {"ok": True}
@@ -434,6 +446,9 @@ async def audit_log(q: str | None = None, action: str | None = None, offset: int
                 where a.org_id=$1 and not (
                     a.user_id is null and a.action='pos.sync' and a.details->>'trigger'='scheduled'
                     and not exists (select 1 from jsonb_each_text(a.details) d where d.key<>'skipped' and d.value ~ '^([1-9][0-9]*|true)$'))"""
+    if ctx.demo:  # strangers share this login: show nothing done by, or sent to, a real person
+        listed += r""" and (a.user_id is null or exists (select 1 from auth.users u where u.id=a.user_id and u.email like '%.example.com'))
+                and concat_ws(' ', a.entity_id, a.details::text) !~ '@(?![^@\s",]*\.example\.com)'"""
     where, args = "", [ctx.org_id]
     if action:
         args.append(action)
