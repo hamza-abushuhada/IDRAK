@@ -228,6 +228,15 @@ class SentOutside(Orders):
             self.assertEqual(await A.run_due(), 1)
         self.assertEqual((mail.await_count, chat.await_count), (2, 2))
 
+    async def test_an_alert_never_emails_a_made_up_demo_address(self):
+        await self.pool.execute("update auth.users set email='owner@shop.example.com' where id=$1", uuid.UUID(self.owner.id))
+        await self.pool.execute("""insert into alert_rules(org_id,name,metric,operator,threshold,channel,created_by)
+            values($1,'Slow day','revenue_below','<',100,'email',$2)""", self.shop, uuid.UUID(self.owner.id))
+        with patch.object(A.email, "send", AsyncMock(return_value={"ok": True})) as mail:
+            self.assertEqual(await A.run_due(), 1)
+        mail.assert_not_awaited()
+        self.assertEqual(await self.pool.fetchval("select count(*) from notifications where org_id=$1 and kind='alert'", self.shop), 1)
+
     async def test_a_report_link_opens_that_report_and_nothing_else(self):
         r = await self.call("POST", "/reports/share/sales_performance", json={"channel": "whatsapp", "locale": "en"})
         self.assertEqual(r.status_code, 200, r.text)

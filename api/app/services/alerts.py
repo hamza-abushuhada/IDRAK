@@ -49,7 +49,7 @@ async def _tell(org_id: str, rule: dict, locale: str) -> dict:
     now, limit = (reading(rule, rule[k], locale) for k in ("current", "threshold"))
     if "email" in ways:
         to = await db.fetchval("""select u.email from auth.users u join memberships m on m.user_id=u.id and m.org_id=$2
-                                  where u.id=$1 and m.role in ('accountant','manager','owner')""", rule["created_by"], org_id) if rule["created_by"] else None
+                                  where u.id=$1 and m.role in ('accountant','manager','owner') and u.email not like '%.example.com'""", rule["created_by"], org_id) if rule["created_by"] else None
         if to:
             res = await email.send(to, f"{'تنبيه إدراك' if ar else 'Idrak alert'}: {rule['name']}", email.layout(
                 html.escape(rule["name"]), f"<p>{'القيمة هلأ' if ar else 'Now'}: <b>{html.escape(now)}</b></p><p>{'الحد اللي حطيته' if ar else 'Your limit'}: {html.escape(limit)}</p>",

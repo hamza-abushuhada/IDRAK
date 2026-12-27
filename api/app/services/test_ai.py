@@ -120,5 +120,12 @@ class Json(Base):
         self.assertEqual(self.models(), [LITE, BACKUP])
 
 
+class AmountsTheModelReads(unittest.TestCase):
+    def test_thousands_cannot_be_read_as_fils(self):
+        from app.services.assistant import for_model
+        given = {"rows": [{"revenue": 25568.0, "profit": -22596.75, "price": 743.5, "units": 22.0, "receipts": 7924, "product": "Dates"}]}
+        self.assertEqual(json.dumps(for_model(given)), json.dumps({"rows": [{"revenue": 25568, "profit": -22597, "price": 743.5, "units": 22, "receipts": 7924, "product": "Dates"}]}))
+
+
 if __name__ == "__main__":
     unittest.main()

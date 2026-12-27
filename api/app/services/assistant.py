@@ -189,7 +189,7 @@ SCHEMA_DOC = """Read-only views/tables you can query (PostgreSQL). Row-level sec
 - v_purchases(po_number, ordered_at, received_at, status, supplier, branch, product, quantity, unit_cost, line_total)
 - branches(id, name, name_ar, city, area), employees(id, branch_id, full_name, full_name_ar, job_title, monthly_salary), customers(id, full_name, full_name_ar, phone, area, loyalty_points, first_seen),
   suppliers(id, name, name_ar, contact_name, phone, email, payment_terms_days), categories(id, name, name_ar), inventory_batches(branch_id, product_id, quantity, expiry_date), goals(branch_id, period_month, target)
-Rules: status='returned' rows are separate return documents; net sales = sum(total) of completed minus sum(total) of returned (void never counts). Say 'gross' when using completed only. Money is JOD with 3 decimals. Use sale_date for calendar days (Amman time).
+Rules: status='returned' rows are separate return documents; net sales = sum(total) of completed minus sum(total) of returned (void never counts). Say 'gross' when using completed only. Every money column is in dinars, not fils. Use sale_date for calendar days (Amman time).
 COST COVERAGE — a line whose unit_cost is 0 carries no cost at all: its gross_profit equals its revenue because nobody recorded what the goods cost, NOT because the sale was pure margin. Online sales from a platform that keeps no cost of goods are all like this. Whenever a profit, margin, COGS or 'most profitable' answer includes such lines, count them (e.g. `count(*) filter (where unit_cost = 0)`), state plainly that profit for that part is incomplete and overstated by whatever the goods cost, and do NOT present it as a finding, a ranking or a recommendation to act on. Sales, revenue, quantities and discounts are unaffected: use those freely when cost is missing."""
 
 SYSTEM = """You are **Idrak** (إدراك), the built-in AI analyst of the Idrak app for small businesses in Jordan.
@@ -204,7 +204,7 @@ STYLE — Reply in the user's language. If they write Arabic (any dialect), repl
 In Arabic the name إدراك is grammatically MASCULINE: when you describe yourself or mention Idrak in the third person use masculine forms
 (e.g. «إدراك بيحلّل», «إدراك لقى», «أنا متأكد»), never feminine ones.
 Be concise: lead with the answer and the key number, then 2–4 short bullets or a small markdown table, then one concrete recommendation.
-Money: "JD 1,234" in English, "1,234 د.أ" in Arabic (3 decimals only for unit prices). Use Western digits. Never invent numbers — get them with tools.
+Money: "JD 1,234" in English, "1,234 د.أ" in Arabic (3 decimals only for unit prices). Use Western digits. Tools return amounts in whole dinars, never in fils: 25568 is twenty-five thousand dinars. Copy amounts as they are and never divide or convert them. If one looks impossible, give it as it is and say it may come from a bad import. Never invent numbers — get them with tools.
 
 TOOLS — Use tools to get facts. Use only the columns listed below. Call tools, never write a tool call, JSON or SQL in the reply. Prefer get_kpis / list_money_leaks / forecast_product / reorder_suggestions; use query_business_data for anything custom.
 When the user asks where something is or how to do something in the app, call navigate_to with the right screen and then highlight the exact element,
@@ -248,6 +248,16 @@ CLASSIFIER_SCHEMA = {"type": "object", "properties": {"label": {"type": "string"
                      "required": ["label", "lang"], "additionalProperties": False}
 
 from .sql_guard import SqlRejected, validate as _validate_sql
+
+
+def for_model(v):
+    if isinstance(v, dict):
+        return {k: for_model(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [for_model(x) for x in v]
+    if isinstance(v, float) and (1000 <= abs(v) < float("inf") or v.is_integer()):
+        return round(v)
+    return v
 
 
 async def _sql(org_id: str, sql: str) -> dict:
@@ -588,7 +598,7 @@ async def chat(org_id: str, user, role: str, message: str, session_id: str | Non
                     log.exception("tool error")
                     res = {"error": str(e)[:200]}
             await emit_log({"type": "tool_end", "id": tid, "name": name, "summary": _summary(name, res, lang), "ok": "error" not in res})
-            answer = {"name": name, "response": {"result": json.loads(json.dumps(res, default=str))}}
+            answer = {"name": name, "response": {"result": for_model(json.loads(json.dumps(res, default=str)))}}
             results.append({"functionResponse": {**answer, "id": call["id"]} if call.get("id") else answer})
         msgs.append({"role": "user", "parts": results})
         if text_out and not text_out.endswith("\n"):
