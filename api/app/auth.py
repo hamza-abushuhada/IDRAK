@@ -19,6 +19,7 @@ PERMISSIONS = {
     "send_supplier_email": "manager",
     "manage_alerts": "manager",
     "manage_orders": "accountant",
+    "delete_orders": "manager",
     "send_invoices": "cashier",
     "manage_integrations": "manager",
     "manage_team": "owner",

@@ -323,6 +323,14 @@ async def move(order_id: UUID, body: MoveIn, ctx: Ctx = Depends(require("manage_
     return await _one(ctx, order_id)
 
 
+@router.delete("/orders/{order_id}")
+async def delete(order_id: UUID, ctx: Ctx = Depends(require("delete_orders"))):
+    if not await O.delete(ctx.org_id, order_id):
+        raise HTTPException(404, "Order not found")
+    await db.audit(ctx.org_id, ctx.user.id, "order.deleted", "whatsapp_order", str(order_id))
+    return {"ok": True}
+
+
 @router.post("/orders/{order_id}/read")
 async def read_again(order_id: UUID, ctx: Ctx = Depends(require("manage_orders"))):
     await _exists(ctx, order_id)

@@ -347,6 +347,59 @@ class Waiting(Orders):
         self.assertEqual(await told(), ["Answer Sara on WhatsApp before the 24 hours end"])
 
 
+class Deleting(Orders):
+    async def count(self, table, where="true"):
+        return await self.pool.fetchval(f"select count(*) from {table} where {where}")
+
+    async def test_everything_in_it_goes_and_nothing_else_does(self):
+        with self.reads(("x", self.tomato, 1, True)):
+            await self.meta("بندورة", phone="962790000001")
+            await self.meta("بندورة كمان", phone="962790000002")
+        gone, kept = [o["id"] for o in (await self.call("GET", "/whatsapp/orders")).json()["items"]]
+        message = await self.pool.fetchval("select id from whatsapp_messages where order_id=$1", uuid.UUID(gone))
+        await self.pool.execute("insert into whatsapp_files(org_id,order_id,message_id,name,kind,mime,data) values($1,$2,$3,'a.png','image','image/png','x')",
+                                uuid.UUID(str(self.shop)), uuid.UUID(gone), message)
+        r = await self.call("DELETE", f"/whatsapp/orders/{gone}")
+        self.assertEqual(r.json(), {"ok": True}, r.text)
+        for table in ("whatsapp_orders", "whatsapp_messages", "whatsapp_order_items", "notifications"):
+            self.assertEqual(await self.count(table), 1, table)
+        self.assertEqual(await self.count("whatsapp_files"), 0)
+        self.assertEqual((await self.only())["id"], kept)
+        for method in ("GET", "DELETE"):
+            self.assertEqual((await self.call(method, f"/whatsapp/orders/{gone}")).status_code, 404)
+        self.assertEqual(await self.count("audit_log", "action='order.deleted'"), 1)
+
+    async def test_the_sale_and_the_customer_stay(self):
+        with self.reads(("x", self.tomato, 1, True)):
+            await self.meta("بندورة")
+        o = await self.only()
+        await self.call("POST", f"/whatsapp/orders/{o['id']}/status", json={"status": "accepted"})
+        r = await self.call("POST", f"/whatsapp/orders/{o['id']}/sale", json={"branch_id": str(self.branch)})
+        self.assertEqual(r.status_code, 200, r.text)
+        before = [await self.count(t) for t in ("sales", "sale_items", "customers")]
+        self.assertEqual((await self.call("DELETE", f"/whatsapp/orders/{o['id']}")).status_code, 200)
+        self.assertEqual([await self.count(t) for t in ("sales", "sale_items", "customers")], before)
+        self.assertEqual(before[0], 1)
+
+    async def test_the_customer_can_write_again_after_it(self):
+        with self.reads(("x", self.tomato, 1, True)):
+            await self.meta("بندورة")
+            await self.call("DELETE", f"/whatsapp/orders/{(await self.only())['id']}")
+            await self.meta("بندورة كمان مرة")
+        self.assertEqual([m["body"] for m in (await self.only())["messages"]], ["بندورة كمان مرة"])
+
+    async def test_only_a_manager_of_this_business_deletes(self):
+        with self.reads(("x", self.tomato, 1, True)):
+            await self.meta("بندورة")
+        path = f"/whatsapp/orders/{(await self.only())['id']}"
+        for role in ("cashier", "accountant"):
+            self.who = await self.person(f"{role}@example.org", self.shop, role)
+            self.assertEqual((await self.call("DELETE", path)).status_code, 403, role)
+        self.who = await self.person("boss@example.org", self.other, "owner")
+        self.assertEqual((await self.http.delete(path, headers={"X-Org-Id": str(self.other)})).status_code, 404)
+        self.assertEqual(await self.count("whatsapp_orders"), 1)
+
+
 class WhoMay(Orders):
     async def test_only_meta_can_write_here(self):
         with self.reads(("x", self.tomato, 1, True)):
