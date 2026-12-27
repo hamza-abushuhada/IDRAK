@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from functools import lru_cache
+from uuid import UUID
 
 import jwt
 from fastapi import Depends, Header, HTTPException, Request
@@ -64,6 +65,7 @@ class Ctx:
     user: User
     org_id: str
     role: str
+    demo: bool = False
 
     def can(self, perm: str) -> bool:
         return ROLE_RANK[self.role] >= ROLE_RANK[PERMISSIONS[perm]]
@@ -93,21 +95,28 @@ async def current_user(request: Request, authorization: str | None = Header(defa
 async def org_ctx(user: User = Depends(current_user), x_org_id: str | None = Header(default=None)) -> Ctx:
     if not x_org_id:
         raise HTTPException(400, "Missing X-Org-Id header")
-    import re as _re
-    if not _re.fullmatch(r"[0-9a-fA-F-]{36}", x_org_id):
+    try:
+        org_id = str(UUID(x_org_id))
+    except ValueError:
         raise HTTPException(400, "Bad X-Org-Id")
-    m = db.cache_get(("member", user.id, x_org_id), 30) or await db.fetchrow("select role from memberships where org_id=$1 and user_id=$2", x_org_id, user.id)
-    if m is not None:
-        db.cache_set(("member", user.id, x_org_id), m)
+    # Read on every request, never cached: a copy kept by another server would let a removed member stay in.
+    m = await db.fetchrow("""select m.role, o.is_demo from memberships m join organizations o on o.id=m.org_id
+                             where m.org_id=$1 and m.user_id=$2""", org_id, user.id)
     if m is None:
         raise HTTPException(403, "You are not a member of this business")
-    return Ctx(user, x_org_id, m["role"])
+    return Ctx(user, org_id, m["role"], m["is_demo"])
+
+
+DEMO_LOCKED = {"manage_team", "manage_org"}
 
 
 def require(perm: str):
     async def dep(ctx: Ctx = Depends(org_ctx)) -> Ctx:
         if not ctx.can(perm):
             raise HTTPException(403, f"Your role ({ctx.role}) cannot do this")
+        if perm in DEMO_LOCKED and ctx.demo:
+            raise HTTPException(403, {"en": "This is the demo business. Its team and settings can't be changed.",
+                                      "ar": "هاد المشروع التجريبي. ما بتقدر تغيّر فريقه أو إعداداته."})
         return ctx
     return dep
 

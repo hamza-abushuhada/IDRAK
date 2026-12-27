@@ -12,7 +12,7 @@ import { useSession } from "@/components/app/session";
 import { Button, Field, Input, Select, Skeleton, Tabs } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import SettingsNav from "@/components/workspace/SettingsNav";
-import { RoleNote } from "@/components/workspace/common";
+import { OwnerNote } from "@/components/workspace/common";
 import { CITIES, INDUSTRIES, type OrgFull } from "@/components/workspace/org";
 
 type Form = { name: string; name_ar: string; industry: string; city: string; tax_number: string; locale: string };
@@ -37,7 +37,7 @@ function BusinessSettings() {
   const tx = useTx();
   const { data: org, error, refetch } = useApiQuery<OrgFull>("/org");
   const { can } = useSession();
-  const owner = can("owner");
+  const owner = can("owner") && !org?.is_demo;
 
   return (
     <div>
@@ -87,7 +87,7 @@ function BusinessForm({ org, owner }: { org: OrgFull; owner: boolean }) {
   return (
     <Section title={tx("Business details", "معلومات المشروع")}>
       <form onSubmit={submit} className="space-y-5">
-        {!owner && <RoleNote>{tx("Only the owner can change business settings. You can see them here.", "بس المالك بيقدر يغيّر إعدادات المشروع. بتقدر تشوفها هون.")}</RoleNote>}
+        {!owner && <OwnerNote>{tx("Only the owner can change business settings. You can see them here.", "بس المالك بيقدر يغيّر إعدادات المشروع. بتقدر تشوفها هون.")}</OwnerNote>}
         <div data-basira="org-name" className="grid gap-4 sm:grid-cols-2">
           <Field label={tx("Business name (English)", "اسم المشروع (إنجليزي)")}><Input value={f.name} onChange={up("name")} disabled={!owner} required dir="ltr" /></Field>
           <Field label={tx("Business name (Arabic)", "اسم المشروع (عربي)")}><Input value={f.name_ar} onChange={up("name_ar")} disabled={!owner} dir="rtl" /></Field>
@@ -317,7 +317,7 @@ function BranchesCard({ org, owner }: { org: OrgFull; owner: boolean }) {
           </div>
         </form>
       )}
-      {!owner && <div className="border-t border-line/60 px-5 py-3"><RoleNote>{tx("Only the owner can add branches.", "بس المالك بيقدر يضيف فروع.")}</RoleNote></div>}
+      {!owner && <div className="border-t border-line/60 px-5 py-3"><OwnerNote>{tx("Only the owner can add branches.", "بس المالك بيقدر يضيف فروع.")}</OwnerNote></div>}
     </Section>
   );
 }

@@ -1,3 +1,4 @@
+import asyncio
 import re
 import uuid
 from unittest.mock import AsyncMock, patch
@@ -211,3 +212,100 @@ class Team(Members):
             ("team.role_changed", {"member": "sara@example.org", "from": "cashier", "to": "manager"}),
             ("team.removed", {"member": "sara@example.org", "role": "manager"}),
             ("team.invite_revoked", {"member": "omar@example.org", "role": "cashier"})])
+
+    async def test_a_change_made_on_another_server_counts_on_the_next_request(self):
+        sara = await self.person("sara@example.org", self.shop, "manager")
+        for org in (self.shop, self.shop.upper()):
+            self.assertEqual((await self.ask("GET", "/audit", sara, org=org)).status_code, 200)
+        await self.pool.execute("update memberships set role='cashier' where user_id=$1", uuid.UUID(sara.id))
+        for org in (self.shop, self.shop.upper()):
+            self.assertEqual((await self.ask("GET", "/audit", sara, org=org)).status_code, 403)
+        await self.pool.execute("delete from memberships where user_id=$1", uuid.UUID(sara.id))
+        for org in (self.shop, self.shop.upper()):
+            self.assertEqual((await self.ask("GET", "/notifications", sara, org=org)).status_code, 403)
+        self.assertEqual((await self.ask("GET", "/notifications", sara, org="-" * 36)).status_code, 400)
+
+
+class InvitationEmails(Members):
+    async def try_invite(self, email, who=None, org=None):
+        return (await self.ask("POST", "/team/invite", who, org, json={"email": email, "role": "cashier"})).status_code
+
+    async def already_sent(self, n, org=None, by=None, ago="1 hour"):
+        await self.pool.execute("""insert into invitations(org_id,email,role,token,invited_by,created_at,status)
+                                   select $1,'x@example.org','cashier',gen_random_uuid()::text,$2,now()-$4::text::interval,'revoked' from generate_series(1,$3)""",
+                                uuid.UUID(org or self.shop), by and uuid.UUID(by.id), n, ago)
+
+    async def test_only_one_real_address_is_accepted(self):
+        for bad in ("", "  ", "not-an-email", "a@b", "a@example.org,b@example.org", "a@example.org b@example.org", "x" * 200 + "@example.org"):
+            self.assertEqual(await self.try_invite(bad), 422, bad)
+        self.mail.assert_not_awaited()
+        self.assertEqual(await self.pool.fetchval("select count(*) from invitations where org_id=$1", self.org), 0)
+
+    async def test_a_business_has_a_daily_limit_whoever_sends(self):
+        await self.already_sent(me.INVITES_A_DAY - 1)
+        self.assertEqual(await self.try_invite("last@example.org"), 200)
+        partner = await self.person("partner@example.org", self.shop, "owner")
+        self.assertEqual(await self.try_invite("over@example.org"), 429)
+        self.assertEqual(await self.try_invite("over@example.org", partner), 429)
+        self.assertEqual(self.mail.await_count, 1)
+
+    async def test_opening_more_businesses_does_not_raise_the_limit(self):
+        await self.already_sent(me.INVITES_A_DAY, org=self.other, by=self.owner)
+        self.assertEqual(await self.try_invite("over@example.org"), 429)
+        self.mail.assert_not_awaited()
+
+    async def test_yesterdays_invitations_do_not_count(self):
+        await self.already_sent(me.INVITES_A_DAY, by=self.owner, ago="25 hours")
+        self.assertEqual(await self.try_invite("new@example.org"), 200)
+
+    async def test_sending_many_at_once_does_not_slip_past_the_limit(self):
+        await self.already_sent(me.INVITES_A_DAY - 2)
+        codes = await asyncio.gather(*(self.try_invite(f"p{n}@example.org") for n in range(6)))
+        self.assertEqual(sorted(codes), [200, 200, 429, 429, 429, 429])
+
+    async def test_a_long_name_cannot_carry_a_message(self):
+        await self.pool.execute("update organizations set name=$2, name_ar=$2 where id=$1", self.org, "Shop " + "word " * 100 + "THE END")
+        self.owner.full_name = "Owner " + "word " * 100 + "THE END"
+        self.assertEqual(await self.try_invite("new@example.org"), 200)
+        body = self.mail.await_args.args[2]
+        self.assertIn("Owner word", body)
+        self.assertIn("Shop word", body)
+        self.assertNotIn("THE END", body)
+
+
+class DemoBusiness(Members):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await self.pool.execute("update organizations set is_demo=true, name='Demo shop' where id=$1", self.org)
+        self.owner = await self.person("owner@shop.example.com", self.shop, "owner")
+        self.visitor = await self.person("visitor@gmail.test", self.shop, "cashier")
+
+    async def test_no_real_person_is_shown(self):
+        for email in ("friend@gmail.test", "clerk@shop.example.com"):
+            await self.pool.execute("insert into invitations(org_id,email,role,token) values($1,$2,'cashier',$2)", self.org, email)
+        for who, action, about in ((self.owner, "seen.demo", "clerk@shop.example.com"), (self.owner, "hidden.sent", "friend@gmail.test"),
+                                   (self.owner, "hidden.mixed", "clerk@shop.example.com friend@gmail.test"), (self.visitor, "hidden.done", None),
+                                   (self.owner, "seen.plain", None)):
+            await self.pool.execute("insert into audit_log(org_id,user_id,action,details) values($1,$2,$3,$4)",
+                                    self.org, uuid.UUID(who.id), action, {"to": [about]} if about else {})
+        team, log = await self.ask("GET", "/team"), await self.ask("GET", "/audit")
+        self.assertEqual([m["email"] for m in team.json()["members"]], ["owner@shop.example.com"])
+        self.assertEqual([i["email"] for i in team.json()["invites"]], ["clerk@shop.example.com"])
+        self.assertEqual({i["action"] for i in log.json()["items"]}, {"seen.demo", "seen.plain"})
+        self.assertNotIn("gmail.test", team.text + log.text)
+
+    async def test_the_team_and_settings_cannot_be_changed(self):
+        seat = await self.pool.fetchval("select id from memberships where user_id=$1", uuid.UUID(self.visitor.id))
+        for method, path, body in (("POST", "/team/invite", {"email": "a@example.org", "role": "owner"}), ("PATCH", f"/team/{seat}", {"role": "owner"}),
+                                   ("DELETE", f"/team/{seat}", None), ("DELETE", f"/team/invites/{seat}", None), ("PATCH", "/org", {"name": "Mine now"}),
+                                   ("POST", "/org/branches", {"name": "B"}), ("DELETE", f"/org/branches/{self.branch}", None)):
+            r = await self.ask(method, path, json=body)
+            self.assertEqual(r.status_code, 403, (method, path))
+            self.assertIn("demo business", r.json()["detail"]["en"])
+        self.mail.assert_not_awaited()
+        self.assertEqual(await self.role_of(self.visitor), "cashier")
+        self.assertEqual(await self.pool.fetchval("select name from organizations where id=$1", self.org), "Demo shop")
+
+    async def test_a_real_business_still_sees_everybody(self):
+        await self.pool.execute("update organizations set is_demo=false where id=$1", self.org)
+        self.assertIn("visitor@gmail.test", (await self.ask("GET", "/team")).text)

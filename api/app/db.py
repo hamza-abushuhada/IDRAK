@@ -134,10 +134,6 @@ def cache_set(key, value):
     return value
 
 
-def cache_evict(key) -> None:
-    _cache.pop(key, None)
-
-
 def cache_clear(prefix=None):
     _versions.clear()
     for k in list(_cache):
