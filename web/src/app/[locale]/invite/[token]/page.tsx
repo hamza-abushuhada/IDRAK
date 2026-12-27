@@ -5,9 +5,9 @@ import { useEffect, useState } from "react";
 import { useLocale, useTx } from "@/i18n";
 import { supabase } from "@/lib/supabase";
 import { api, ApiError, publicApi, setOrgId } from "@/lib/api";
-import { type Invitation, inviteState, sameEmail } from "@/lib/invite";
+import { type Invitation, inviteState, mustChoosePassword, sameEmail } from "@/lib/invite";
 import { Logo } from "@/components/Logo";
-import { Button, Card, Spinner } from "@/components/ui";
+import { Button, Card, Field, Input, Spinner } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 
 export default function InvitePage() {
@@ -17,16 +17,28 @@ export default function InvitePage() {
   const router = useRouter();
   const [inv, setInv] = useState<Invitation | "none" | "unreachable" | undefined>(undefined);
   const [account, setAccount] = useState<string | null | undefined>(undefined);
+  const [choose, setChoose] = useState<boolean | undefined>(undefined);
+  const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   useEffect(() => {
     publicApi<Invitation>(`/invitations/${token}`).then(setInv)
       .catch((e) => setInv(e instanceof ApiError && e.status === 404 ? "none" : "unreachable"));
-    const { data } = supabase().auth.onAuthStateChange((_e, s) => setAccount(s?.user.email ?? null));
+    const { data } = supabase().auth.onAuthStateChange((_e, s) => {
+      setAccount(s?.user.email ?? null);
+      setChoose((was) => was ?? (s ? mustChoosePassword(s.access_token, s.user.app_metadata?.providers) : undefined));
+    });
     return () => data.subscription.unsubscribe();
   }, [token]);
-  async function accept() {
+  async function accept(e: React.FormEvent) {
+    e.preventDefault();
+    if (choose && password.length < 8) return toast(tx("At least 8 characters", "8 أحرف على الأقل"), undefined, "error");
     setLoading(true);
     try {
+      if (choose) {
+        const { error } = await supabase().auth.updateUser({ password });
+        if (error && error.code !== "same_password") throw error;
+        setChoose(false);
+      }
       const r = await api<{ org_id: string }>(`/invitations/${token}/accept`, { method: "POST" });
       setOrgId(r.org_id);
       router.replace(`/${locale}/app`);
@@ -67,7 +79,14 @@ export default function InvitePage() {
             : state === "expired" ? <p className="mt-6 text-sm text-ink-3">{tx("This invitation has expired. Ask the business for a new one.", "الدعوة انتهت. اطلب من المشروع دعوة جديدة.")}</p>
             : account === null ? <div className="mt-8">{choices}</div>
             : sameEmail(account, found.email) ? (
-              <Button className="mt-8 w-full" size="lg" loading={loading} onClick={accept}>{tx("Accept invitation", "قبول الدعوة")}</Button>
+              <form onSubmit={accept} className="mt-8 grid gap-4 text-start">
+                {choose && (
+                  <Field label={tx("Choose your password", "اختار كلمة المرور")} hint={tx("At least 8 characters. You'll use it to sign in next time.", "8 أحرف على الأقل. رح تدخل فيها المرة الجاي.")}>
+                    <Input type="password" dir="ltr" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="new-password" />
+                  </Field>
+                )}
+                <Button type="submit" className="w-full" size="lg" loading={loading}>{tx("Accept invitation", "قبول الدعوة")}</Button>
+              </form>
             ) : (
               <div className="mt-6 grid gap-4">
                 <div role="alert" className="rounded-lg bg-saffron-soft px-4 py-3 text-start text-sm text-ink">
