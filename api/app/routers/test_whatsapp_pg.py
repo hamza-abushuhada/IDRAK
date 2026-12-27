@@ -49,6 +49,13 @@ class Orders(Members):
         return await self.http.post(f"/whatsapp/webhook/{conn or self.line}", content=raw,
                                     headers={"x-hub-signature-256": "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()})
 
+    async def news(self, wamid, status, *errors):
+        raw = json.dumps({"entry": [{"changes": [{"field": "messages", "value": {"metadata": {"phone_number_id": "11111"}, "statuses": [
+            {"id": wamid, "status": status, "recipient_id": "962791234567", **({"errors": list(errors)} if errors else {})}]}}]}]}).encode()
+        r = await self.http.post(f"/whatsapp/webhook/{self.line}", content=raw,
+                                 headers={"x-hub-signature-256": "sha256=" + hmac.new(SECRET.encode(), raw, hashlib.sha256).hexdigest()})
+        self.assertEqual(r.status_code, 200, r.text)
+
     async def call(self, method, path, **kw):
         return await self.http.request(method, path, headers={"X-Org-Id": self.shop}, **kw)
 
@@ -177,6 +184,52 @@ class WithFiles(Orders):
         self.assertEqual((await self.call("PATCH", f"/whatsapp/orders/{o['id']}", json={"customer_id": str(away), "lines": lines})).status_code, 422)
         changed = await self.call("PATCH", f"/whatsapp/orders/{o['id']}", json={"customer_id": str(rana), "sender_name": "Rana", "lines": lines})
         self.assertEqual(changed.json()["customer_id"], str(rana), changed.text)
+
+
+class Answers(Orders):
+    async def answer(self, order, wamid, before=None):
+        async def send(*_a):
+            if before:
+                await self.news(wamid, *before)
+            return wamid
+        with patch.object(W, "send_text", send):
+            r = await self.call("POST", f"/whatsapp/orders/{order}/reply", json={"text": f"answer {wamid}"})
+        self.assertEqual((r.status_code, r.json()), (200, {"sent": True}), r.text)
+
+    async def shown(self, order):
+        messages = (await self.call("GET", f"/whatsapp/orders/{order}")).json()["messages"]
+        return {m["body"].split()[-1]: (m["delivery"], (m["problem"] or {}).get("en")) for m in messages if m["direction"] == "out"}
+
+    async def test_an_answer_says_what_became_of_it(self):
+        with self.reads(("x", self.tomato, 1, True)):
+            await self.meta("بندورة", "in1")
+        o = (await self.only())["id"]
+        await self.answer(o, "a")
+        self.assertEqual(await self.shown(o), {"a": ("accepted", None)})
+        for told, shown in (("sent", "sent"), ("read", "read"), ("delivered", "read"), ("failed", "read")):
+            await self.news("a", told)
+            self.assertEqual((await self.shown(o))["a"], (shown, None), told)
+        await self.answer(o, "b")
+        await self.news("b", "failed", {"code": 131030, "title": "x", "error_data": {"details": "Not in allowed list"}})
+        await self.news("b", "sent")
+        state, why = (await self.shown(o))["b"]
+        self.assertEqual(state, "failed")
+        self.assertIn("test number", why)
+
+    async def test_news_that_comes_before_the_answer_is_saved_is_not_lost(self):
+        with self.reads(("x", self.tomato, 1, True)):
+            await self.meta("بندورة", "in1")
+        o = (await self.only())["id"]
+        await self.answer(o, "c", before=("failed", {"code": 131026}))
+        self.assertEqual((await self.shown(o))["c"][0], "failed")
+        self.assertEqual(await self.pool.fetchval("select count(*) from whatsapp_messages where wa_id='c'"), 1)
+
+    async def test_news_never_touches_what_a_customer_wrote(self):
+        with self.reads(("x", self.tomato, 1, True)):
+            await self.meta("بندورة", "in1")
+        await self.news("in1", "failed", {"code": 1})
+        [m] = (await self.only())["messages"]
+        self.assertEqual((m["direction"], m["body"], m["delivery"]), ("in", "بندورة", None))
 
 
 class WhoMay(Orders):

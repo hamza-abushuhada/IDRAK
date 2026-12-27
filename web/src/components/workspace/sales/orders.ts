@@ -10,7 +10,9 @@ type OrderLine = {
   id: string; said: string; product_id: string | null; quantity: number; unit_price: number | null; sure: boolean;
   name: string | null; name_ar: string | null; size: string | null; price: number | null;
 };
-export type OrderMessage = { id: string; direction: "in" | "out"; kind: string; body: string | null; file_name: string | null; file_kind: FileKind | null; has_file: boolean | null; sent_at: string };
+export type OrderMessage = { id: string; direction: "in" | "out"; kind: string; body: string | null; file_name: string | null; file_kind: FileKind | null; has_file: boolean | null; sent_at: string;
+  /** What became of an answer after Meta accepted it. Null on what customers send, and on answers from before this was recorded. */
+  delivery: "accepted" | "sent" | "delivered" | "read" | "failed" | null; problem: { en: string; ar: string } | null };
 export type Order = OrderRow & { lines: OrderLine[]; messages: OrderMessage[]; can_answer: boolean };
 
 export const ORDER_STATUSES: { v: OrderStatus; en: string; ar: string; tone: "terra" | "sky" | "olive" | "neutral" }[] = [
@@ -23,4 +25,7 @@ export const ORDER_STATUSES: { v: OrderStatus; en: string; ar: string; tone: "te
 type InMyLanguage = (en?: string | null, ar?: string | null) => string;
 export const senderName = (o: OrderRow, inMyLanguage: InMyLanguage) =>
   o.customer && (!o.sender_name || o.sender_name === o.customer || o.sender_name === o.customer_ar) ? inMyLanguage(o.customer, o.customer_ar) : o.sender_name || "";
+/** An answer sent in the last two minutes that hasn't reached the customer yet: worth asking about often. */
+export const isOnItsWay = (o: Order | undefined | null) =>
+  !!o?.messages.some((m) => (m.delivery === "accepted" || m.delivery === "sent") && Date.now() - new Date(m.sent_at).getTime() < 120_000);
 export const isReading = (o: { read_state: string } | undefined | null) => o?.read_state === "waiting" || o?.read_state === "reading";
