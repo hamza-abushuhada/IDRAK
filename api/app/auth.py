@@ -58,6 +58,16 @@ class User:
     email: str
     full_name: str | None
     is_super_admin: bool
+    proved_address: bool = False
+
+
+_PROVES_ADDRESS = {"oauth", "otp", "magiclink", "recovery", "invite", "email/signup"}
+
+
+def proved_address(claims: dict) -> bool:
+    """Whether this session itself came from the mailbox (or Google). A password does not count: whoever
+    registered the address first chose it, and Supabase keeps it when the real owner confirms later."""
+    return any(isinstance(m, dict) and m.get("method") in _PROVES_ADDRESS for m in claims.get("amr") or [])
 
 
 @dataclass
@@ -87,7 +97,7 @@ async def current_user(request: Request, authorization: str | None = Header(defa
             uid, meta.get("full_name") or email.split("@")[0], meta.get("locale") or "ar",
         )
         prof = {"full_name": meta.get("full_name"), "is_super_admin": False}
-    user = User(uid, email, prof["full_name"], prof["is_super_admin"])
+    user = User(uid, email, prof["full_name"], prof["is_super_admin"], proved_address(claims))
     request.state.user = user
     return user
 

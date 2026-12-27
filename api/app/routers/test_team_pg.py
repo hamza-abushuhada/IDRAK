@@ -1,5 +1,6 @@
 import asyncio
 import re
+from dataclasses import replace
 import uuid
 from unittest.mock import AsyncMock, patch
 
@@ -33,7 +34,7 @@ class Members(MoneyCase):
         await self.pool.execute("insert into profiles(id,full_name) values($1,$2) on conflict (id) do nothing", uid, email.split("@")[0])
         if org:
             await self.pool.execute("insert into memberships(org_id,user_id,role) values($1,$2,$3)", org, uid, role)
-        return User(str(uid), email, None, False)
+        return User(str(uid), email, None, False, True)
 
     async def ask(self, method, path, who=None, org=None, **kw):
         self.who = who or self.owner
@@ -120,6 +121,14 @@ class Team(Members):
         self.assertEqual(await waiting(sara), [(late, "manager", shop)])
         await self.pool.execute("update invitations set expires_at=now()-interval '1 minute' where token=$1", late)
         self.assertEqual(await waiting(sara), [])
+
+    async def test_knowing_the_password_is_not_enough_to_get_the_link(self):
+        sara = await self.person("first.sara@example.org")
+        token = await self.invite("first.sara@example.org", "manager")
+        (seen,) = (await self.ask("GET", "/me/invitations", replace(sara, proved_address=False))).json()
+        self.assertEqual((seen["token"], seen["role"]), (None, "manager"))
+        (seen,) = (await self.ask("GET", "/me/invitations", sara)).json()
+        self.assertEqual(seen["token"], token)
 
     async def test_somebody_already_in_the_business_is_not_asked_to_join_it_again(self):
         token = await self.invite("joined.sara@example.org", "cashier")

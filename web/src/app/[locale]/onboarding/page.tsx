@@ -23,7 +23,7 @@ const INDUSTRIES = [
 const CITIES = ["Amman", "Irbid", "Zarqa", "Aqaba", "Salt", "Madaba", "Jerash", "Karak", "Mafraq", "Ajloun"];
 const CITIES_AR: Record<string, string> = { Amman: "عمّان", Irbid: "إربد", Zarqa: "الزرقاء", Aqaba: "العقبة", Salt: "السلط", Madaba: "مادبا", Jerash: "جرش", Karak: "الكرك", Mafraq: "المفرق", Ajloun: "عجلون" };
 
-type Waiting = Pick<Invitation, "role" | "name" | "name_ar"> & { token: string };
+type Waiting = Pick<Invitation, "role" | "name" | "name_ar"> & { token: string | null };
 
 export default function Onboarding() {
   const locale = useLocale();
@@ -32,6 +32,7 @@ export default function Onboarding() {
   const roleLabel = useRoleLabel();
   const [email, setEmail] = useState("");
   const [waiting, setWaiting] = useState<Waiting[] | "unreachable" | undefined>(undefined);
+  const [linkSent, setLinkSent] = useState(false);
   const [step, setStep] = useState(0);
   const [loading, setLoading] = useState(false);
   const [name, setName] = useState("");
@@ -49,6 +50,14 @@ export default function Onboarding() {
       api<Waiting[]>("/me/invitations").then(setWaiting, () => setWaiting("unreachable"));
     });
   }, [locale, router]);
+
+  async function emailLink() {
+    setLoading(true);
+    const { error } = await supabase().auth.signInWithOtp({ email, options: { emailRedirectTo: `${window.location.origin}/${locale}/onboarding`, shouldCreateUser: false } });
+    setLoading(false);
+    if (error) return toast(tx("Couldn't send the link", "ما قدرنا نبعث الرابط"), error.message, "error");
+    setLinkSent(true);
+  }
 
   async function signOut() {
     releaseTab();
@@ -109,16 +118,24 @@ export default function Onboarding() {
               <h1 className="font-serif text-[28px] text-ink">{waiting.length > 1 ? tx("You have invitations", "عندك دعوات") : tx("You have an invitation", "عندك دعوة")}</h1>
               <p className="mt-1 text-ink-2">{waiting.length > 1 ? tx("Open the one you want and accept to join the team.", "افتح الدعوة اللي بدك ياها واقبلها عشان تنضم للفريق.") : tx("Open it and accept to join the team.", "افتحها واقبلها عشان تنضم للفريق.")}</p>
               <ul className="mt-6 grid gap-3">
-                {waiting.map((i) => (
-                  <li key={i.token} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line p-4">
+                {waiting.map((i, n) => (
+                  <li key={i.token ?? n} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line p-4">
                     <div className="min-w-0">
                       <p className="break-words font-medium text-ink">{tx(i.name, i.name_ar || i.name)}</p>
                       <p className="text-[13px] text-ink-2">{tx("As", "كـ")} {roleLabel(i.role)}</p>
                     </div>
-                    <Button href={`/${locale}/invite/${i.token}`}>{tx("See the invitation", "شوف الدعوة")}</Button>
+                    {i.token && <Button href={`/${locale}/invite/${i.token}`}>{tx("See the invitation", "شوف الدعوة")}</Button>}
                   </li>
                 ))}
               </ul>
+              {waiting.some((i) => !i.token) && (linkSent
+                ? <p className="mt-6 rounded-lg bg-olive-soft px-4 py-3 text-sm text-olive">{tx(`We sent a link to ${email}. Open it to see the invitation.`, `بعتنا رابط على ${email}. افتحه عشان تشوف الدعوة.`)}</p>
+                : (
+                  <div className="mt-6">
+                    <p className="text-sm text-ink-2">{tx("To be sure it's you, open it from your email.", "عشان نتأكد إنه إنت، افتحها من إيميلك.")}</p>
+                    <Button className="mt-3" loading={loading} onClick={emailLink}>{tx("Email me the link", "ابعتلي الرابط")}</Button>
+                  </div>
+                ))}
               <button type="button" onClick={() => setWaiting([])} className="mt-6 text-sm text-ink-2 underline-offset-4 hover:text-terra hover:underline">{tx("No, I want to open my own business", "لا، بدي أفتح مشروعي الخاص")}</button>
             </>
           )}

@@ -320,12 +320,14 @@ async def invite(i: InviteIn, ctx: Ctx = Depends(require("manage_team"))):
 
 @router.get("/me/invitations")
 async def my_invitations(user: User = Depends(current_user)):
-    """The open invitations sent to the signed-in address. Nobody gets a session before confirming their address."""
-    return await db.fetch(f"""select distinct on (i.org_id) i.token, i.role, o.name, o.name_ar
+    """The open invitations sent to the signed-in address. Someone who only knows the password is told about them
+    but gets no link: they may not be the person who reads that mailbox."""
+    rows = await db.fetch(f"""select distinct on (i.org_id) i.token, i.role, o.name, o.name_ar
                              from invitations i join organizations o on o.id=i.org_id
                              where i.status='pending' and i.expires_at > now() and $1 <> '' and lower(trim(i.email))=$1 and {SENT_BY_OWNER}
                                and not exists (select 1 from memberships m where m.org_id=i.org_id and m.user_id=$2)
                              order by i.org_id, i.created_at desc""", user.email.strip().lower(), user.id)
+    return [{**r, "token": r["token"] if user.proved_address else None} for r in rows]
 
 
 @router.get("/invitations/{token}")

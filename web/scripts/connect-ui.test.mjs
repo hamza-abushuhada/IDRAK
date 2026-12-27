@@ -393,13 +393,12 @@ test('an invitation leads an account back to itself, and nowhere outside the sit
 test('only the invited address is offered Accept, and registering from an invitation returns to it', () => {
   const page = code(read('app/[locale]/invite/[token]/page.tsx')), signup = code(read('app/[locale]/(auth)/signup/page.tsx'));
   const login = code(read('app/[locale]/(auth)/login/page.tsx')), onboarding = code(read('app/[locale]/onboarding/page.tsx'));
-  assert.match(page, /sameEmail\(account, found\.email\) \? \([\s\S]{0,160}onClick=\{accept\}/);
-  assert.equal(page.match(/onClick=\{accept\}/g).length, 1);
+  assert.match(page, /sameEmail\(account, found\.email\) \? \([\s\S]{0,160}onSubmit=\{accept\}/);
+  assert.equal(page.match(/\{accept\}/g).length, 1);
   assert.match(page, /onAuthStateChange\(/);
   assert.doesNotMatch(page, /signOut\(/);
   assert.equal(page.match(/\{choices\}/g).length, 2);
-  assert.match(signup, /emailRedirectTo: `\$\{window\.location\.origin\}\$\{invite \? next :/);
-  assert.match(signup, /\.\.\.\(invite && \{ invite \}\)/);
+  assert.match(signup, /signInWithOtp\(\{[\s\S]{0,120}locale, invite \}, emailRedirectTo: `\$\{window\.location\.origin\}\$\{next\}`/);
   assert.match(login, /inviteIn\(back\) \? back :/);
   assert.match(onboarding, /api<Waiting\[\]>\("\/me\/invitations"\)\.then\(setWaiting, \(\) => setWaiting\("unreachable"\)\)/);
   const asks = onboarding.indexOf('waiting === "unreachable" || waiting.length > 0) return'), form = onboarding.indexOf('Tell us about your business');
@@ -490,4 +489,19 @@ test('a new password is only asked for after a working reset link, and for the a
   assert.ok(page.indexOf('if (!who) return') > 0 && page.indexOf('if (!who) return') < page.indexOf('<form'));
   assert.match(page, /data\.session\?\.user\.id !== who\.id[\s\S]{0,80}setWho\(null\)[\s\S]{0,80}updateUser\(/);
   assert.match(page, /\{who\.email\}/);
+});
+
+test('an invited person proves the address first, then replaces any password chosen before them', async () => {
+  const { mustChoosePassword } = await import('../src/lib/invite.ts');
+  const token = (...methods) => `x.${Buffer.from(JSON.stringify({ name: 'سارة?>', amr: methods.map((method) => ({ method })) })).toString('base64url')}.x`;
+  assert.equal(mustChoosePassword(token('otp'), ['email']), true);
+  assert.equal(mustChoosePassword(token('oauth'), ['google', 'email']), true);
+  assert.equal(mustChoosePassword(token('oauth'), ['google']), false);
+  assert.equal(mustChoosePassword(token('password'), ['email']), false);
+  for (const odd of ['', 'a.b.c', 'x.e30.x']) assert.equal(mustChoosePassword(odd, ['email']), true, odd);
+  const signup = code(read('app/[locale]/(auth)/signup/page.tsx')), page = code(read('app/[locale]/invite/[token]/page.tsx')), onboarding = code(read('app/[locale]/onboarding/page.tsx'));
+  assert.ok(signup.indexOf('if (invite) return confirmFirst()') > 0 && signup.indexOf('if (invite) return confirmFirst()') < signup.indexOf('auth.signUp('));
+  assert.match(signup, /\{!invite && <Field label=\{tx\("Password"/);
+  assert.ok(page.indexOf('updateUser({ password })') > 0 && page.indexOf('updateUser({ password })') < page.indexOf('/accept`'));
+  assert.match(onboarding, /\{i\.token && <Button href=/);
 });
