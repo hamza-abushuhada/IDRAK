@@ -9,13 +9,22 @@ from app.services.email_design import bilingual, button, link_fallback, note, pa
 
 URL = "{{ .ConfirmationURL }}"
 
+
+def if_invited(invited: str, owner: str) -> str:
+    """Signing up from a team invitation puts `invite` in the account's metadata (see the signup page)."""
+    return "{{ if .Data.invite }}" + invited + "{{ else }}" + owner + "{{ end }}"
+
+
 TEMPLATES = {
     "confirmation": (
         "أكّد حسابك في إدراك · Confirm your Idrak account",
-        "خطوة وحدة وبتبدأ تشوف وين عم تخسر · One step to start seeing your numbers clearly",
+        if_invited("خطوة وحدة وبتنضم لفريقك · One step to join your team",
+                   "خطوة وحدة وبتبدأ تشوف وين عم تخسر · One step to start seeing your numbers clearly"),
         "أهلاً فيك بإدراك 👋".replace(" 👋", ""), "Welcome to Idrak",
-        "<p style='margin:0'>شكراً لتسجيلك! اضغط الزر تحت لتأكيد إيميلك، وبعدها بتقدر ترفع أول ملف وتشوف <b>مؤشر صحة بياناتك</b> خلال دقيقة.</p>",
-        "<p style='margin:0'>Thanks for signing up! Confirm your email below, then upload your first file and see your <b>Data Health Score</b> in a minute.</p>",
+        if_invited("<p style='margin:0'>أكّد إيميلك عشان تنضم لفريقك على إدراك. لما تفتح الصفحة، اضغط <b>قبول الدعوة</b>.</p>",
+                   "<p style='margin:0'>شكراً لتسجيلك! اضغط الزر تحت لتأكيد إيميلك، وبعدها بتقدر ترفع أول ملف وتشوف <b>مؤشر صحة بياناتك</b> خلال دقيقة.</p>"),
+        if_invited("<p style='margin:0'>Confirm your email to join your team on Idrak. When the page opens, press <b>Accept invitation</b>.</p>",
+                   "<p style='margin:0'>Thanks for signing up! Confirm your email below, then upload your first file and see your <b>Data Health Score</b> in a minute.</p>"),
         "تأكيد الحساب · Confirm my account",
         "الرابط صالح لمدة 24 ساعة. إذا ما سجّلت إنت، تجاهل هالرسالة.", "This link is valid for 24 hours. If you didn’t sign up, you can ignore this email.",
     ),

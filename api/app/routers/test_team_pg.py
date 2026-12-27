@@ -100,6 +100,31 @@ class Team(Members):
         self.assertEqual((await self.ask("POST", f"/invitations/{late}/accept", sara)).status_code, 404)
         self.assertEqual((await self.role_of(sara), await self.role_of(omar)), (None, None))
 
+    async def test_a_person_is_shown_the_open_invitations_sent_to_them_and_nobody_elses(self):
+        sara, omar = await self.person("Waiting.Sara@Example.org"), await self.person("waiting.omar@example.org")
+
+        async def waiting(who):
+            return [(i["token"], i["role"], i["name"]) for i in (await self.ask("GET", "/me/invitations", who)).json()]
+        self.assertEqual(await waiting(sara), [])
+        shop = await self.pool.fetchval("select name from organizations where id=$1", self.org)
+        old = await self.invite("waiting.sara@example.org", "manager")
+        await self.pool.execute("update invitations set created_at=now()-interval '1 hour' where token=$1", old)
+        new = await self.invite("waiting.sara@example.org", "cashier")
+        self.assertEqual(await waiting(sara), [(new, "cashier", shop)])
+        self.assertEqual(await waiting(omar), [])
+        self.assertEqual(await waiting(User(omar.id, "", None, False)), [])
+        await self.pool.execute("update invitations set status='revoked' where token=$1", new)
+        self.assertEqual(await waiting(sara), [(old, "manager", shop)])
+        await self.pool.execute("update invitations set expires_at=now()-interval '1 minute' where token=$1", old)
+        self.assertEqual(await waiting(sara), [])
+
+    async def test_somebody_already_in_the_business_is_not_asked_to_join_it_again(self):
+        token = await self.invite("joined.sara@example.org", "cashier")
+        sara = await self.person("joined.sara@example.org")
+        self.assertEqual((await self.ask("POST", f"/invitations/{token}/accept", sara)).status_code, 200)
+        await self.invite("joined.sara@example.org", "accountant")
+        self.assertEqual((await self.ask("GET", "/me/invitations", sara)).json(), [])
+
     async def test_each_role_reaches_what_it_may_and_no_more(self):
         doors = {"/insights/dashboard": "cashier", "/audit": "manager"}
         for role, rank in {"cashier": 1, "accountant": 2, "manager": 3}.items():

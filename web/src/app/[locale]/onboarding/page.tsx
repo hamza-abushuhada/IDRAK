@@ -5,11 +5,13 @@ import clsx from "clsx";
 import { Check, Plus, Trash2 } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { supabase } from "@/lib/supabase";
-import { api, ApiError, publicApi, setOrgId } from "@/lib/api";
-import { type Invitation, inviteState, registeredFrom } from "@/lib/invite";
+import { api, setOrgId } from "@/lib/api";
+import type { Invitation } from "@/lib/invite";
+import { releaseTab } from "@/lib/tab";
 import { Logo } from "@/components/Logo";
 import { Button, Card, Field, Input, Select, Spinner } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
+import { useRoleLabel } from "@/components/workspace/common";
 
 const INDUSTRIES = [
   { v: "minimarket", en: "Mini-market / grocery", ar: "ميني ماركت / بقالة" },
@@ -21,11 +23,15 @@ const INDUSTRIES = [
 const CITIES = ["Amman", "Irbid", "Zarqa", "Aqaba", "Salt", "Madaba", "Jerash", "Karak", "Mafraq", "Ajloun"];
 const CITIES_AR: Record<string, string> = { Amman: "عمّان", Irbid: "إربد", Zarqa: "الزرقاء", Aqaba: "العقبة", Salt: "السلط", Madaba: "مادبا", Jerash: "جرش", Karak: "الكرك", Mafraq: "المفرق", Ajloun: "عجلون" };
 
+type Waiting = Pick<Invitation, "role" | "name" | "name_ar"> & { token: string };
+
 export default function Onboarding() {
   const locale = useLocale();
   const tx = useTx();
   const router = useRouter();
-  const [ready, setReady] = useState(false);
+  const roleLabel = useRoleLabel();
+  const [email, setEmail] = useState("");
+  const [waiting, setWaiting] = useState<Waiting[] | "unreachable" | undefined>(undefined);
   const [step, setStep] = useState(0);
   const [loading, setLoading] = useState(false);
   const [name, setName] = useState("");
@@ -38,12 +44,18 @@ export default function Onboarding() {
   useEffect(() => {
     supabase().auth.getSession().then(({ data }) => {
       if (!data.session) return router.replace(`/${locale}/login?next=/${locale}/onboarding`);
-      const token = registeredFrom(data.session.user.user_metadata);
-      if (!token || new URLSearchParams(window.location.search).has("new")) return setReady(true);
-      publicApi<Invitation>(`/invitations/${token}`).then((i) => inviteState(i) === "open", (e) => !(e instanceof ApiError && e.status === 404))
-        .then((waiting) => { if (waiting) router.replace(`/${locale}/invite/${token}`); else setReady(true); });
+      setEmail(data.session.user.email ?? "");
+      if (new URLSearchParams(window.location.search).has("new")) return setWaiting([]);
+      api<Waiting[]>("/me/invitations").then(setWaiting, () => setWaiting("unreachable"));
     });
   }, [locale, router]);
+
+  async function signOut() {
+    releaseTab();
+    await supabase().auth.signOut();
+    setOrgId(null);
+    window.location.replace(`/${locale}/login`);
+  }
 
   async function create(then: "upload" | "app") {
     setLoading(true);
@@ -72,11 +84,52 @@ export default function Onboarding() {
   }
 
   const steps = [tx("Your business", "مشروعك"), tx("Branches", "الفروع"), tx("Start", "البداية")];
-  if (!ready) return <div className="grain grid min-h-dvh place-items-center bg-paper"><Spinner /></div>;
+  if (!waiting) return <div className="grain grid min-h-dvh place-items-center bg-paper"><Spinner /></div>;
+  const top = (
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+      <Logo locale={locale} />
+      <p className="text-[13px] text-ink-2">
+        {tx("Signed in as", "إنت داخل بحساب")} <b dir="ltr" className="break-all">{email}</b>.{" "}
+        <button type="button" onClick={signOut} className="font-medium text-terra underline-offset-4 hover:underline">{tx("Not you? Sign out", "مش إنت؟ سجّل خروج")}</button>
+      </p>
+    </div>
+  );
+  if (waiting === "unreachable" || waiting.length > 0) return (
+    <div className="grain min-h-dvh bg-paper px-5 py-8">
+      <div className="mx-auto max-w-2xl">
+        {top}
+        <Card className="mt-10 p-7">
+          {waiting === "unreachable" ? (
+            <>
+              <p className="text-ink-2">{tx("We couldn't load your account. Check your connection and try again.", "ما قدرنا نفتح حسابك. تأكد من الإنترنت وجرّب مرة ثانية.")}</p>
+              <Button className="mt-6" onClick={() => window.location.reload()}>{tx("Try again", "جرّب مرة ثانية")}</Button>
+            </>
+          ) : (
+            <>
+              <h1 className="font-serif text-[28px] text-ink">{waiting.length > 1 ? tx("You have invitations", "عندك دعوات") : tx("You have an invitation", "عندك دعوة")}</h1>
+              <p className="mt-1 text-ink-2">{waiting.length > 1 ? tx("Open the one you want and accept to join the team.", "افتح الدعوة اللي بدك ياها واقبلها عشان تنضم للفريق.") : tx("Open it and accept to join the team.", "افتحها واقبلها عشان تنضم للفريق.")}</p>
+              <ul className="mt-6 grid gap-3">
+                {waiting.map((i) => (
+                  <li key={i.token} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line p-4">
+                    <div className="min-w-0">
+                      <p className="break-words font-medium text-ink">{tx(i.name, i.name_ar || i.name)}</p>
+                      <p className="text-[13px] text-ink-2">{tx("As", "كـ")} {roleLabel(i.role)}</p>
+                    </div>
+                    <Button href={`/${locale}/invite/${i.token}`}>{tx("See the invitation", "شوف الدعوة")}</Button>
+                  </li>
+                ))}
+              </ul>
+              <button type="button" onClick={() => setWaiting([])} className="mt-6 text-sm text-ink-2 underline-offset-4 hover:text-terra hover:underline">{tx("No, I want to open my own business", "لا، بدي أفتح مشروعي الخاص")}</button>
+            </>
+          )}
+        </Card>
+      </div>
+    </div>
+  );
   return (
     <div className="grain min-h-dvh bg-paper px-5 py-8">
       <div className="mx-auto max-w-2xl">
-        <Logo locale={locale} />
+        {top}
         <div className="mt-10 flex items-center gap-3 text-[13px]">
           {steps.map((s, i) => (
             <div key={s} className="flex items-center gap-3">
