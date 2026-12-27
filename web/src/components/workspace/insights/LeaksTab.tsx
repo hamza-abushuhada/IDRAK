@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import clsx from "clsx";
-import { ArrowLeft, ArrowRight, BadgePercent, CalendarClock, ChevronDown, PackageX, ScanSearch, TrendingUp, Truck, UserRoundX } from "lucide-react";
+import { ArrowLeft, ArrowRight, BadgePercent, CalendarClock, ChevronDown, PackageX, ScanSearch, TrendingUp, Truck, Undo2, UserRoundX } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
 import { usePagedRows } from "@/lib/usePaged";
@@ -36,6 +36,9 @@ const KIND: Record<LeakKind, { en: string; ar: string; icon: React.ComponentType
   stockout: { en: "Best sellers out of stock", ar: "أصناف مطلوبة خلصت", icon: TrendingUp, fixEn: "Reorder now", fixAr: "اطلب هلأ",
     doEn: "Send the purchase orders from the reorder planner today — every day out of stock is lost sales.",
     doAr: "ابعث الطلبيات من مخطط الطلبيات اليوم — كل يوم الصنف مش موجود هو مبيعات ضايعة." },
+  returns: { en: "Returns", ar: "المرتجعات", icon: Undo2, fixEn: "See returns", fixAr: "شوف المرتجعات",
+    doEn: "Start with the item that comes back most and ask the last few customers who returned it why.",
+    doAr: "ابدأ بأكثر صنف بيرجع، واسأل آخر كم زبون رجّعوه عن السبب." },
 };
 
 export default function LeaksTab() {
@@ -198,6 +201,7 @@ function Items({ l }: { l: Leak }) {
       { key: "pct", label: tx("Average rise", "متوسط الزيادة"), render: (r) => <span className="num font-medium text-danger">+{num(n(r.pct), 1)}%</span> },
       money("extra_45d", tx("Extra paid in 45 days", "زيادة الدفع آخر 45 يوم"))],
     stockout: [product, text("branch", tx("Branch", "الفرع")), money("daily_sales", tx("Sales lost per day", "مبيعات ضايعة باليوم"))],
+    returns: [product, qty("qty", tx("Returned", "الكمية المرتجعة")), money("refunded", tx("Refunded", "المبلغ المرجّع")), money("profit_lost", tx("Profit lost", "الربح الضايع"))],
   };
   return (
     <>
