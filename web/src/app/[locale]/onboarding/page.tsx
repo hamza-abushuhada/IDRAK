@@ -4,9 +4,9 @@ import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { Check, Plus, Trash2 } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
-import { supabase } from "@/lib/supabase";
+import { choosePassword, supabase } from "@/lib/supabase";
 import { api, setOrgId } from "@/lib/api";
-import type { Invitation } from "@/lib/invite";
+import { type Invitation, mustChoosePassword } from "@/lib/invite";
 import { releaseTab } from "@/lib/tab";
 import { Logo } from "@/components/Logo";
 import { Button, Card, Field, Input, Select, Spinner } from "@/components/ui";
@@ -33,6 +33,8 @@ export default function Onboarding() {
   const [email, setEmail] = useState("");
   const [waiting, setWaiting] = useState<Waiting[] | "unreachable" | undefined>(undefined);
   const [linkSent, setLinkSent] = useState(false);
+  const [choose, setChoose] = useState(false);
+  const [password, setPassword] = useState("");
   const [step, setStep] = useState(0);
   const [loading, setLoading] = useState(false);
   const [name, setName] = useState("");
@@ -44,12 +46,30 @@ export default function Onboarding() {
 
   useEffect(() => {
     supabase().auth.getSession().then(({ data }) => {
-      if (!data.session) return router.replace(`/${locale}/login?next=/${locale}/onboarding`);
-      setEmail(data.session.user.email ?? "");
+      const s = data.session;
+      if (!s) return router.replace(`/${locale}/login?next=/${locale}/onboarding`);
+      setEmail(s.user.email ?? "");
       if (new URLSearchParams(window.location.search).has("new")) return setWaiting([]);
-      api<Waiting[]>("/me/invitations").then(setWaiting, () => setWaiting("unreachable"));
+      Promise.all([api<Waiting[]>("/me/invitations"), api<{ orgs: unknown[] }>("/me")]).then(([invitations, { orgs }]) => {
+        if (orgs.length && !invitations.length) return router.replace(`/${locale}/app`);
+        setChoose(!orgs.length && mustChoosePassword(s.access_token, s.user.app_metadata?.providers));
+        setWaiting(invitations);
+      }, () => setWaiting("unreachable"));
     });
   }, [locale, router]);
+
+  async function savePassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (password.length < 8) return toast(tx("At least 8 characters", "8 أحرف على الأقل"), undefined, "error");
+    setLoading(true);
+    try {
+      await choosePassword(password);
+      setChoose(false);
+    } catch (err) {
+      toast(tx("Couldn't save the password", "ما قدرنا نحفظ كلمة المرور"), (err as Error).message, "error");
+    }
+    setLoading(false);
+  }
 
   async function emailLink() {
     setLoading(true);
@@ -139,6 +159,23 @@ export default function Onboarding() {
               <button type="button" onClick={() => setWaiting([])} className="mt-6 text-sm text-ink-2 underline-offset-4 hover:text-terra hover:underline">{tx("No, I want to open my own business", "لا، بدي أفتح مشروعي الخاص")}</button>
             </>
           )}
+        </Card>
+      </div>
+    </div>
+  );
+  if (choose) return (
+    <div className="grain min-h-dvh bg-paper px-5 py-8">
+      <div className="mx-auto max-w-2xl">
+        {top}
+        <Card className="mt-10 p-7">
+          <h1 className="font-serif text-[28px] text-ink">{tx("Choose your password", "اختار كلمة المرور")}</h1>
+          <p className="mt-1 text-ink-2">{tx("Your email is confirmed. One step before we set up your business.", "إيميلك تأكد. ضايل خطوة وحدة قبل ما نجهّز مشروعك.")}</p>
+          <form onSubmit={savePassword} className="mt-6 grid gap-4 sm:max-w-sm">
+            <Field label={tx("Password", "كلمة المرور")} hint={tx("At least 8 characters. You'll use it to sign in next time.", "8 أحرف على الأقل. رح تدخل فيها المرة الجاي.")}>
+              <Input type="password" dir="ltr" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="new-password" />
+            </Field>
+            <Button type="submit" loading={loading}>{tx("Continue", "متابعة")}</Button>
+          </form>
         </Card>
       </div>
     </div>

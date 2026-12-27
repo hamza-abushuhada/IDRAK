@@ -3,7 +3,7 @@ import { useParams } from "next/navigation";
 import { useRouter } from "@/lib/router";
 import { useEffect, useState } from "react";
 import { useLocale, useTx } from "@/i18n";
-import { supabase } from "@/lib/supabase";
+import { choosePassword, supabase } from "@/lib/supabase";
 import { api, ApiError, publicApi, setOrgId } from "@/lib/api";
 import { type Invitation, inviteState, mustChoosePassword, sameEmail } from "@/lib/invite";
 import { Logo } from "@/components/Logo";
@@ -35,8 +35,7 @@ export default function InvitePage() {
     setLoading(true);
     try {
       if (choose) {
-        const { error } = await supabase().auth.updateUser({ password });
-        if (error && error.code !== "same_password") throw error;
+        await choosePassword(password);
         setChoose(false);
       }
       const r = await api<{ org_id: string }>(`/invitations/${token}/accept`, { method: "POST" });
