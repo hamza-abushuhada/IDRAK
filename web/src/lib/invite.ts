@@ -16,11 +16,6 @@ export function inviteIn(path: string | null): string | null {
   return token && TOKEN.test(token) ? token : null;
 }
 
-export function registeredFrom(meta: Record<string, unknown> | undefined): string | null {
-  const token = meta?.invite;
-  return typeof token === "string" && TOKEN.test(token) ? token : null;
-}
-
 export const sameEmail = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 export function inviteState(i: Pick<Invitation, "status" | "expires_at">, now = Date.now()): "open" | "accepted" | "revoked" | "expired" {

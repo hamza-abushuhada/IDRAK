@@ -163,7 +163,7 @@ class WhatACashierIsRefused(CashierCase):
     async def test_every_other_page_of_the_api_is_closed(self):
         open_to_all = {
             "/insights/dashboard", "/insights/customers", "/ws/sales", "/ws/sales/{sale_id}", "/ws/products", "/ws/products/{pid}",
-            "/ws/customers", "/ws/customers/{cid}", "/org", "/me", "/notifications", "/assistant/sessions", "/assistant/sessions/{sid}",
+            "/ws/customers", "/ws/customers/{cid}", "/org", "/me", "/me/invitations", "/notifications", "/assistant/sessions", "/assistant/sessions/{sid}",
             "/data/fields", "/invitations/{token}", "/health", "/", "/openapi.json", "/docs", "/redoc",
             "/docs/oauth2-redirect"}
         tried = set()

@@ -373,7 +373,7 @@ test('a tab never asks the server as another account than the one it shows', asy
 });
 
 test('an invitation leads an account back to itself, and nowhere outside the site', async () => {
-  const { localPath, inviteIn, registeredFrom, inviteState, sameEmail } = await import('../src/lib/invite.ts');
+  const { localPath, inviteIn, inviteState, sameEmail } = await import('../src/lib/invite.ts');
   const token = 'AbcDef-123_example-token';
   assert.equal(localPath(`/en/invite/${token}`), `/en/invite/${token}`);
   assert.equal(localPath('/ar/app?a=1#b'), '/ar/app?a=1#b');
@@ -382,8 +382,6 @@ test('an invitation leads an account back to itself, and nowhere outside the sit
   assert.equal(inviteIn(`/en/invite/${token}`), token);
   for (const other of [null, '/en/app', `/en/invite/${token}/x`, `/en/invite/${token}?x=1`, '/en/invite/short', '/en/invite/..%2F..%2Fapp-somewhere'])
     assert.equal(inviteIn(other), null, String(other));
-  assert.equal(registeredFrom({ invite: token }), token);
-  for (const meta of [undefined, {}, { invite: 5 }, { invite: '../app/settings/billing' }]) assert.equal(registeredFrom(meta), null);
   const later = '2027-01-01T00:00:00Z', now = Date.parse('2026-12-25T00:00:00Z');
   assert.equal(inviteState({ status: 'pending', expires_at: later }, now), 'open');
   assert.equal(inviteState({ status: 'pending', expires_at: '2026-12-24T00:00:00Z' }, now), 'expired');
@@ -403,7 +401,11 @@ test('only the invited address is offered Accept, and registering from an invita
   assert.match(signup, /emailRedirectTo: `\$\{window\.location\.origin\}\$\{invite \? next :/);
   assert.match(signup, /\.\.\.\(invite && \{ invite \}\)/);
   assert.match(login, /inviteIn\(back\) \? back :/);
-  assert.match(onboarding, /registeredFrom\([\s\S]*inviteState\(i\) === "open"[\s\S]*\/invite\/\$\{token\}/);
+  assert.match(onboarding, /api<Waiting\[\]>\("\/me\/invitations"\)\.then\(setWaiting, \(\) => setWaiting\("unreachable"\)\)/);
+  const asks = onboarding.indexOf('waiting === "unreachable" || waiting.length > 0) return'), form = onboarding.indexOf('Tell us about your business');
+  assert.ok(asks > 0 && asks < form);
+  assert.match(onboarding.slice(asks, form), /\/invite\/\$\{i\.token\}/);
+  assert.match(onboarding, /auth\.signOut\(\)/);
   for (const f of [signup, login, code(read('components/GoogleButton.tsx'))]) assert.doesNotMatch(f, /startsWith\("\/"\)/);
 });
 
