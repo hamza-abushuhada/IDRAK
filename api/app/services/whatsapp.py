@@ -19,6 +19,13 @@ NOTICE_BODY = {
     "ar": ("تنبيه من إدراك لمحلك {{1}}: {{2}}. افتح إدراك لتشوف التفاصيل.", ["بقالة النشامى", "3 أصناف قربت تخلص"]),
     "en": ("Idrak notice for your shop {{1}}: {{2}}. Open Idrak to see the details.", ["Al-Nashama Market", "3 products are running low"]),
 }
+# The only way to write first: free text is allowed for 24 hours after the customer writes, an approved wording always.
+FIRST = "idrak_order_message"
+FIRST_BODY = {
+    "ar": ("مرحباً، معك {{1}} بخصوص طلبك: {{2}} إذا بدك تعدّل أو تسأل عن الطلب، رد على هالرسالة.", ["بقالة النشامى", "2 كيلو بندورة وربطة خبز، المجموع 3 د.أ"]),
+    "en": ("Hello, this is {{1}} about your order: {{2}} To change the order or ask about it, reply to this message.", ["Al-Nashama Market", "2 kg tomatoes and bread, total JD 3"]),
+}
+MOST_FIRST = 600
 MAX_BODY = 1_000_000
 
 
@@ -73,6 +80,12 @@ REASONS = {
                                     "Meta مقيّدة حساب واتساب هاد. دوّر على السبب بصفحة Meta Business Support Home.")),
     **dict.fromkeys((131045, 133010), ("The shop's number is not registered for sending yet. Register it in your Meta app.",
                                        "رقم المحل لسا مش مسجّل للإرسال. سجّله من تطبيقك بـ Meta.")),
+    133006: ("Meta has not verified this phone number yet. Verify it in WhatsApp Manager first.",
+             "Meta لسا ما أكدت رقم التلفون هاد. أكّده أول من WhatsApp Manager."),
+    **dict.fromkeys((133008, 133009), ("Too many PIN tries. Wait a while before trying again.",
+                                       "محاولات كثيرة للرقم السري. استنى شوي قبل ما تجرّب مرة ثانية.")),
+    133016: ("Meta allows 10 registrations in 72 hours for a number, and this one reached the limit. Try again in 3 days.",
+             "Meta بتسمح بـ10 تسجيلات للرقم كل 72 ساعة، وهالرقم وصل الحد. جرّب بعد 3 أيام."),
     **dict.fromkeys((131000, 131016, 131057), ("WhatsApp had a problem on its side. Try sending again in a few minutes.",
                                                "صار خلل عند واتساب نفسه. جرّب تبعث مرة ثانية بعد كم دقيقة.")),
 }
@@ -87,6 +100,9 @@ def _refusal(status: int, error: dict) -> Problem:
     if code == 100 and "appsecret_proof" in said:
         return Problem("The app secret doesn't belong to the same Meta app as the access token.",
                        "سر التطبيق مش لنفس تطبيق Meta اللي طلع منه رمز الدخول.", code, field="app_secret")
+    if code == 133005:
+        return Problem("This is not the number's PIN. You can change the PIN in WhatsApp Manager, under Two-step verification.",
+                       "هاد مش الرقم السري لهالرقم. بتقدر تغيّره من WhatsApp Manager، من Two-step verification.", code, field="pin")
     if code == 131047:
         return Problem("More than 24 hours passed since the customer wrote, so WhatsApp only lets you answer from your phone.",
                        "مرّ أكثر من 24 ساعة على رسالة الزبون، فواتساب بيسمح بالرد من تلفونك بس.", code)
@@ -129,24 +145,33 @@ async def connection(org_id) -> dict | None:
 
 
 async def _offer_notice(waba_id: str, creds: dict) -> str:
+    return await _offer(waba_id, creds, NOTICE, NOTICE_BODY)
+
+
+async def _offer_first(waba_id: str, creds: dict) -> str:
+    state = await notice_status(waba_id, creds, FIRST)
+    return await _offer(waba_id, creds, FIRST, FIRST_BODY) if state == "MISSING" else state
+
+
+async def _offer(waba_id: str, creds: dict, name: str, bodies: dict) -> str:
     states = []
-    for lang, (text, example) in NOTICE_BODY.items():
+    for lang, (text, example) in bodies.items():
         try:
             r = await call("POST", f"{waba_id}/message_templates", creds, body={
-                "name": NOTICE, "language": lang, "category": "UTILITY",
+                "name": name, "language": lang, "category": "UTILITY",
                 "components": [{"type": "BODY", "text": text, "example": {"body_text": [example]}}]})
             states.append(str(r.get("status") or "PENDING"))
         except Problem:
             states.append("")
-    return next((s for s in states if s), "") or await notice_status(waba_id, creds)
+    return next((s for s in states if s), "") or await notice_status(waba_id, creds, name)
 
 
-async def notice_status(waba_id: str, creds: dict) -> str:
+async def notice_status(waba_id: str, creds: dict, name: str = NOTICE) -> str:
     try:
-        r = await call("GET", f"{waba_id}/message_templates", creds, params={"name": NOTICE, "fields": "name,status,language"})
+        r = await call("GET", f"{waba_id}/message_templates", creds, params={"name": name, "fields": "name,status,language"})
     except Problem:
         return "MISSING"
-    found = [str(t.get("status")) for t in r.get("data") or [] if t.get("name") == NOTICE]
+    found = [str(t.get("status")) for t in r.get("data") or [] if t.get("name") == name]
     return "APPROVED" if "APPROVED" in found else (found[0] if found else "MISSING")
 
 
@@ -229,6 +254,7 @@ async def connect(org_id, user_id, *, phone_number_id: str, waba_id: str, token:
                      "Meta ما لقت حساب واتساب بهالمعرّف بيقدر رمز الدخول يشوفه. تأكد من المعرّف، وإن الرمز من نفس التطبيق.",
                      "POST", f"{waba_id}/subscribed_apps", creds)
     notice = await _offer_notice(waba_id, creds)
+    await _offer_first(waba_id, creds)
     return await db.fetchrow(
         """insert into whatsapp_connections(org_id,phone_number_id,waba_id,display_phone,verified_name,credentials_encrypted,verify_token,notice_status,created_by)
            values($1,$2,$3,$4,$5,$6,$7,$8,$9)
@@ -294,6 +320,7 @@ async def check(conn: dict) -> dict:
     notice = await notice_status(conn["waba_id"], creds)
     if notice == "MISSING":
         notice = await _offer_notice(conn["waba_id"], creds)
+    await _offer_first(conn["waba_id"], creds)
     blocked = await _blocked(conn, creds)
     row = await db.fetchrow(
         """update whatsapp_connections set display_phone=$2, verified_name=$3, notice_status=$4, last_error=null,
@@ -302,6 +329,49 @@ async def check(conn: dict) -> dict:
     if blocked:
         raise blocked
     return row
+
+
+async def name_state(conn: dict) -> dict:
+    """The name customers see and how Meta's review of a change stands. `stage` is None when Meta doesn't say."""
+    creds = unseal(conn)
+
+    async def ask(fields):
+        return await call("GET", conn["phone_number_id"], creds, params={"fields": fields})
+    try:
+        try:
+            info = await ask("verified_name,name_status,new_display_name,new_name_status")
+        except Problem as e:
+            if e.code != 100:
+                raise
+            info = await ask("verified_name")  # Meta doesn't give the review fields to every app.
+    except Problem as e:
+        if e.code == 190:
+            await _broken(conn["id"], e)
+        raise
+    new = str(info.get("new_display_name") or "")[:120]
+    status = info.get("new_name_status") if new else info.get("name_status")
+    stage = {"PENDING_REVIEW": "pending", "DECLINED": "declined", "APPROVED": "approved", "AVAILABLE_WITHOUT_REVIEW": "approved"}.get(status)
+    return {"name": str(info.get("verified_name") or "")[:120], "new_name": new, "stage": stage}
+
+
+async def activate_name(conn: dict, pin: str) -> dict:
+    """Meta shows an approved new name only after the number is registered again, with its two-step PIN."""
+    pin = clean_text(pin).replace(" ", "")
+    if not re.fullmatch(r"[0-9]{6}", pin):
+        raise Problem("The PIN is 6 digits.", "الرقم السري 6 أرقام.", field="pin")
+    stage = (await name_state(conn))["stage"]
+    if stage == "pending":
+        raise Problem("Meta is still reviewing the new name. Try again after it is approved.", "Meta لسا بتراجع الاسم الجديد. جرّب بعد ما توافق عليه.")
+    if stage == "declined":
+        raise Problem("Meta declined this name. Change it in WhatsApp Manager and wait for approval.",
+                      "Meta رفضت هالاسم. غيّره من WhatsApp Manager واستنى الموافقة.")
+    await call("POST", f"{conn['phone_number_id']}/register", unseal(conn), body={"messaging_product": "whatsapp", "pin": pin})
+    try:
+        name = (await name_state(conn))["name"]
+    except Problem:
+        name = ""  # The registration went through; the name is read again at the next check.
+    return await db.fetchrow("update whatsapp_connections set verified_name=coalesce(nullif($2,''),verified_name), updated_at=now() where id=$1 returning *",
+                             conn["id"], name)
 
 
 async def _broken(conn_id, e: Problem) -> None:
@@ -323,6 +393,40 @@ async def send_text(conn: dict, phone, text: str) -> str | None:
     if not to:
         raise Problem("There is no phone number to answer.", "ما في رقم تلفون نرد عليه.")
     return await _send(conn, {"recipient_type": "individual", "to": to, "type": "text", "text": {"body": text[:4000], "preview_url": False}})
+
+
+def first_words(shop: dict) -> dict:
+    """What a customer who hasn't written reads, with {{2}} left where the shop's own words go."""
+    names = {"ar": shop["name_ar"] or shop["name"], "en": shop["name"]}
+    return {lang: text.replace("{{1}}", " ".join(str(names[lang]).split())[:100]) for lang, (text, _) in FIRST_BODY.items()}
+
+
+async def send_first(conn: dict, phone, shop: dict, text: str) -> tuple[str | None, str]:
+    """Writes to a customer first. Returns Meta's id for the message and the words the customer got."""
+    to, said = number(phone), " ".join(text.split())
+    if not to:
+        raise Problem("The phone number is not complete.", "رقم التلفون مش كامل.")
+    if len(said) > MOST_FIRST:
+        raise Problem(f"A first message can hold {MOST_FIRST} characters. Shorten it.", f"أول رسالة بتوسع {MOST_FIRST} حرف. اختصرها شوي.")
+    lang = "ar" if re.search(r"[\u0600-\u06FF]", said) else "en"
+    name = " ".join(str((shop["name_ar"] if lang == "ar" else None) or shop["name"]).split())[:100]
+    try:
+        wa_id = await _send(conn, {"to": to, "type": "template", "template": {
+            "name": FIRST, "language": {"code": lang},
+            "components": [{"type": "body", "parameters": [{"type": "text", "text": v} for v in (name, said)]}]}})
+    except Problem as e:
+        if e.code not in (132001, 132015):
+            raise
+        state = await _offer_first(conn["waba_id"], unseal(conn))
+        if state == "REJECTED":
+            raise Problem("Meta declined the wording Idrak uses to write first. Ask the customer to write to your number, then answer here.",
+                          "Meta رفضت صيغة أول رسالة تبع إدراك. خلّي الزبون يراسل رقمك، وبعدها رد عليه من هون.", e.code) from None
+        if e.code == 132015:
+            raise Problem("Meta paused first messages from your number for now. Ask the customer to write to your number, then answer here.",
+                          "Meta موقّفة أول رسالة من رقمك مؤقتاً. خلّي الزبون يراسل رقمك، وبعدها رد عليه من هون.", e.code) from None
+        raise Problem("Not sent. Meta must approve the first-message wording once for your number, usually within a day. Try again after that.",
+                      "ما انبعثت. لازم Meta توافق مرة وحدة على صيغة أول رسالة لرقمك، عادةً خلال يوم. جرّب بعدها.", e.code) from None
+    return wa_id, first_words(shop)[lang].replace("{{2}}", said)
 
 
 async def send_notice(org_id, phone, shop: str, text: str, locale: str = "ar") -> str | None:

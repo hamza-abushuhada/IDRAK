@@ -28,6 +28,7 @@ const ACTIONS: Record<string, [string, string]> = {
   "report.sent": ["Report sent", "انبعت تقرير"],
   "notification.sent": ["Notification sent", "انبعت إشعار"],
   "whatsapp.connected": ["WhatsApp connected", "انربط واتساب"],
+  "whatsapp.name_activated": ["WhatsApp name activated", "تفعّل اسم واتساب"],
   "whatsapp.disconnected": ["WhatsApp disconnected", "انفصل واتساب"],
   "order.pasted": ["Order added from a message", "انضاف طلب من رسالة"],
   "order.accepted": ["Order accepted", "انقبل طلب"],

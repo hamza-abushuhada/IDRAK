@@ -142,7 +142,18 @@ async def arrive(org_id, m: dict) -> str | None:
             f"""select id from whatsapp_orders where org_id=$1 and sender_key=$2 and status in ('new','ignored') and handled_by is null
                   and source='whatsapp' and last_message_at > now() - interval '{SAME_ORDER_FOR}' order by last_message_at desc limit 1""",
             org_id, m["sender_key"])
-        if order:
+        ours = None if order or not m["phone"] else await c.fetchrow(
+            """select o.id, o.sender_name from whatsapp_orders o where o.org_id=$1 and o.source='pasted' and o.status in ('new','accepted')
+                 and regexp_replace(o.phone,'\\D','','g')=regexp_replace($2,'\\D','','g')
+                 and exists (select 1 from whatsapp_messages s where s.order_id=o.id and s.direction='out' and s.sent_at > now() - interval '3 days')
+               order by o.last_message_at desc limit 1""", org_id, m["phone"])
+        if ours:
+            # They are answering a message the shop sent first: it stays with that order, which a person already filled in.
+            order = ours["id"]
+            await c.execute("update whatsapp_orders set last_message_at=now(), updated_at=now() where id=$1", order)
+            await c.execute("insert into notifications(org_id,kind,title,link) values($1,'order',$2,$3)", org_id,
+                            f"New WhatsApp message from {ours['sender_name'] or m['name'] or m['phone']}", f"/app/sales?tab=whatsapp&order={order}")
+        elif order:
             await c.execute("""update whatsapp_orders set read_state='waiting', read_attempts=0, last_message_at=now(), updated_at=now(),
                                  sender_name=coalesce(sender_name,$2), phone=coalesce(phone,$3) where id=$1""", order, m["name"], m["phone"])
         else:
@@ -291,7 +302,46 @@ async def _write_items(c, org_id, order_id, items: list[dict]) -> None:
 async def read_soon(order_id) -> None:
     await asyncio.sleep(WAIT_FOR_MORE_S)
     if await db.fetchval(f"select 1 from whatsapp_orders where id=$1 and last_message_at <= now() - interval '{WAIT_FOR_MORE_S - 1} seconds'", order_id):
-        await read(order_id)
+        if not await read(order_id):
+            org_id = await db.fetchval("select org_id from whatsapp_orders where id=$1 and source='pasted'", order_id)
+            if org_id:
+                await _fetch_media(org_id, order_id)
+
+
+def talks(org: str = "") -> str:
+    """Two tables for a WITH, for one business when `org` names its parameter. `talk`: who wrote through WhatsApp in the
+    last 24 hours, which is how long WhatsApp lets the shop write back. `turn`: of those, who has had no answer since,
+    on the one order of theirs to answer from. An answer that failed is no answer."""
+    return f"""talk as (
+        select w.org_id, regexp_replace(w.phone,'\\D','','g') phone,
+          max(m.sent_at) filter (where m.direction='in' and m.wa_id is not null) last_in,
+          max(m.sent_at) filter (where m.direction='out' and m.delivery is distinct from 'failed') last_out,
+          (array_agg(w.id order by m.sent_at desc, m.seq desc) filter (where m.direction='in' and m.wa_id is not null))[1] last_order
+        from whatsapp_messages m join whatsapp_orders w on w.id=m.order_id join whatsapp_connections k on k.org_id=w.org_id
+        where m.sent_at > now() - interval '24 hours' and w.phone is not null {f'and m.org_id={org}' if org else ''} group by 1, 2),
+      turn as (
+        select distinct on (t.org_id, t.phone) o.id, o.org_id, o.status, t.last_in
+        from talk t join whatsapp_orders o on o.org_id=t.org_id and regexp_replace(o.phone,'\\D','','g')=t.phone
+        where t.last_in is not null and (t.last_out is null or t.last_out < t.last_in)
+          and (o.status in ('new','accepted') or (o.status='ignored' and o.handled_by is null))
+        order by t.org_id, t.phone, (o.status='ignored'), (o.id=t.last_order) desc, o.created_at desc)"""
+
+
+async def remind() -> int:
+    """Tells the shop, once for each customer message, when an order is about to pass WhatsApp's 24 hours unanswered."""
+    async with db.transaction() as c:
+        await c.execute("select pg_advisory_xact_lock(hashtextextended('orders.remind', 35))")
+        rows = await c.fetch(
+            f"""with {talks()}, due as (
+                  select t.org_id, t.last_in, coalesce(o.sender_name, o.phone) who, '/app/sales?tab=whatsapp&order=' || o.id link
+                  from turn t join whatsapp_orders o on o.id=t.id
+                  where t.status in ('new','accepted') and t.last_in <= now() - interval '22 hours')
+                insert into notifications(org_id,kind,title,link)
+                select org_id, 'order', 'Answer ' || who || ' on WhatsApp before the 24 hours end', link from due
+                where not exists (select 1 from notifications n where n.org_id=due.org_id and n.kind='order' and n.link=due.link
+                                    and n.title like 'Answer %' and n.created_at > due.last_in)
+                returning id""")
+    return len(rows)
 
 
 async def read_waiting(limit: int = 20) -> int:

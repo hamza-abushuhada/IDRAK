@@ -232,6 +232,119 @@ class Answers(Orders):
         self.assertEqual((m["direction"], m["body"], m["delivery"]), ("in", "بندورة", None))
 
 
+class WritingFirst(Orders):
+    async def pasted(self, phone="0791234567"):
+        with self.reads(("x", self.tomato, 1, True)):
+            r = await self.call("POST", "/whatsapp/orders/paste", json={"text": "بندورة", "phone": phone})
+        self.assertEqual(r.status_code, 200, r.text)
+        return (await self.only())
+
+    async def first(self, order, **more):
+        async def send(conn, phone, shop, text):
+            return "first1", f"[{text}]"
+        with patch.object(W, "send_first", send):
+            return await self.call("POST", f"/whatsapp/orders/{order}/reply", json={"text": "جاهز", **more})
+
+    async def test_a_customer_who_never_wrote_gets_the_approved_wording_only_when_asked(self):
+        o = await self.pasted()
+        self.assertFalse(o["can_answer"])
+        self.assertIn("{{2}}", o["first"]["ar"])
+        self.assertFalse((await self.first(o["id"])).json()["sent"])
+        r = await self.first(o["id"], first=True)
+        self.assertEqual(r.json(), {"sent": True}, r.text)
+        out = [m for m in (await self.only())["messages"] if m["direction"] == "out"]
+        self.assertEqual([(m["body"], m["delivery"]) for m in out], [("[جاهز]", "accepted")])
+
+    async def test_their_reply_joins_that_order_and_opens_free_writing(self):
+        o = await self.pasted()
+        await self.first(o["id"], first=True)
+        with self.reads(is_order=False):
+            await self.meta("تمام")
+        after = await self.only()
+        self.assertEqual((after["id"], after["messages"][-1]["body"], len(after["lines"])), (o["id"], "تمام", 1))
+        self.assertTrue(after["can_answer"])
+        self.assertIsNone(after["first"])
+        self.assertEqual(await self.pool.fetchval("select count(*) from notifications where link like $1", f"%{o['id']}"), 1)
+
+    async def test_an_order_added_by_hand_for_someone_who_wrote_today_is_answered_freely(self):
+        with self.reads(is_order=False):
+            await self.meta("مرحبا")
+        with self.reads(("x", self.tomato, 1, True)):
+            r = await self.call("POST", "/whatsapp/orders/paste", json={"text": "بندورة", "phone": "0791234567"})
+        self.assertTrue(r.json()["can_answer"], r.text)
+        with self.reads(("x", self.tomato, 1, True)):
+            r = await self.call("POST", "/whatsapp/orders/paste", json={"text": "بندورة", "phone": "0791234568"})
+        self.assertFalse(r.json()["can_answer"], r.text)
+
+
+class Waiting(Orders):
+    async def wrote(self, text, hours, phone="962791234567", order=True):
+        """The customer writes, `hours` ago. Returns nothing: orders are looked up by what they say."""
+        wamid = uuid.uuid4().hex
+        with self.reads(*([("x", self.tomato, 1, True)] if order else []), is_order=order):
+            await self.meta(text, wamid, phone)
+        await self.pool.execute("""update whatsapp_orders set last_message_at=now()-$2*interval '1 hour', created_at=now()-$2*interval '1 hour'
+                                   where id=(select order_id from whatsapp_messages where wa_id=$1)""", wamid, hours)
+        await self.pool.execute("update whatsapp_messages set sent_at=now()-$2*interval '1 hour' where wa_id=$1", wamid, hours)
+
+    async def listed(self, status=""):
+        r = await self.call("GET", f"/whatsapp/orders?status={status}")
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    async def answer(self, order, wamid):
+        with patch.object(W, "send_text", AsyncMock(return_value=wamid)):
+            r = await self.call("POST", f"/whatsapp/orders/{order}/reply", json={"text": "تمام"})
+        self.assertEqual(r.json(), {"sent": True}, r.text)
+
+    async def test_who_waits_is_first_and_the_nearest_to_closing_before_the_rest(self):
+        await self.wrote("late", 25, "962790000001")
+        await self.wrote("early", 2, "962790000002")
+        await self.wrote("soon", 23, "962790000003")
+        r = await self.listed()
+        self.assertEqual([(o["last_text"], o["waiting"], bool(o["answer_until"])) for o in r["items"]],
+                         [("soon", True, True), ("early", True, True), ("late", False, False)])
+        self.assertEqual((r["waiting"], [o["last_text"] for o in (await self.listed("waiting"))["items"]]), (2, ["soon", "early"]))
+
+    async def test_an_answer_ends_the_wait_and_a_failed_one_does_not(self):
+        await self.wrote("بندورة", 3)
+        [o] = (await self.listed())["items"]
+        await self.answer(o["id"], "a1")
+        [o] = (await self.listed())["items"]
+        self.assertEqual((o["waiting"], bool(o["answer_until"])), (False, True))
+        await self.news("a1", "failed", {"code": 131026})
+        self.assertTrue((await self.listed())["items"][0]["waiting"])
+
+    async def test_a_question_after_the_order_is_waiting_on_the_order(self):
+        await self.wrote("بندورة", 30)
+        [o] = (await self.listed())["items"]
+        self.assertFalse(o["waiting"])
+        await self.wrote("وين طلبي؟", 1, order=False)
+        [o] = (await self.listed())["items"]
+        self.assertTrue(o["waiting"])
+        full = (await self.call("GET", f"/whatsapp/orders/{o['id']}")).json()
+        self.assertTrue(full["can_answer"])
+        self.assertEqual((await self.call("GET", f"/whatsapp/orders/{full['wrote_in']}")).json()["last_text"], "وين طلبي؟")
+
+    async def test_a_question_with_no_order_shows_under_waiting_only(self):
+        await self.wrote("بكم البندورة؟", 1, order=False)
+        self.assertEqual((await self.listed())["items"], [])
+        self.assertEqual([o["last_text"] for o in (await self.listed("waiting"))["items"]], ["بكم البندورة؟"])
+
+    async def test_the_reminder_comes_once_near_the_end_and_only_for_who_waits(self):
+        async def told():
+            return [n["title"] for n in await self.pool.fetch("select title from notifications where title like 'Answer %' order by title")]
+        await self.wrote("early", 5, "962790000001")
+        await self.wrote("over", 25, "962790000002")
+        await self.wrote("question", 23, "962790000003", order=False)
+        await self.wrote("answered", 23, "962790000004")
+        await self.answer(next(o["id"] for o in (await self.listed())["items"] if o["last_text"] == "answered"), "a1")
+        self.assertEqual((await O.remind(), await told()), (0, []))
+        await self.wrote("soon", 23, "962790000005")
+        self.assertEqual((await O.remind(), await O.remind()), (1, 0))
+        self.assertEqual(await told(), ["Answer Sara on WhatsApp before the 24 hours end"])
+
+
 class WhoMay(Orders):
     async def test_only_meta_can_write_here(self):
         with self.reads(("x", self.tomato, 1, True)):
@@ -263,6 +376,8 @@ class WhoMay(Orders):
         r = await self.call("GET", "/whatsapp/connection")
         self.assertNotIn("the-token", r.text)
         self.assertEqual((await self.call("DELETE", "/whatsapp/connection")).status_code, 403)
+        self.assertEqual((await self.call("GET", "/whatsapp/connection/name")).status_code, 403)
+        self.assertEqual((await self.call("POST", "/whatsapp/connection/name", json={"pin": "123456"})).status_code, 403)
 
 
 class SentOutside(Orders):

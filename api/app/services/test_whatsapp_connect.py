@@ -106,5 +106,106 @@ class Check(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.checked(health), {"id": "c"}, health)
 
 
+class First(unittest.IsolatedAsyncioTestCase):
+    SHOP = {"name": "Shop", "name_ar": "المحل"}
+
+    async def send(self, text, refuse=None, state="MISSING"):
+        """Returns (what was sent, wordings offered to Meta, result, problem)."""
+        sent, offered = [], []
+
+        async def call(method, path, creds, body=None, params=None, **kw):
+            if path.endswith("/messages"):
+                sent.append(body)
+                if refuse:
+                    raise W._refusal(400, {"code": refuse})
+                return {"messages": [{"id": "wamid"}]}
+            if method == "POST":
+                offered.append(body["name"])
+                return {"status": "PENDING"}
+            return {"data": [] if state == "MISSING" else [{"name": W.FIRST, "status": state}]}
+        with patch.object(W, "call", new=call), patch.object(W, "unseal", return_value={}):
+            try:
+                return sent, offered, await W.send_first({"id": "c", "phone_number_id": "1", "waba_id": "2"}, "+962791425022", self.SHOP, text), None
+            except W.Problem as e:
+                return sent, offered, None, e
+
+    async def test_it_uses_the_approved_wording_in_the_language_written(self):
+        for text, lang, shop in (("طلبك\n جاهز", "ar", "المحل"), ("Your order\nis ready", "en", "Shop")):
+            [body], offered, (wa_id, shown), _ = await self.send(text)
+            flat = " ".join(text.split())
+            self.assertEqual((body["type"], body["to"], body["template"]["language"]["code"]), ("template", "962791425022", lang))
+            self.assertEqual([p["text"] for p in body["template"]["components"][0]["parameters"]], [shop, flat])
+            self.assertEqual((wa_id, offered), ("wamid", []))
+            self.assertIn(shop, shown)
+            self.assertIn(flat, shown)
+            self.assertNotIn("{{", shown)
+
+    async def test_a_wording_meta_does_not_know_is_offered_once_and_the_person_is_told(self):
+        _, offered, _, problem = await self.send("مرحبا", refuse=132001)
+        self.assertEqual(offered, [W.FIRST, W.FIRST])
+        self.assertIn("ما انبعثت", problem.detail["ar"])
+        _, offered, _, problem = await self.send("مرحبا", refuse=132001, state="PENDING")
+        self.assertEqual(offered, [])
+        self.assertIn("approve", problem.detail["en"])
+        _, _, _, problem = await self.send("مرحبا", refuse=132001, state="REJECTED")
+        self.assertIn("declined", problem.detail["en"])
+
+    async def test_too_long_is_refused_not_cut(self):
+        sent, _, _, problem = await self.send("a" * 601)
+        self.assertEqual(sent, [])
+        self.assertIn("600", problem.detail["en"])
+
+    def test_the_wordings_keep_metas_rules(self):
+        for text, example in W.FIRST_BODY.values():
+            self.assertEqual(len(example), 2)
+            self.assertFalse(text.startswith("{{") or text.endswith("}}"))
+            self.assertLess(len(text) + 100 + W.MOST_FIRST, 1024)
+
+
+class NewName(unittest.IsolatedAsyncioTestCase):
+    async def activate(self, info, pin="123456", register=None):
+        """Returns (what was registered, row, problem)."""
+        sent = []
+
+        async def call(method, path, creds, body=None, params=None, **kw):
+            if path.endswith("/register"):
+                sent.append(body)
+                if register:
+                    raise register
+                return {"success": True}
+            if isinstance(info, Exception) and "name_status" in params["fields"]:
+                raise info
+            return {"verified_name": "New"} if isinstance(info, Exception) else info
+        with patch.object(W, "call", new=call), patch.object(W, "unseal", return_value={}), \
+                patch.object(W.db, "execute", new=AsyncMock()), patch.object(W.db, "fetchrow", new=AsyncMock(side_effect=lambda sql, *a: a)):
+            try:
+                return sent, await W.activate_name({"id": "c", "phone_number_id": "1"}, pin), None
+            except W.Problem as e:
+                return sent, None, e
+
+    async def test_an_approved_name_is_registered_with_the_pin(self):
+        for info in ({"verified_name": "New", "name_status": "APPROVED"}, {"verified_name": "New", "name_status": "AVAILABLE_WITHOUT_REVIEW"},
+                     {"verified_name": "New", "new_display_name": "New", "new_name_status": "APPROVED"}, {"verified_name": "New"},
+                     W.Problem("no such field", "x", 100)):
+            sent, row, problem = await self.activate(info, "١٢٣ ٤٥٦")
+            self.assertIsNone(problem, info)
+            self.assertEqual(sent, [{"messaging_product": "whatsapp", "pin": "123456"}])
+            self.assertEqual(row, ("c", "New"))
+
+    async def test_nothing_is_registered_while_meta_reviews_or_after_it_declines(self):
+        for status, word in (("PENDING_REVIEW", "reviewing"), ("DECLINED", "declined")):
+            for info in ({"name_status": "APPROVED", "new_display_name": "New", "new_name_status": status}, {"name_status": status}):
+                sent, _, problem = await self.activate(info)
+                self.assertEqual(sent, [])
+                self.assertIn(word, problem.detail["en"])
+
+    async def test_a_wrong_pin_is_blamed_on_the_pin(self):
+        for pin in ("12345", "1234567", "abcdef", ""):
+            sent, _, problem = await self.activate({"name_status": "APPROVED"}, pin)
+            self.assertEqual((sent, set(problem.fields)), ([], {"pin"}))
+        _, _, problem = await self.activate({"name_status": "APPROVED"}, register=W._refusal(400, {"code": 133005}))
+        self.assertEqual(set(problem.fields), {"pin"})
+
+
 if __name__ == "__main__":
     unittest.main()

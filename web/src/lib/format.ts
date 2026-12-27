@@ -38,6 +38,14 @@ export function dateTime(v: string | Date | null | undefined, locale: Loc = "en"
   return date(v, locale, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
+/** How long is left until a moment, such as "5 hours". Null once it has passed. */
+export function timeLeft(until: string | null | undefined, locale: Loc = "en") {
+  const minutes = until ? Math.floor((new Date(until).getTime() - Date.now()) / 60000) : 0;
+  if (minutes < 1) return null;
+  const [n, unit] = minutes < 60 ? [minutes, "minute"] : [Math.floor(minutes / 60), "hour"];
+  return new Intl.NumberFormat(locale === "ar" ? "ar-u-nu-latn" : "en", { style: "unit", unit, unitDisplay: "long" }).format(n);
+}
+
 export function timeAgo(v: string | Date, locale: Loc = "en") {
   const d = typeof v === "string" ? new Date(v) : v;
   const s = (Date.now() - d.getTime()) / 1000;

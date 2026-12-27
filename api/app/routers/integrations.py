@@ -760,7 +760,7 @@ async def cron_connect_sync(request: Request):
     await jobs.schedule_maintenance_due("webhook_health", every="6 hours")
     result = await jobs.drain()
     await jobs.run_maintenance(20, 40, ("webhook_health",))
-    for work in (orders.read_waiting, alerts.run_due):
+    for work in (orders.read_waiting, orders.remind, alerts.run_due):
         try:
             await work()
         except Exception as e:

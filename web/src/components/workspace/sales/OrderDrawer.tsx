@@ -14,6 +14,7 @@ import { Badge, Button, Field, Input, Skeleton, Textarea } from "@/components/ui
 import { Drawer, PAYMENTS, useDebounced, useHref } from "@/components/workspace/common";
 import { CustomerPicker, type PickedCustomer } from "@/components/workspace/customers/CustomerPicker";
 import { OrderFile } from "./OrderFile";
+import { TimeToAnswer } from "./TimeToAnswer";
 import { isOnItsWay, isReading, ORDER_STATUSES, senderName, type Order, type OrderMessage, type OrderStatus } from "./orders";
 
 type Line = { key: string; said: string; product_id: string | null; quantity: string; price: string; sure: boolean; name: string | null; name_ar: string | null; size: string | null };
@@ -37,7 +38,7 @@ export default function OrderDrawer({ id, onClose }: { id: string; onClose: () =
   return (
     <Drawer open onOpenChange={(open) => { if (!open) onClose(); }}
       title={<bdi>{o ? senderName(o, nm) || o.phone || tx("WhatsApp order", "طلب واتساب") : tx("WhatsApp order", "طلب واتساب")}</bdi>}
-      subtitle={o && s && <span className="flex flex-wrap items-center gap-2"><Badge tone={s.tone}>{tx(s.en, s.ar)}</Badge><span className="num">{dateTime(o.created_at, locale)}</span></span>}>
+      subtitle={o && s && <span className="flex flex-wrap items-center gap-2"><Badge tone={s.tone}>{tx(s.en, s.ar)}</Badge>{o.waiting && <Badge tone="terra">{tx("Waiting for you", "بانتظار ردك")}</Badge>}<span className="num">{dateTime(o.created_at, locale)}</span></span>}>
       {q.error ? <ErrorBox error={q.error} retry={q.refetch} /> : !o ? <div className="space-y-3">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-14" />)}</div> : <Body o={o} />}
     </Drawer>
   );
@@ -95,6 +96,11 @@ function Body({ o }: { o: Order }) {
           </div>
         ))}
       </section>
+      {o.wrote_in && (
+        <p className="-mt-4 text-[13px] text-ink-2">{tx("This customer has written since, in another message. ", "هالزبون كتبلك بعدها برسالة ثانية. ")}
+          <Link href={href(`/app/sales?tab=whatsapp&order=${o.wrote_in}`)} className="font-medium text-terra underline-offset-4 hover:underline">{tx("Open it", "افتحها")}</Link>
+        </p>
+      )}
 
       {isReading(o) ? (
         <p role="status" className="flex items-center gap-2 text-[14px] text-ink-2"><span className="idrak-shimmer">{tx("Idrak is reading the order", "إدراك عم يقرأ الطلب")}</span><span className="idrak-dots"><i /><i /><i /></span></p>
@@ -147,7 +153,7 @@ function Body({ o }: { o: Order }) {
             {o.sale_id && <Badge tone="olive"><Check size={12} />{tx("In your sales", "ضمن مبيعاتك")}</Badge>}
           </section>
           {selling && !o.sale_id && <ToSale id={o.id} onDone={() => setSelling(false)} />}
-          <Reply key={`${o.status}:${o.phone}`} o={o} text={confirmText} phone={d.phone} />
+          <Reply key={`${o.status}:${o.phone}`} o={o} text={confirmText} details={confirmText.split("\n").slice(1).join(" ")} phone={d.phone} />
         </>
       )}
     </div>
@@ -248,22 +254,35 @@ function ToSale({ id, onDone }: { id: string; onDone: () => void }) {
   );
 }
 
-function Reply({ o, text, phone }: { o: Order; text: string; phone: string }) {
+const FIRST_MOST = 600;
+
+function Reply({ o, text, details, phone }: { o: Order; text: string; details: string; phone: string }) {
   const tx = useTx();
+  const first = o.can_answer ? null : o.first;
+  const moved = phone !== (o.phone || "");
   const [typed, setTyped] = useState<string | null>(null);
-  const value = typed ?? (o.lines.length && o.status !== "ignored" && o.status !== "cancelled" ? text : "");
-  const send = useApiMutation<{ text: string }, { sent: boolean; url?: string }>("POST", `/whatsapp/orders/${o.id}/reply`, {
+  const value = typed ?? (o.lines.length && o.status !== "ignored" && o.status !== "cancelled" ? (first ? details : text) : "");
+  const send = useApiMutation<{ text: string; first?: boolean }, { sent: boolean; url?: string }>("POST", `/whatsapp/orders/${o.id}/reply`, {
     invalidate: ["/whatsapp/orders"], errorTitle: tx("Couldn't send", "ما قدرنا نبعث"),
     onSuccess: (r) => { if (r.sent) { setTyped(""); toast(tx("Handed to WhatsApp", "استلمها واتساب"), tx("Whether it arrived shows under the message.", "بيبيّن تحت الرسالة إذا وصلت الزبون."), "info"); } else if (r.url) window.location.href = r.url; },
   });
   return (
     <section className="border-t border-line pt-5">
-      <h3 className="mb-2.5 font-serif text-[17px] text-ink">{tx("Answer the customer", "رد على الزبون")}</h3>
-      <Textarea dir="auto" rows={Math.min(8, Math.max(3, value.split("\n").length + 1))} maxLength={2000} value={value} onChange={(e) => setTyped(e.target.value)} aria-label={tx("Answer the customer", "رد على الزبون")} />
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+        <h3 className="font-serif text-[17px] text-ink">{tx("Answer the customer", "رد على الزبون")}</h3>
+        {o.can_answer && <TimeToAnswer o={o} />}
+      </div>
+      <Textarea dir="auto" rows={Math.min(8, Math.max(3, value.split("\n").length + 1))} maxLength={first ? FIRST_MOST : 2000} value={value} onChange={(e) => setTyped(e.target.value)} aria-label={tx("Answer the customer", "رد على الزبون")} />
       {o.can_answer ? (
         <Button variant="olive" className="mt-3" loading={send.isPending} disabled={!value.trim()} onClick={() => send.mutate({ text: value.trim() })}><Send size={15} />{tx("Send on WhatsApp", "ابعث على واتساب")}</Button>
-      ) : (
-        <Button variant="olive" className="mt-3" disabled={!value.trim()} onClick={() => { const url = waLink(value.trim(), phone); if (!openLater()(url)) window.location.href = url; }}><WhatsAppIcon size={15} />{tx("Open in WhatsApp", "افتح بواتساب")}</Button>
+      ) : first ? (
+        <div className="mt-3 space-y-3">
+          {value.trim() && <div className="rounded-2xl bg-olive-soft px-3.5 py-2.5 text-[13.5px] leading-relaxed text-ink"><p className="mb-1 text-[12px] text-ink-3">{tx("The customer will read", "الزبون رح يقرأ")}</p><p dir="auto" className="text-start [overflow-wrap:anywhere]">{first[/[\u0600-\u06FF]/.test(value) ? "ar" : "en"].replace("{{2}}", () => value.trim().replace(/\s+/g, " "))}</p></div>}
+          <p className="text-[12.5px] leading-relaxed text-ink-3">{tx("This customer hasn't written to your number in the last 24 hours, so WhatsApp only allows this wording, and Meta may charge for it. Send it only to someone who agreed to hear from you. Once they reply, you can write freely.", "هالزبون ما راسل رقمك بآخر 24 ساعة، فواتساب بيسمح بهالصيغة بس، وMeta ممكن تحاسبك عليها. ابعثها بس لزبون موافق تراسله. لما يرد، بتكتبله اللي بدك.")}</p>
+          {moved && <p className="text-[12.5px] text-danger">{tx("Save the new phone number first.", "احفظ رقم التلفون الجديد أول.")}</p>}
+          <Button variant="olive" loading={send.isPending} disabled={!value.trim() || moved} onClick={() => send.mutate({ text: value.trim(), first: true })}><Send size={15} />{tx("Send from Idrak", "ابعث من إدراك")}</Button>
+        </div>
+      ) : (        <Button variant="olive" className="mt-3" disabled={!value.trim()} onClick={() => { const url = waLink(value.trim(), phone); if (!openLater()(url)) window.location.href = url; }}><WhatsAppIcon size={15} />{tx("Open in WhatsApp", "افتح بواتساب")}</Button>
       )}
     </section>
   );

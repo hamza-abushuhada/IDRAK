@@ -82,6 +82,34 @@ async def check(request: Request, ctx: Ctx = Depends(require("manage_integration
         raise HTTPException(422, e.detail) from None
 
 
+@router.get("/connection/name")
+async def name(ctx: Ctx = Depends(require("manage_integrations"))):
+    conn = await W.connection(ctx.org_id)
+    if not conn:
+        raise HTTPException(404, "Not connected")
+    try:
+        return await W.name_state(conn)
+    except W.Problem as e:
+        raise HTTPException(422, e.detail) from None
+
+
+class PinIn(BaseModel):
+    pin: str = Field(max_length=40)
+
+
+@router.post("/connection/name")
+async def activate_name(body: PinIn, request: Request, ctx: Ctx = Depends(require("manage_integrations"))):
+    conn = await W.connection(ctx.org_id)
+    if not conn:
+        raise HTTPException(404, "Not connected")
+    try:
+        conn = await W.activate_name(conn, body.pin)
+    except W.Problem as e:
+        raise HTTPException(422, {**e.detail, "fields": e.fields}) from None
+    await db.audit(ctx.org_id, ctx.user.id, "whatsapp.name_activated", "whatsapp", conn["display_phone"], {"name": conn["verified_name"]})
+    return {"available": True, "connection": _shown(conn, request, True)}
+
+
 @router.delete("/connection")
 async def disconnect(ctx: Ctx = Depends(require("manage_integrations"))):
     conn = await W.connection(ctx.org_id)
@@ -131,13 +159,16 @@ async def webhook(conn_id: UUID, request: Request, background: BackgroundTasks):
     return {"ok": True}
 
 
-LISTED = """select o.id, o.source, o.sender_name, o.phone, o.customer_id, o.status, o.read_state, o.address, o.wanted_at, o.notes, o.sale_id,
+LISTED = f"""with {O.talks('$1')}
+    select o.id, o.source, o.sender_name, o.phone, o.customer_id, o.status, o.read_state, o.address, o.wanted_at, o.notes, o.sale_id,
     o.last_message_at, o.created_at, c.full_name customer, c.full_name_ar customer_ar,
     (select count(*) from whatsapp_order_items i where i.order_id=o.id) items,
     (select count(*) from whatsapp_order_items i where i.order_id=o.id and (i.product_id is null or not i.sure)) unsure,
     (select sum(round(i.quantity*i.unit_price,3)) from whatsapp_order_items i where i.order_id=o.id) total,
-    (select m.body from whatsapp_messages m where m.order_id=o.id and m.direction='in' and m.body is not null order by m.sent_at desc, m.seq desc limit 1) last_text
-    from whatsapp_orders o left join customers c on c.id=o.customer_id"""
+    (select m.body from whatsapp_messages m where m.order_id=o.id and m.direction='in' and m.body is not null order by m.sent_at desc, m.seq desc limit 1) last_text,
+    talk.last_in + interval '24 hours' answer_until, turn.id is not null waiting, nullif(talk.last_order, o.id) wrote_in
+    from whatsapp_orders o left join customers c on c.id=o.customer_id
+    left join talk on talk.phone=regexp_replace(o.phone,'\\D','','g') left join turn on turn.id=o.id"""
 
 
 @router.get("/orders")
@@ -147,6 +178,8 @@ async def orders(q: str | None = None, status: str | None = None, offset: int = 
     if status in O.MOVES:
         args.append(status)
         where.append(f"o.status=${len(args)}")
+    elif status == "waiting":
+        where.append("o.id in (select id from turn)")
     else:
         where.append("o.status<>'ignored'")
     if q:
@@ -155,16 +188,17 @@ async def orders(q: str | None = None, status: str | None = None, offset: int = 
             or exists (select 1 from whatsapp_messages m where m.order_id=o.id and m.body ilike ${len(args)}))""")
     w = " and ".join(where)
     start, size = paging.bounds(offset, limit)
-    counts, total, items = await asyncio.gather(
+    counts, total, waiting, items = await asyncio.gather(
         db.fetch("select status, count(*) n from whatsapp_orders where org_id=$1 group by 1", ctx.org_id),
-        db.fetchval(f"select count(*) from whatsapp_orders o where {w}", *args),
-        db.fetch(f"{LISTED} where {w} order by (o.status='new') desc, o.last_message_at desc, o.id offset {start} limit {size}", *args))
-    return {"items": items, "total": total, "counts": {r["status"]: r["n"] for r in counts}}
+        db.fetchval(f"with {O.talks('$1')} select count(*) from whatsapp_orders o where {w}", *args),
+        db.fetchval(f"with {O.talks('$1')} select count(*) from turn", ctx.org_id),
+        db.fetch(f"{LISTED} where {w} order by (turn.id is null), turn.last_in, (o.status='new') desc, o.last_message_at desc, o.id offset {start} limit {size}", *args))
+    return {"items": items, "total": total, "waiting": waiting, "counts": {r["status"]: r["n"] for r in counts}}
 
 
 async def _one(ctx: Ctx, order_id) -> dict:
-    o, items, messages, conn = await asyncio.gather(
-        db.fetchrow(f"{LISTED} where o.id=$1 and o.org_id=$2", order_id, ctx.org_id),
+    o, items, messages, conn, shop = await asyncio.gather(
+        db.fetchrow(f"{LISTED} where o.org_id=$1 and o.id=$2", ctx.org_id, order_id),
         db.fetch("""select i.id, i.said, i.product_id, i.quantity, i.unit_price, i.sure, p.name, p.name_ar, p.size, p.price
                     from whatsapp_order_items i left join products p on p.id=i.product_id and p.org_id=i.org_id
                     where i.order_id=$1 and i.org_id=$2 order by i.position""", order_id, ctx.org_id),
@@ -172,15 +206,16 @@ async def _one(ctx: Ctx, order_id) -> dict:
                            m.delivery, m.delivery_code, m.delivery_note
                     from whatsapp_messages m left join whatsapp_files f on f.message_id=m.id
                     where m.order_id=$1 and m.org_id=$2 order by m.sent_at, m.seq""", order_id, ctx.org_id),
-        W.connection(ctx.org_id))
+        W.connection(ctx.org_id),
+        db.fetchrow("select name, name_ar from organizations where id=$1", ctx.org_id))
     if not o:
         raise HTTPException(404, "Order not found")
-    can_answer = bool(conn and conn["status"] != "error" and o["source"] == "whatsapp" and W.number(o["phone"]) and await db.fetchval(
-        "select 1 from whatsapp_messages where order_id=$1 and direction='in' and sent_at > now() - interval '24 hours' limit 1", order_id))
+    to = W.number(o["phone"]) if conn and conn["status"] != "error" else None
+    can_answer = bool(to and o["answer_until"])
     for m in messages:
         code, note = m.pop("delivery_code"), m.pop("delivery_note")
         m["problem"] = W.why_failed(code, note) if m["delivery"] == "failed" else None
-    return {**o, "lines": items, "messages": messages, "can_answer": can_answer}
+    return {**o, "lines": items, "messages": messages, "can_answer": can_answer, "first": W.first_words(shop) if to and not can_answer else None}
 
 
 @router.get("/orders/{order_id}")
@@ -301,21 +336,28 @@ async def read_again(order_id: UUID, ctx: Ctx = Depends(require("manage_orders")
 
 class ReplyIn(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
+    first: bool = False  # The person saw that this is a paid first message.
 
 
 @router.post("/orders/{order_id}/reply")
 async def reply(order_id: UUID, body: ReplyIn, ctx: Ctx = Depends(require("manage_orders"))):
     o = await _one(ctx, order_id)
-    if not o["can_answer"]:
+    if not o["can_answer"] and not (body.first and o["first"]):
         return {"sent": False, "url": W.link(body.text, o["phone"])}
+    text = body.text
     try:
-        wa_id = await W.send_text(await W.connection(ctx.org_id), o["phone"], body.text)
+        conn = await W.connection(ctx.org_id)
+        if o["can_answer"]:
+            wa_id = await W.send_text(conn, o["phone"], text)
+        else:
+            shop = await db.fetchrow("select name, name_ar from organizations where id=$1", ctx.org_id)
+            wa_id, text = await W.send_first(conn, o["phone"], shop, text)
     except W.Problem as e:
         raise HTTPException(422, e.detail) from None
     # Meta's news about this message can get here first; it left a row with no words, which this fills in.
     await db.execute("""insert into whatsapp_messages(org_id,order_id,wa_id,direction,body,delivery) values($1,$2,$3,'out',$4,'accepted')
                         on conflict (org_id,wa_id) do update set order_id=excluded.order_id, body=excluded.body""",
-                     ctx.org_id, order_id, wa_id, body.text)
+                     ctx.org_id, order_id, wa_id, text)
     await db.audit(ctx.org_id, ctx.user.id, "order.answered", "whatsapp_order", str(order_id))
     return {"sent": True}
 
