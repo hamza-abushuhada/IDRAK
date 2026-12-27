@@ -410,6 +410,16 @@ async def move(org_id, user_id, order_id, to: str) -> dict:
                where id=$1 returning *""", order_id, to, customer, user_id))
 
 
+async def delete(org_id, order_id) -> bool:
+    """Deletes a conversation for good: its messages, files and products go with it, and the notifications that name the
+    customer. A sale made from it stays, and so does the customer."""
+    async with db.transaction() as c:
+        if not await c.fetchval("delete from whatsapp_orders where id=$1 and org_id=$2 returning id", order_id, org_id):
+            return False
+        await c.execute("delete from notifications where org_id=$1 and kind='order' and link=$2", org_id, f"/app/sales?tab=whatsapp&order={order_id}")
+    return True
+
+
 async def to_sale(org_id, user_id, order_id, branch_id, payment: str) -> str:
     from .pos import pipeline
     async with db.transaction() as c:

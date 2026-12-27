@@ -9,6 +9,7 @@ import { dateTime, jd, num, timeAgo } from "@/lib/format";
 import { openLater, waLink } from "@/lib/whatsapp";
 import { toast } from "@/components/ui/toast";
 import { ErrorBox, Money, useName } from "@/components/app/kit";
+import { useSession } from "@/components/app/session";
 import { WhatsAppIcon } from "@/components/app/WhatsApp";
 import { Badge, Button, Field, Input, Skeleton, Textarea } from "@/components/ui";
 import { Drawer, PAYMENTS, useDebounced, useHref } from "@/components/workspace/common";
@@ -39,12 +40,12 @@ export default function OrderDrawer({ id, onClose }: { id: string; onClose: () =
     <Drawer open onOpenChange={(open) => { if (!open) onClose(); }}
       title={<bdi>{o ? senderName(o, nm) || o.phone || tx("WhatsApp order", "طلب واتساب") : tx("WhatsApp order", "طلب واتساب")}</bdi>}
       subtitle={o && s && <span className="flex flex-wrap items-center gap-2"><Badge tone={s.tone}>{tx(s.en, s.ar)}</Badge>{o.waiting && <Badge tone="terra">{tx("Waiting for you", "بانتظار ردك")}</Badge>}<span className="num">{dateTime(o.created_at, locale)}</span></span>}>
-      {q.error ? <ErrorBox error={q.error} retry={q.refetch} /> : !o ? <div className="space-y-3">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-14" />)}</div> : <Body o={o} />}
+      {q.error ? <ErrorBox error={q.error} retry={q.refetch} /> : !o ? <div className="space-y-3">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-14" />)}</div> : <Body o={o} onClose={onClose} />}
     </Drawer>
   );
 }
 
-function Body({ o }: { o: Order }) {
+function Body({ o, onClose }: { o: Order; onClose: () => void }) {
   const tx = useTx();
   const locale = useLocale();
   const nm = useName();
@@ -156,7 +157,39 @@ function Body({ o }: { o: Order }) {
           <Reply key={`${o.status}:${o.phone}`} o={o} text={confirmText} details={confirmText.split("\n").slice(1).join(" ")} phone={d.phone} />
         </>
       )}
+      <DeleteForever o={o} onDone={onClose} />
     </div>
+  );
+}
+
+function DeleteForever({ o, onDone }: { o: Order; onDone: () => void }) {
+  const tx = useTx();
+  const { can } = useSession();
+  const [asking, setAsking] = useState(false);
+  // The list only: asking for this conversation again would answer that it doesn't exist.
+  const del = useApiMutation<undefined>("DELETE", `/whatsapp/orders/${o.id}`, {
+    invalidate: ["/whatsapp/orders?", "/notifications"], errorTitle: tx("Couldn't delete it", "ما قدرنا نحذفها"),
+    onSuccess: () => { toast(tx("Deleted for good", "انحذفت نهائياً")); onDone(); },
+  });
+  if (!can("manager")) return null;
+  if (!asking) return (
+    <div className="border-t border-line pt-5">
+      <Button size="sm" variant="ghost" className="text-danger" onClick={() => setAsking(true)} data-basira="delete-conversation"><Trash2 size={15} />{tx("Delete this conversation", "احذف المحادثة")}</Button>
+    </div>
+  );
+  return (
+    <section role="alertdialog" aria-label={tx("Delete this conversation", "احذف المحادثة")} className="idrak-rise space-y-3 rounded-2xl border border-danger/30 bg-danger/5 p-4">
+      <p className="font-medium text-ink">{tx("Delete this conversation for good?", "تحذف المحادثة نهائياً؟")}</p>
+      <p className="text-[13.5px] leading-relaxed text-ink-2">
+        {tx("Its messages, files and products will be removed from Idrak, and this can't be undone. The customer keeps the messages on their phone.", "الرسائل والملفات والأصناف اللي فيها بتنمسح من إدراك، وما في تراجع بعدها. الرسائل بتضل على تلفون الزبون.")}
+        {o.sale_id && ` ${tx("The invoice stays in your sales.", "الفاتورة بتضل بمبيعاتك.")}`}
+      </p>
+      {o.waiting && <p className="text-[13.5px] font-medium text-danger">{tx("This customer is still waiting for your answer.", "هالزبون لسا بيستنى ردك.")}</p>}
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="danger" loading={del.isPending} onClick={() => del.mutate(undefined)}><Trash2 size={15} />{tx("Delete forever", "احذف نهائياً")}</Button>
+        <Button size="sm" variant="ghost" disabled={del.isPending} onClick={() => setAsking(false)}>{tx("Keep it", "خلّيها")}</Button>
+      </div>
+    </section>
   );
 }
 

@@ -36,6 +36,7 @@ const ACTIONS: Record<string, [string, string]> = {
   "order.cancelled": ["Order cancelled", "انلغى طلب"],
   "order.ignored": ["Message marked as not an order", "رسالة مش طلب"],
   "order.reopened": ["Order reopened", "انفتح طلب من جديد"],
+  "order.deleted": ["WhatsApp conversation deleted", "انحذفت محادثة واتساب"],
   "order.answered": ["Customer answered", "انرد على زبون"],
   "order.sold": ["Order added to sales", "انضاف طلب للمبيعات"],
   "insight.dismissed": ["Insight dismissed", "تجاهل ملاحظة"],
