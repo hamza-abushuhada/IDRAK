@@ -55,7 +55,7 @@ jobs:
         env:
           PYTHONIOENCODING: utf-8
           IDRAK_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
-        run: python -m unittest app.routers.test_reports_integration app.services.test_money_truth_pg -v
+        run: python -m unittest app.routers.test_reports_integration app.services.test_money_truth_pg app.services.test_new_shop_speed_pg -v
 
       - name: Fail if the real-database tests were skipped
         working-directory: api
@@ -67,7 +67,8 @@ jobs:
           import unittest
           loader = unittest.TestLoader()
           suite = loader.loadTestsFromNames(["app.routers.test_reports_integration",
-                                             "app.services.test_money_truth_pg"])
+                                             "app.services.test_money_truth_pg",
+                                             "app.services.test_new_shop_speed_pg"])
           result = unittest.TextTestRunner(verbosity=0).run(suite)
           print(f"ran={result.testsRun} failures={len(result.failures)} "
                 f"errors={len(result.errors)} skipped={len(result.skipped)}")

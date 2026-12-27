@@ -93,6 +93,16 @@ async def bad_address(request: Request, exc: Exception):
 
 app.add_exception_handler(DataError, bad_address)
 
+
+async def took_too_long(request: Request, exc: Exception):
+    logging.getLogger(__name__).error("Timed out: method=%s path=%s", request.method, request.url.path, exc_info=exc)
+    return JSONResponse(status_code=504, content={"detail": {
+        "en": "This took too long to work out. Try again in a minute.",
+        "ar": "الحساب طوّل أكثر من اللازم. جرّب بعد دقيقة."}}, headers={"Cache-Control": "no-store"})
+
+
+app.add_exception_handler(TimeoutError, took_too_long)
+
 _public_rate_limits = {
     "/public/contact": (10, 60),
     "/public/waitlist": (5, 300),

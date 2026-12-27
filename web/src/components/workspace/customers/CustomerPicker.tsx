@@ -50,7 +50,7 @@ function Choices({ value, pick, fromMessage }: { value: PickedCustomer | null; p
   const [text, setText] = useState("");
   const [adding, setAdding] = useState(false);
   const q = useDebounced(text.trim(), 250);
-  const { data, isFetching } = useApiQuery<{ items: Row[] }>(`/ws/customers?limit=20${q ? `&q=${encodeURIComponent(q)}` : ""}`, { placeholderData: (p) => p });
+  const { data, isFetching, error, refetch } = useApiQuery<{ items: Row[] }>(`/ws/customers?limit=20${q ? `&q=${encodeURIComponent(q)}` : ""}`, { placeholderData: (p) => p });
   if (adding) return <NewCustomer start={text.trim()} onBack={() => setAdding(false)} onAdd={(name, phone) => pick({ id: null, name, phone })} />;
   const row = "flex min-h-[52px] w-full items-center gap-3 rounded-xl px-2.5 py-2 text-start outline-none transition hover:bg-sand focus-visible:bg-sand";
   return (
@@ -70,7 +70,13 @@ function Choices({ value, pick, fromMessage }: { value: PickedCustomer | null; p
         </button>
       </div>
       <ul className={clsx("max-h-[320px] overflow-y-auto overscroll-contain border-t border-line pt-2 transition-opacity", isFetching && "opacity-60")}>
-        {!data && [0, 1, 2, 3].map((i) => <li key={i} className="p-1.5"><Skeleton className="h-10" /></li>)}
+        {!data && error && (
+          <li className="p-2 text-[13.5px] text-ink-3">
+            {tx("Couldn't load your customers.", "ما قدرنا نحمّل زبائنك.")}{" "}
+            <button type="button" onClick={() => refetch()} className="text-terra underline">{tx("Try again", "جرّب مرة ثانية")}</button>
+          </li>
+        )}
+        {!data && !error && [0, 1, 2, 3].map((i) => <li key={i} className="p-1.5"><Skeleton className="h-10" /></li>)}
         {data?.items.map((c) => (
           <li key={c.id}>
             <button type="button" onClick={() => pick({ id: c.id, name: nm(c.full_name, c.full_name_ar), phone: c.phone || "" })} className={row}>

@@ -100,12 +100,8 @@ class TheContractFragmentsAreValidOnTheirOwn(unittest.TestCase):
     def test_line_allocation_with_its_denominator(self):
         from app.services import salesnet as N
         self._ok(f"select {N.NET_LINE}, {N.LINE_PROFIT} from sale_items si "
-                 f"join sales s on s.id=si.sale_id join {N.line_gross()} lg on lg.sale_id=si.sale_id",
+                 f"join sales s on s.id=si.sale_id cross join lateral {N.SALE_GROSS} lg",
                  "NET_LINE / LINE_PROFIT")
-
-    def test_the_denominator_for_a_branch_keyed_query(self):
-        from app.services import salesnet as N
-        self._ok(f"select 1 from {N.line_gross('$3')} lg", "line_gross($3)")
 
     def test_the_sign_and_counted_predicates(self):
         from app.services import salesnet as N

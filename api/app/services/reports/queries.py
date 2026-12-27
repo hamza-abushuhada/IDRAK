@@ -55,7 +55,7 @@ async def products(org_id: str, start: dt.date, end: dt.date, branch_id: str | N
                      count(*) filter (where {N.SOLD_BELOW_COST} and s.status='completed') below_cost_lines
               from sale_items si
               join sales s on s.id=si.sale_id
-              join {N.line_gross(within="amman_date(gs.sold_at) between $2 and $3")} lg on lg.sale_id=si.sale_id
+              cross join lateral {N.SALE_GROSS} lg
               where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
               group by 1) t
         join products p on p.id=t.product_id
@@ -83,7 +83,7 @@ async def categories(org_id: str, start: dt.date, end: dt.date, branch_id: str |
                {N.LINE_MARGIN} margin
         from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id
         left join categories c on c.id=p.category_id
-        join {N.line_gross(within="amman_date(gs.sold_at) between $2 and $3")} lg on lg.sale_id=si.sale_id
+        cross join lateral {N.SALE_GROSS} lg
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
         group by 1,2
         union all

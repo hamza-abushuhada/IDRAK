@@ -55,11 +55,9 @@ GROUP_PROFIT = f"(case when bool_or(sm.known) then sum({SIGN}*sm.profit) end)"
 GROUP_COSTED = f"coalesce(sum({SIGN}*sm.costed),0)"
 
 
-def line_gross(org: str = "$1", within: str = "") -> str:
-    if not within:
-        return f"(select si2.sale_id, sum(si2.line_total) g from sale_items si2 where si2.org_id={org} group by 1)"
-    return (f"(select si2.sale_id, sum(si2.line_total) g from sales gs join sale_items si2 on si2.sale_id=gs.id"
-            f" where gs.org_id={org} and si2.org_id={org} and {within} group by 1)")
+# Looked up sale by sale. Grouped over the whole period instead, it is recomputed for every line when the
+# database misjudges how many sales a newly imported shop has, and the page never finishes loading.
+SALE_GROSS = "(select sum(si2.line_total) g from sale_items si2 where si2.sale_id=si.sale_id)"
 
 
 NET_LINE = f"(si.line_total * {NET_SALE} / nullif(lg.g,0))"
