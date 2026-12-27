@@ -47,6 +47,26 @@ class Incoming(unittest.TestCase):
         [m] = W.incoming(payload(type="audio", text=None, audio={"id": "9"}), "111")
         self.assertEqual((m["kind"], m["body"]), ("audio", None))
 
+    def news(self, *statuses, line="111"):
+        return W.news({"entry": [{"changes": [{"field": "messages", "value": {"metadata": {"phone_number_id": line}, "statuses": list(statuses)}}]}]}, "111")
+
+    def test_what_became_of_an_answer_is_read_with_the_reason(self):
+        failed = {"id": "w1", "status": "failed", "errors": [{"code": 131030, "title": "t", "error_data": {"details": "Not in allowed list"}}]}
+        self.assertEqual(self.news({"id": "w0", "status": "delivered"}, failed),
+                         [{"wa_id": "w0", "state": "delivered", "code": None, "note": None},
+                          {"wa_id": "w1", "state": "failed", "code": 131030, "note": "Not in allowed list"}])
+        self.assertEqual(self.news({"id": "w2", "status": "played"})[0]["state"], "read")
+        self.assertEqual(self.news({"id": "w0", "status": "sent"}, line="222"), [])
+        for odd in ({}, {"id": "x"}, {"id": "x", "status": "new kind"}, {"status": "sent"}, "x", None):
+            self.assertEqual(self.news(odd), [], odd)
+        self.assertEqual(self.news({"id": "x", "status": "failed", "errors": "x"}), [{"wa_id": "x", "state": "failed", "code": None, "note": None}])
+
+    def test_every_failure_has_a_reason_in_both_languages(self):
+        self.assertIn("test number", W.why_failed(131030, "x")["en"])
+        self.assertIn("24", W.why_failed(131047, None)["ar"])
+        self.assertIn("Something new", W.why_failed(999999, "Something new")["ar"])
+        self.assertTrue(all(W.why_failed(None, None).values()))
+
     def test_only_metas_signature_is_trusted(self):
         with mock.patch.dict(os.environ, {"IDRAK_CONNECT_ENCRYPTION_KEY": Fernet.generate_key().decode()}):
             conn = {"credentials_encrypted": W.seal("t" * 50, "a" * 32)}

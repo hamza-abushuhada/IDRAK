@@ -115,8 +115,11 @@ async def webhook(conn_id: UUID, request: Request, background: BackgroundTasks):
         payload = json.loads(bytes(raw))
     except ValueError:
         raise HTTPException(400, "Not JSON") from None
+    payload = payload if isinstance(payload, dict) else {}
+    for n in W.news(payload, conn["phone_number_id"]):
+        await W.note_news(conn["org_id"], n)
     touched = []
-    for m in W.incoming(payload if isinstance(payload, dict) else {}, conn["phone_number_id"]):
+    for m in W.incoming(payload, conn["phone_number_id"]):
         order = await O.arrive(conn["org_id"], m)
         if order and order not in touched:
             touched.append(order)
@@ -165,7 +168,8 @@ async def _one(ctx: Ctx, order_id) -> dict:
         db.fetch("""select i.id, i.said, i.product_id, i.quantity, i.unit_price, i.sure, p.name, p.name_ar, p.size, p.price
                     from whatsapp_order_items i left join products p on p.id=i.product_id and p.org_id=i.org_id
                     where i.order_id=$1 and i.org_id=$2 order by i.position""", order_id, ctx.org_id),
-        db.fetch("""select m.id, m.direction, m.kind, m.body, m.file_name, m.sent_at, f.kind file_kind, f.data is not null has_file
+        db.fetch("""select m.id, m.direction, m.kind, m.body, m.file_name, m.sent_at, f.kind file_kind, f.data is not null has_file,
+                           m.delivery, m.delivery_code, m.delivery_note
                     from whatsapp_messages m left join whatsapp_files f on f.message_id=m.id
                     where m.order_id=$1 and m.org_id=$2 order by m.sent_at, m.seq""", order_id, ctx.org_id),
         W.connection(ctx.org_id))
@@ -173,6 +177,9 @@ async def _one(ctx: Ctx, order_id) -> dict:
         raise HTTPException(404, "Order not found")
     can_answer = bool(conn and conn["status"] != "error" and o["source"] == "whatsapp" and W.number(o["phone"]) and await db.fetchval(
         "select 1 from whatsapp_messages where order_id=$1 and direction='in' and sent_at > now() - interval '24 hours' limit 1", order_id))
+    for m in messages:
+        code, note = m.pop("delivery_code"), m.pop("delivery_note")
+        m["problem"] = W.why_failed(code, note) if m["delivery"] == "failed" else None
     return {**o, "lines": items, "messages": messages, "can_answer": can_answer}
 
 
@@ -305,7 +312,9 @@ async def reply(order_id: UUID, body: ReplyIn, ctx: Ctx = Depends(require("manag
         wa_id = await W.send_text(await W.connection(ctx.org_id), o["phone"], body.text)
     except W.Problem as e:
         raise HTTPException(422, e.detail) from None
-    await db.execute("insert into whatsapp_messages(org_id,order_id,wa_id,direction,body) values($1,$2,$3,'out',$4) on conflict do nothing",
+    # Meta's news about this message can get here first; it left a row with no words, which this fills in.
+    await db.execute("""insert into whatsapp_messages(org_id,order_id,wa_id,direction,body,delivery) values($1,$2,$3,'out',$4,'accepted')
+                        on conflict (org_id,wa_id) do update set order_id=excluded.order_id, body=excluded.body""",
                      ctx.org_id, order_id, wa_id, body.text)
     await db.audit(ctx.org_id, ctx.user.id, "order.answered", "whatsapp_order", str(order_id))
     return {"sent": True}

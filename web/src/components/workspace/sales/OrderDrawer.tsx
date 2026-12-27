@@ -2,7 +2,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import clsx from "clsx";
-import { Check, Mic, PackageCheck, Paperclip, Plus, RefreshCw, Search, Send, Trash2, X } from "lucide-react";
+import { Check, CheckCheck, CircleAlert, Clock, Mic, PackageCheck, Paperclip, Plus, RefreshCw, Search, Send, Trash2, X } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { useApiMutation, useApiQuery } from "@/lib/useApi";
 import { dateTime, jd, num, timeAgo } from "@/lib/format";
@@ -14,7 +14,7 @@ import { Badge, Button, Field, Input, Skeleton, Textarea } from "@/components/ui
 import { Drawer, PAYMENTS, useDebounced, useHref } from "@/components/workspace/common";
 import { CustomerPicker, type PickedCustomer } from "@/components/workspace/customers/CustomerPicker";
 import { OrderFile } from "./OrderFile";
-import { isReading, ORDER_STATUSES, senderName, type Order, type OrderStatus } from "./orders";
+import { isOnItsWay, isReading, ORDER_STATUSES, senderName, type Order, type OrderMessage, type OrderStatus } from "./orders";
 
 type Line = { key: string; said: string; product_id: string | null; quantity: string; price: string; sure: boolean; name: string | null; name_ar: string | null; size: string | null };
 type Draft = { customer_id: string | null; sender_name: string; phone: string; address: string; wanted_at: string; notes: string; lines: Line[] };
@@ -31,7 +31,7 @@ export default function OrderDrawer({ id, onClose }: { id: string; onClose: () =
   const tx = useTx();
   const locale = useLocale();
   const nm = useName();
-  const q = useApiQuery<Order>(`/whatsapp/orders/${id}`, { refetchInterval: (query) => (isReading(query.state.data as Order | undefined) ? 3000 : 20000) });
+  const q = useApiQuery<Order>(`/whatsapp/orders/${id}`, { refetchInterval: (query) => (isReading(query.state.data as Order | undefined) || isOnItsWay(query.state.data as Order | undefined) ? 3000 : 20000) });
   const o = q.data;
   const s = o && ORDER_STATUSES.find((x) => x.v === o.status);
   return (
@@ -90,7 +90,8 @@ function Body({ o }: { o: Order }) {
             {m.body ? <p dir="auto" className="whitespace-pre-wrap text-start [overflow-wrap:anywhere]">{m.body}</p>
               : m.has_file ? null : m.file_name ? <p className="flex items-center gap-1.5 text-ink-3"><Paperclip size={14} /><bdi>{m.file_name}</bdi></p>
               : <p className="flex items-center gap-1.5 text-ink-3"><Mic size={14} />{tx("A photo, voice note or file. Open it on your phone.", "صورة أو صوت أو ملف. افتحه من تلفونك.")}</p>}
-            <p className="mt-0.5 text-[11px] text-ink-3">{timeAgo(m.sent_at, locale)}</p>
+            <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-ink-3">{timeAgo(m.sent_at, locale)}{m.delivery && <Delivery state={m.delivery} />}</p>
+            {m.delivery === "failed" && m.problem && <p role="alert" className="mt-1 text-[12.5px] text-danger">{tx(m.problem.en, m.problem.ar)}</p>}
           </div>
         ))}
       </section>
@@ -151,6 +152,18 @@ function Body({ o }: { o: Order }) {
       )}
     </div>
   );
+}
+
+function Delivery({ state }: { state: NonNullable<OrderMessage["delivery"]> }) {
+  const tx = useTx();
+  const [Icon, text, color] = {
+    accepted: [Clock, tx("On its way", "بالطريق"), ""],
+    sent: [Check, tx("Sent, not on their phone yet", "انبعثت، لسا ما وصلت تلفونه"), ""],
+    delivered: [CheckCheck, tx("Arrived", "وصلت"), "text-olive"],
+    read: [CheckCheck, tx("Read", "انقرأت"), "text-olive"],
+    failed: [CircleAlert, tx("Didn't arrive", "ما وصلت"), "font-medium text-danger"],
+  }[state] as [typeof Clock, string, string];
+  return <span className={clsx("inline-flex items-center gap-1", color)}><Icon size={12} />{text}</span>;
 }
 
 function LineRow({ l, title, editable, set, remove }: { l: Line; title: string; editable: boolean; set: (p: Partial<Line>) => void; remove: () => void }) {
@@ -241,7 +254,7 @@ function Reply({ o, text, phone }: { o: Order; text: string; phone: string }) {
   const value = typed ?? (o.lines.length && o.status !== "ignored" && o.status !== "cancelled" ? text : "");
   const send = useApiMutation<{ text: string }, { sent: boolean; url?: string }>("POST", `/whatsapp/orders/${o.id}/reply`, {
     invalidate: ["/whatsapp/orders"], errorTitle: tx("Couldn't send", "ما قدرنا نبعث"),
-    onSuccess: (r) => { if (r.sent) { setTyped(""); toast(tx("Sent", "انبعت")); } else if (r.url) window.location.href = r.url; },
+    onSuccess: (r) => { if (r.sent) { setTyped(""); toast(tx("Handed to WhatsApp", "استلمها واتساب"), tx("Whether it arrived shows under the message.", "بيبيّن تحت الرسالة إذا وصلت الزبون."), "info"); } else if (r.url) window.location.href = r.url; },
   });
   return (
     <section className="border-t border-line pt-5">

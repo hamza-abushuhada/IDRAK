@@ -60,5 +60,35 @@ class Boxes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.blamed({GOOD["phone_number_id"]: W.Problem("WhatsApp didn't answer.", "واتساب ما رد.")}), set())
 
 
+class Check(unittest.IsolatedAsyncioTestCase):
+    async def checked(self, health):
+        async def call(method, path, creds, params=None, **kw):
+            if (params or {}).get("fields") == "health_status":
+                if isinstance(health, Exception):
+                    raise health
+                return {"health_status": health}
+            return {"display_phone_number": "+1 555", "verified_name": "Shop"}
+        conn = {"id": "c", "phone_number_id": "1", "waba_id": "2"}
+        with patch.object(W, "call", new=call), patch.object(W, "unseal", return_value={}), \
+                patch.object(W, "notice_status", new=AsyncMock(return_value="APPROVED")), \
+                patch.object(W.db, "fetchrow", new=AsyncMock(return_value={"id": "c"})):
+            return await W.check(conn)
+
+    async def test_a_number_meta_will_not_send_from_does_not_pass(self):
+        def blocked(**e):
+            return {"can_send_message": "BLOCKED", "entities": [{"entity_type": "PHONE_NUMBER", "can_send_message": "AVAILABLE"},
+                                                                {"entity_type": "WABA", "can_send_message": "BLOCKED", "errors": [e]}]}
+        with self.assertRaises(W.Problem) as p:
+            await self.checked(blocked(error_code=131042, error_description="x"))
+        self.assertIn("payment", p.exception.detail["en"])
+        with self.assertRaises(W.Problem) as p:
+            await self.checked(blocked(error_code=1, error_description="Not verified.", possible_solution="Verify it."))
+        self.assertIn("Not verified. Verify it.", p.exception.detail["ar"])
+
+    async def test_a_number_that_can_send_passes_and_so_does_one_with_no_report(self):
+        for health in ({"can_send_message": "AVAILABLE"}, {"can_send_message": "LIMITED"}, {}, None, W.Problem("down", "x")):
+            self.assertEqual(await self.checked(health), {"id": "c"}, health)
+
+
 if __name__ == "__main__":
     unittest.main()

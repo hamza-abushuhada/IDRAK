@@ -117,6 +117,7 @@ function Linked({ link, onAgain, onGone }: { link: WhatsAppLink; onAgain: () => 
         </div>
       )}
       {link.status === "active" && <p className="text-[13.5px] text-ink-2">{link.last_message_at ? tx(`Last message ${timeAgo(link.last_message_at, tx.locale)}`, `آخر رسالة ${timeAgo(link.last_message_at, tx.locale)}`) : tx("No messages yet. Send one to this number to try it.", "لسا ما وصلت رسائل. ابعث رسالة لهالرقم لتجرّبه.")}</p>}
+      {link.verified_name === "Test Number" && <p className="rounded-xl bg-saffron-soft p-3 text-[13px] leading-relaxed text-ink">{tx("This is Meta's test number, not your shop's. It only reaches phone numbers you added and verified under WhatsApp → API Setup. To answer real customers, connect your shop's own number.", "هاد رقم تجريبي من Meta، مش رقم محلك. رسائله بتوصل بس للأرقام اللي ضفتها وأكدتها من WhatsApp ← API Setup. لترد على زبائن حقيقيين، اربط رقم محلك.")}</p>}
       {link.notice_status && link.notice_status !== "APPROVED" && <p className="text-[12.5px] text-ink-3">{tx("Alerts by WhatsApp start after Meta approves Idrak's message, usually within a day.", "التنبيهات بواتساب بتبلّش بعد ما توافق Meta على رسالة إدراك، عادةً خلال يوم.")}</p>}
       {can("manager") && (
         <div className="flex flex-wrap gap-2">

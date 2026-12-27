@@ -58,6 +58,26 @@ def _client() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=20)
 
 
+REASONS = {
+    131026: ("This phone number can't receive the message. It may not be on WhatsApp, or its WhatsApp is out of date.",
+             "رقم التلفون هاد ما بيقدر يستقبل الرسالة. ممكن ما عليه واتساب، أو نسخة واتساب عنده قديمة."),
+    131030: ("You are sending from Meta's test number, and this customer is not on its list. Add and verify their number under WhatsApp → API Setup, or connect your shop's own number.",
+             "عم تبعث من رقم Meta التجريبي، وهالزبون مش بقائمته. ضيف رقمه وأكّده من WhatsApp ← API Setup، أو اربط رقم محلك الحقيقي."),
+    131021: ("The shop's number and the customer's number are the same.", "رقم المحل ورقم الزبون نفس الرقم."),
+    131042: ("Meta stopped the message because of the payment method on your WhatsApp account. Check it in WhatsApp Manager.",
+             "Meta وقّفت الرسالة بسبب طريقة الدفع بحساب واتساب تبعك. راجعها من WhatsApp Manager."),
+    131037: ("Meta has not approved the number's display name yet.", "Meta لسا ما وافقت على اسم العرض للرقم."),
+    130497: ("Meta doesn't let this WhatsApp account message customers in this country.", "Meta ما بتسمح لحساب واتساب هاد يراسل زبائن بهالبلد."),
+    130403: ("Your shop has blocked this customer on WhatsApp.", "محلك حاظر هالزبون على واتساب."),
+    **dict.fromkeys((368, 131031), ("Meta has restricted this WhatsApp account. Open WhatsApp Manager to see why.",
+                                    "Meta مقيّدة حساب واتساب هاد. افتح WhatsApp Manager لتشوف السبب.")),
+    **dict.fromkeys((131045, 133010), ("The shop's number is not registered for sending yet. Register it in your Meta app.",
+                                       "رقم المحل لسا مش مسجّل للإرسال. سجّله من تطبيقك بـ Meta.")),
+    **dict.fromkeys((131000, 131016, 131057), ("WhatsApp had a problem on its side. Try sending again in a few minutes.",
+                                               "صار خلل عند واتساب نفسه. جرّب تبعث مرة ثانية بعد كم دقيقة.")),
+}
+
+
 def _refusal(status: int, error: dict) -> Problem:
     code = error.get("code")
     said = str(error.get("message") or "")[:200]
@@ -73,9 +93,8 @@ def _refusal(status: int, error: dict) -> Problem:
     if code in (132000, 132001, 132007, 132015):
         return Problem("WhatsApp has not approved Idrak's notice message for your number yet. This usually takes up to a day.",
                        "واتساب لسا ما وافق على رسالة التنبيه لرقمك. عادةً بتاخد لحد يوم.", code)
-    if code in (131026, 131030):
-        return Problem("This phone number can't receive the message on WhatsApp.",
-                       "رقم التلفون هاد ما بيقدر يستقبل الرسالة على واتساب.", code)
+    if code in REASONS:
+        return Problem(*REASONS[code], code)
     if code in (4, 80007, 130429, 131056) or status == 429:
         return Problem("WhatsApp is asking to slow down. Try again in a few minutes.",
                        "واتساب طالب نخفف. جرّب بعد كم دقيقة.", code)
@@ -230,6 +249,22 @@ async def disconnect(conn: dict) -> None:
     await db.execute("delete from whatsapp_connections where id=$1", conn["id"])
 
 
+async def _blocked(conn: dict, creds: dict) -> Problem | None:
+    """Meta can read the number and still refuse to send from it. Its own health report says so, and why."""
+    try:
+        health = _dict((await call("GET", conn["phone_number_id"], creds, params={"fields": "health_status"})).get("health_status"))
+    except Problem:
+        return None
+    if health.get("can_send_message") != "BLOCKED":
+        return None
+    e = next((e for part in _dicts(health.get("entities")) for e in _dicts(part.get("errors"))), {})
+    code = e.get("error_code")
+    if code in REASONS:
+        return Problem(*REASONS[code], code)
+    said = " ".join(str(e.get(k) or "") for k in ("error_description", "possible_solution")).strip()[:400]
+    return Problem(f"Meta is not letting this number send messages. {said}".strip(), f"Meta ما عم تسمح لهالرقم يبعث رسائل. {said}".strip(), code)
+
+
 async def check(conn: dict) -> dict:
     creds = unseal(conn)
     try:
@@ -241,10 +276,14 @@ async def check(conn: dict) -> dict:
     notice = await notice_status(conn["waba_id"], creds)
     if notice == "MISSING":
         notice = await _offer_notice(conn["waba_id"], creds)
-    return await db.fetchrow(
+    blocked = await _blocked(conn, creds)
+    row = await db.fetchrow(
         """update whatsapp_connections set display_phone=$2, verified_name=$3, notice_status=$4, last_error=null,
              status=case when webhook_verified_at is null then 'waiting' else 'active' end, updated_at=now() where id=$1 returning *""",
         conn["id"], str(info.get("display_phone_number") or "")[:40], str(info.get("verified_name") or "")[:120], notice)
+    if blocked:
+        raise blocked
+    return row
 
 
 async def _broken(conn_id, e: Problem) -> None:
@@ -345,28 +384,65 @@ def _dict(v) -> dict:
     return v if isinstance(v, dict) else {}
 
 
-def incoming(payload: dict, phone_number_id: str) -> list[dict]:
-    out = []
+def _values(payload: dict, phone_number_id: str):
     for entry in _dicts(payload.get("entry")):
         for change in _dicts(entry.get("changes")):
             v = _dict(change.get("value"))
-            if change.get("field") != "messages" or str(_dict(v.get("metadata")).get("phone_number_id")) != phone_number_id:
+            if change.get("field") == "messages" and str(_dict(v.get("metadata")).get("phone_number_id")) == phone_number_id:
+                yield v
+
+
+def news(payload: dict, phone_number_id: str) -> list[dict]:
+    """What became of the messages we sent. Meta accepts a message first and only says here whether it arrived."""
+    out = []
+    for v in _values(payload, phone_number_id):
+        for s in _dicts(v.get("statuses")):
+            state = {"played": "read"}.get(s.get("status"), s.get("status"))
+            if not s.get("id") or state not in ("sent", "delivered", "read", "failed"):
                 continue
-            people = _dicts(v.get("contacts"))
-            for m in _dicts(v.get("messages")):
-                read = _body(m)
-                uid, phone = m.get("from_user_id"), re.sub(r"\D", "", str(m.get("from") or ""))
-                who = next((p for p in people if (phone and p.get("wa_id") == phone) or (uid and p.get("user_id") == uid)), None)
-                who = who or (people[0] if len(people) == 1 else {})
-                uid = uid or who.get("user_id")
-                phone = phone or re.sub(r"\D", "", str(who.get("wa_id") or ""))
-                if not read or not m.get("id") or not (uid or phone):
-                    continue
-                stamp = str(m.get("timestamp") or "")
-                media_id, file_name = _media_of(m)
-                out.append({"wa_id": str(m["id"])[:200], "kind": read[0], "body": (read[1] or "")[:4000] or None,
-                            "media_id": media_id, "file_name": file_name,
-                            "at": int(stamp) if stamp.isdigit() else None,
-                            "phone": f"+{phone}" if phone else None, "sender_key": (f"id:{uid}" if uid else f"tel:{phone}")[:200],
-                            "name": clean_text(_dict(who.get("profile")).get("name") or "")[:120] or None})
+            e = next(iter(_dicts(s.get("errors"))), {}) if state == "failed" else {}
+            said = str(_dict(e.get("error_data")).get("details") or e.get("title") or e.get("message") or "")
+            out.append({"wa_id": str(s["id"])[:200], "state": state, "code": e.get("code") if isinstance(e.get("code"), int) else None,
+                        "note": said[:300] or None})
+    return out
+
+
+async def note_news(org_id, n: dict) -> None:
+    """News can come late, twice, or before the answer itself is saved, so it only ever moves forward.
+    A message that arrived stays arrived: Meta says a failure is sometimes reported next to a success."""
+    await db.execute(
+        """insert into whatsapp_messages(org_id,wa_id,direction,delivery,delivery_code,delivery_note) values($1,$2,'out',$3,$4,$5)
+           on conflict (org_id,wa_id) do update set delivery=excluded.delivery, delivery_code=excluded.delivery_code, delivery_note=excluded.delivery_note
+           where whatsapp_messages.direction='out'
+             and array_position(array['accepted','sent','failed','delivered','read'], excluded.delivery)
+               > coalesce(array_position(array['accepted','sent','failed','delivered','read'], whatsapp_messages.delivery), 0)""",
+        org_id, n["wa_id"], n["state"], n["code"], n["note"])
+
+
+def why_failed(code: int | None, note: str | None) -> dict:
+    if not code and not note:
+        return {"en": "WhatsApp didn't say why.", "ar": "واتساب ما حكى السبب."}
+    return _refusal(0, {"code": code, "message": note}).detail
+
+
+def incoming(payload: dict, phone_number_id: str) -> list[dict]:
+    out = []
+    for v in _values(payload, phone_number_id):
+        people = _dicts(v.get("contacts"))
+        for m in _dicts(v.get("messages")):
+            read = _body(m)
+            uid, phone = m.get("from_user_id"), re.sub(r"\D", "", str(m.get("from") or ""))
+            who = next((p for p in people if (phone and p.get("wa_id") == phone) or (uid and p.get("user_id") == uid)), None)
+            who = who or (people[0] if len(people) == 1 else {})
+            uid = uid or who.get("user_id")
+            phone = phone or re.sub(r"\D", "", str(who.get("wa_id") or ""))
+            if not read or not m.get("id") or not (uid or phone):
+                continue
+            stamp = str(m.get("timestamp") or "")
+            media_id, file_name = _media_of(m)
+            out.append({"wa_id": str(m["id"])[:200], "kind": read[0], "body": (read[1] or "")[:4000] or None,
+                        "media_id": media_id, "file_name": file_name,
+                        "at": int(stamp) if stamp.isdigit() else None,
+                        "phone": f"+{phone}" if phone else None, "sender_key": (f"id:{uid}" if uid else f"tel:{phone}")[:200],
+                        "name": clean_text(_dict(who.get("profile")).get("name") or "")[:120] or None})
     return out
