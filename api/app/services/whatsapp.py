@@ -23,9 +23,12 @@ MAX_BODY = 1_000_000
 
 
 class Problem(Exception):
-    def __init__(self, en: str, ar: str, code: int | None = None):
+    """`fields` names the connect-form boxes that are wrong, each with its own reason."""
+
+    def __init__(self, en: str, ar: str, code: int | None = None, field: str | None = None, fields: dict | None = None):
         super().__init__(en)
         self.detail, self.code = {"en": en, "ar": ar}, code
+        self.fields = fields or ({field: self.detail} if field else {})
 
 
 def version() -> str:
@@ -60,10 +63,10 @@ def _refusal(status: int, error: dict) -> Problem:
     said = str(error.get("message") or "")[:200]
     if code == 190 or status == 401:
         return Problem("WhatsApp no longer accepts the access token. Connect the number again with a new one.",
-                       "واتساب ما عاد يقبل رمز الدخول. اربط الرقم من جديد برمز جديد.", 190)
+                       "واتساب ما عاد يقبل رمز الدخول. اربط الرقم من جديد برمز جديد.", 190, field="token")
     if code == 100 and "appsecret_proof" in said:
         return Problem("The app secret doesn't belong to the same Meta app as the access token.",
-                       "سر التطبيق مش لنفس تطبيق Meta اللي طلع منه رمز الدخول.", code)
+                       "سر التطبيق مش لنفس تطبيق Meta اللي طلع منه رمز الدخول.", code, field="app_secret")
     if code == 131047:
         return Problem("More than 24 hours passed since the customer wrote, so WhatsApp only lets you answer from your phone.",
                        "مرّ أكثر من 24 ساعة على رسالة الزبون، فواتساب بيسمح بالرد من تلفونك بس.", code)
@@ -128,23 +131,84 @@ async def notice_status(waba_id: str, creds: dict) -> str:
     return "APPROVED" if "APPROVED" in found else (found[0] if found else "MISSING")
 
 
+def _wrong_fields(phone_number_id: str, waba_id: str, token: str, app_secret: str) -> dict:
+    """What is wrong in each box, judged only by what can't be right whatever Meta says."""
+    wrong = {}
+
+    def say(field, en, ar):
+        wrong[field] = {"en": en, "ar": ar}
+
+    is_secret = re.compile(r"(?=.*[a-fA-F])[0-9a-fA-F]{32}").fullmatch
+    secret_here = ("This looks like the app secret, not an ID. The ID is digits only, under WhatsApp → API Setup.",
+                   "هاد شكله سر التطبيق، مش معرّف. المعرّف أرقام بس، وبتلاقيه بـ WhatsApp ← API Setup.")
+    if re.fullmatch(r"(\+|0)[\d()\-]*", phone_number_id):
+        say("phone_number_id", "This is the phone number itself. We need its ID, a different number shown as “Phone number ID” under WhatsApp → API Setup.",
+            "هاد رقم التلفون نفسه. المطلوب المعرّف تبعه، وهو رقم ثاني مكتوب جنبه Phone number ID بـ WhatsApp ← API Setup.")
+    elif is_secret(phone_number_id):
+        say("phone_number_id", *secret_here)
+    elif not re.fullmatch(r"[0-9]{5,32}", phone_number_id):
+        say("phone_number_id", "The phone number ID is digits only. Copy it from WhatsApp → API Setup.",
+            "معرّف رقم الهاتف أرقام بس. انسخه من WhatsApp ← API Setup.")
+    if is_secret(waba_id):
+        say("waba_id", *secret_here)
+    elif not re.fullmatch(r"[0-9]{5,32}", waba_id):
+        say("waba_id", "The WhatsApp Business account ID is digits only. Copy it from WhatsApp → API Setup.",
+            "معرّف حساب واتساب للأعمال أرقام بس. انسخه من WhatsApp ← API Setup.")
+    elif waba_id == phone_number_id:
+        say("waba_id", "This is the same value as the phone number ID. The account ID is a different number.",
+            "هاي نفس قيمة معرّف رقم الهاتف. معرّف الحساب رقم ثاني.")
+    if re.search(r"\s", token) or not token.isascii():
+        say("token", "The access token has a space or a character that doesn't belong. Copy it again.", "رمز الدخول فيه فراغ أو حرف غريب. انسخه مرة ثانية.")
+    elif len(token) < 40:
+        say("token", f"The access token is much longer than this; only {len(token)} characters are here. Copy all of it.",
+            f"رمز الدخول أطول من هيك بكثير، والموجود هون {len(token)} خانة بس. انسخه كامل.")
+    if len(app_secret) != 32:
+        say("app_secret", f"The app secret is 32 characters; {len(app_secret)} are here. Copy it from App settings → Basic.",
+            f"سر التطبيق 32 خانة، والموجود هون {len(app_secret)}. انسخه من App settings ← Basic.")
+    elif not re.fullmatch(r"[0-9a-fA-F]{32}", app_secret):
+        say("app_secret", "The app secret is only digits and the letters a to f. Copy it again from App settings → Basic.",
+            "سر التطبيق أرقام وحروف من a لـ f بس. انسخه مرة ثانية من App settings ← Basic.")
+    return wrong
+
+
+async def _ask_about(field: str, en: str, ar: str, *args, **kw) -> dict:
+    """A Graph call that reads one of the pasted IDs: a refusal is reported on the box it is about."""
+    try:
+        return await call(*args, **kw)
+    except Problem as e:
+        if e.code == 190:
+            raise Problem("Meta doesn't accept this access token. It may have expired or not been copied fully.",
+                          "Meta ما قبلت رمز الدخول هاد. ممكن خلصت مدته أو ما انتسخ كامل.", 190, field="token") from None
+        if e.code == 10 or 200 <= (e.code or 0) < 300:
+            raise Problem("The access token is missing a permission. It needs whatsapp_business_management and whatsapp_business_messaging.",
+                          "رمز الدخول ناقصه صلاحية. لازم يكون معه whatsapp_business_management و whatsapp_business_messaging.", e.code, field="token") from None
+        if e.code == 100 and not e.fields:
+            raise Problem(en, ar, 100, field=field) from None
+        raise
+
+
 async def connect(org_id, user_id, *, phone_number_id: str, waba_id: str, token: str, app_secret: str) -> dict:
-    phone_number_id, waba_id = re.sub(r"\s", "", phone_number_id), re.sub(r"\s", "", waba_id)
+    phone_number_id, waba_id = clean_text(phone_number_id).replace(" ", ""), clean_text(waba_id).replace(" ", "")
     creds = {"token": token.strip(), "app_secret": app_secret.strip()}
-    if not re.fullmatch(r"\d{5,32}", phone_number_id) or not re.fullmatch(r"\d{5,32}", waba_id):
-        raise Problem("The two IDs are numbers only. Copy them from WhatsApp → API Setup.",
-                      "المعرّفين أرقام بس. انسخهم من WhatsApp ← API Setup.")
-    if not re.fullmatch(r"[0-9a-fA-F]{32}", creds["app_secret"]):
-        raise Problem("The app secret is 32 letters and numbers, under App settings → Basic.",
-                      "سر التطبيق 32 حرف ورقم، بتلاقيه بـ App settings ← Basic.")
-    if len(creds["token"]) < 40 or not creds["token"].isascii() or re.search(r"\s", creds["token"]):
-        raise Problem("The access token looks incomplete. Copy it again.", "رمز الدخول شكله ناقص. انسخه مرة ثانية.")
+    wrong = _wrong_fields(phone_number_id, waba_id, **creds)
+    if len(wrong) == 1:
+        (only,) = wrong.values()
+        raise Problem(only["en"], only["ar"], fields=wrong)
+    if wrong:
+        raise Problem(f"{len(wrong)} boxes need fixing. Each one says what is wrong.",
+                      f"في {len(wrong)} خانات بدها تصليح. مكتوب تحت كل وحدة شو الغلط فيها.", fields=wrong)
     sealed = seal(**creds)
     taken = await db.fetchval("select 1 from whatsapp_connections where phone_number_id=$1 and org_id<>$2", phone_number_id, org_id)
     if taken:
-        raise Problem("This WhatsApp number is already connected to another business.", "رقم الواتساب هاد مربوط بمشروع ثاني.")
-    info = await call("GET", phone_number_id, creds, params={"fields": "display_phone_number,verified_name"})
-    await call("POST", f"{waba_id}/subscribed_apps", creds)
+        raise Problem("This WhatsApp number is already connected to another business.", "رقم الواتساب هاد مربوط بمشروع ثاني.", field="phone_number_id")
+    info = await _ask_about("phone_number_id",
+                            "Meta has no phone number with this ID that your access token can see. Check the ID, and that the token is from the same app.",
+                            "Meta ما لقت رقم هاتف بهالمعرّف بيقدر رمز الدخول يشوفه. تأكد من المعرّف، وإن الرمز من نفس التطبيق.",
+                            "GET", phone_number_id, creds, params={"fields": "display_phone_number,verified_name"})
+    await _ask_about("waba_id",
+                     "Meta has no WhatsApp account with this ID that your access token can see. Check the ID, and that the token is from the same app.",
+                     "Meta ما لقت حساب واتساب بهالمعرّف بيقدر رمز الدخول يشوفه. تأكد من المعرّف، وإن الرمز من نفس التطبيق.",
+                     "POST", f"{waba_id}/subscribed_apps", creds)
     notice = await _offer_notice(waba_id, creds)
     return await db.fetchrow(
         """insert into whatsapp_connections(org_id,phone_number_id,waba_id,display_phone,verified_name,credentials_encrypted,verify_token,notice_status,created_by)

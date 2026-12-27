@@ -46,8 +46,8 @@ export const Textarea = forwardRef<HTMLTextAreaElement, React.TextareaHTMLAttrib
 export function Label({ children, className }: { children: React.ReactNode; className?: string }) {
   return <label className={clsx("mb-1.5 block text-[13px] font-medium text-ink-2", className)}>{children}</label>;
 }
-export function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
-  return <div><Label>{label}</Label>{children}{hint && <p className="mt-1 text-xs text-ink-3">{hint}</p>}</div>;
+export function Field({ label, hint, error, children }: { label: string; hint?: string; error?: string; children: React.ReactNode }) {
+  return <div><Label>{label}</Label>{children}{error ? <p role="alert" className="mt-1 text-xs leading-relaxed text-danger">{error}</p> : hint && <p className="mt-1 text-xs text-ink-3">{hint}</p>}</div>;
 }
 
 const tones = {
