@@ -398,9 +398,9 @@ test('only the invited address is offered Accept, and registering from an invita
   assert.match(page, /onAuthStateChange\(/);
   assert.doesNotMatch(page, /signOut\(/);
   assert.equal(page.match(/\{choices\}/g).length, 2);
-  assert.match(signup, /signInWithOtp\(\{[\s\S]{0,120}locale, invite \}, emailRedirectTo: `\$\{window\.location\.origin\}\$\{next\}`/);
+  assert.match(signup, /signInWithOtp\(\{[\s\S]{0,120}\.\.\.\(invite && \{ invite \}\) \}, emailRedirectTo: `\$\{window\.location\.origin\}\$\{invite \? next :/);
   assert.match(login, /inviteIn\(back\) \? back :/);
-  assert.match(onboarding, /api<Waiting\[\]>\("\/me\/invitations"\)\.then\(setWaiting, \(\) => setWaiting\("unreachable"\)\)/);
+  assert.match(onboarding, /api<Waiting\[\]>\("\/me\/invitations"\)[\s\S]{0,420}setWaiting\(invitations\);\s*\}, \(\) => setWaiting\("unreachable"\)\)/);
   const asks = onboarding.indexOf('waiting === "unreachable" || waiting.length > 0) return'), form = onboarding.indexOf('Tell us about your business');
   assert.ok(asks > 0 && asks < form);
   assert.match(onboarding.slice(asks, form), /\/invite\/\$\{i\.token\}/);
@@ -468,12 +468,10 @@ test('every way in chooses its place first, and no tab turns into another accoun
   const client = code(read('lib/supabase.ts')), session = code(read('components/app/session.tsx'));
   assert.ok(client.indexOf('moveTab(placeFor(who') > 0 && client.indexOf('moveTab(placeFor(who') < client.indexOf('client = open(signInKey('));
   assert.match(client, /if \(!stays && data\.session\) moveTab\(/);
-  for (const f of ['app/[locale]/(auth)/login/page.tsx', 'app/[locale]/(auth)/signup/page.tsx']) {
-    const page = code(read(f));
-    assert.match(page, /await signInAs\(/, f);
-    assert.match(page, /if \(moved\) return window\.location\.replace\(/, f);
-    assert.doesNotMatch(page, /supabase\(\)\.auth\.(signInWithPassword|signUp)/, f);
-  }
+  const login = code(read('app/[locale]/(auth)/login/page.tsx'));
+  assert.match(login, /await signInAs\(/);
+  assert.match(login, /if \(moved\) return window\.location\.replace\(/);
+  assert.doesNotMatch(login, /supabase\(\)\.auth\.(signInWithPassword|signUp)/);
   assert.match(code(read('lib/api.ts')), /ownSignIn\(sessionStorage\) \? sessionStorage : localStorage/);
   assert.doesNotMatch(session, /localStorage|followed/i);
   assert.match(session, /window\.location\.replace\(`\/\$\{locale\}\/login\?next=/);
@@ -491,7 +489,7 @@ test('a new password is only asked for after a working reset link, and for the a
   assert.match(page, /\{who\.email\}/);
 });
 
-test('an invited person proves the address first, then replaces any password chosen before them', async () => {
+test('everybody new proves the address first, then replaces any password chosen before them', async () => {
   const { mustChoosePassword } = await import('../src/lib/invite.ts');
   const token = (...methods) => `x.${Buffer.from(JSON.stringify({ name: 'سارة?>', amr: methods.map((method) => ({ method })) })).toString('base64url')}.x`;
   assert.equal(mustChoosePassword(token('otp'), ['email']), true);
@@ -500,8 +498,11 @@ test('an invited person proves the address first, then replaces any password cho
   assert.equal(mustChoosePassword(token('password'), ['email']), false);
   for (const odd of ['', 'a.b.c', 'x.e30.x']) assert.equal(mustChoosePassword(odd, ['email']), true, odd);
   const signup = code(read('app/[locale]/(auth)/signup/page.tsx')), page = code(read('app/[locale]/invite/[token]/page.tsx')), onboarding = code(read('app/[locale]/onboarding/page.tsx'));
-  assert.ok(signup.indexOf('if (invite) return confirmFirst()') > 0 && signup.indexOf('if (invite) return confirmFirst()') < signup.indexOf('auth.signUp('));
-  assert.match(signup, /\{!invite && <Field label=\{tx\("Password"/);
-  assert.ok(page.indexOf('updateUser({ password })') > 0 && page.indexOf('updateUser({ password })') < page.indexOf('/accept`'));
+  assert.doesNotMatch(signup, /auth\.signUp|type="password"|form\.password/);
+  assert.match(code(read('lib/supabase.ts')), /updateUser\(\{ password \}\);\s*if \(error && error\.code !== "same_password"\) throw error/);
+  assert.ok(page.indexOf('await choosePassword(password)') > 0 && page.indexOf('await choosePassword(password)') < page.indexOf('/accept`'));
+  assert.match(onboarding, /setChoose\(!orgs\.length && mustChoosePassword\(/);
+  assert.ok(onboarding.indexOf('if (choose) return') > 0 && onboarding.indexOf('if (choose) return') < onboarding.indexOf('Tell us about your business'));
+  assert.match(onboarding, /await choosePassword\(password\);\s*setChoose\(false\)/);
   assert.match(onboarding, /\{i\.token && <Button href=/);
 });

@@ -28,6 +28,12 @@ export async function resettingFor(): Promise<{ id: string; email: string } | nu
   return s && reset && s.access_token === reset ? { id: s.user.id, email: s.user.email ?? "" } : null;
 }
 
+/** Sets the account's password and signs out its other sessions. Typing the one it already has is fine. */
+export async function choosePassword(password: string) {
+  const { error } = await supabase().auth.updateUser({ password });
+  if (error && error.code !== "same_password") throw error;
+}
+
 export async function signInAs<R extends { data: { session: Session | null }; error: AuthError | null }>(
   email: string, run: (auth: SupabaseClient["auth"]) => Promise<R>): Promise<{ session: Session | null; error: AuthError | null; moved: boolean }> {
   const place = placeFor({ email }, sessionStorage, localStorage);
