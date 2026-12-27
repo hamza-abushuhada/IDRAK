@@ -69,7 +69,7 @@ async def sale(sale_id: str, ctx: Ctx = Depends(require("view_sales"))):
 SOLD_30 = f"""select si.product_id, sum(si.quantity*{N.SIGN}) q30, sum({N.NET_LINE}*{N.SIGN}) rev30,
                              sum({N.LINE_PROFIT}*{N.SIGN}) gp30, {N.LINE_MARGIN} margin30
                       from sale_items si join sales s on s.id=si.sale_id
-                      join {N.line_gross(within="amman_date(gs.sold_at) > $2::date - 30")} lg on lg.sale_id=si.sale_id
+                      cross join lateral {N.SALE_GROSS} lg
                       where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 30"""
 
 
@@ -77,7 +77,7 @@ SOLD_30 = f"""select si.product_id, sum(si.quantity*{N.SIGN}) q30, sum({N.NET_LI
 async def product_rows(org_id: str) -> dict:
     end = await I.window_end(org_id)
     rows, month_known, cats = await asyncio.gather(db.fetch(f"""
-        with sold as ({SOLD_30} group by 1),
+        with sold as materialized ({SOLD_30} group by 1),
              st as (select product_id, sum(quantity) stock from inventory_levels where org_id=$1 group by 1),
              ex as (select product_id, min(expiry_date) next_expiry from inventory_batches ib where ib.org_id=$1 and {N.BATCH_LEFT} > 0 group by 1)
         select p.id, p.sku, p.barcode, p.name, p.name_ar, p.brand, p.size, p.cost, p.price, p.tax_rate, p.reorder_level, p.is_perishable, p.is_active,
@@ -155,13 +155,12 @@ async def product(pid: str, ctx: Ctx = Depends(require("view_sales"))):
     if not p:
         raise HTTPException(404)
     end = await I.window_end(ctx.org_id)
-    has_it = "gs.id in (select x.sale_id from sale_items x where x.product_id=$1)"
     p["stock"], p["batches"], p["weekly"], sold = await asyncio.gather(
         db.fetch("""select b.name branch, b.name_ar branch_ar, il.quantity from inventory_levels il join branches b on b.id=il.branch_id where il.product_id=$1""", pid),
         db.fetch(f"""select b.name branch, b.name_ar branch_ar, {N.BATCH_LEFT} quantity, ib.expiry_date from inventory_batches ib join branches b on b.id=ib.branch_id where ib.product_id=$1 and {N.BATCH_LEFT} > 0 order by expiry_date""", pid),
         db.fetch(f"""select date_trunc('week', amman_date(s.sold_at))::date w, sum(si.quantity*{N.SIGN}) q, sum({N.NET_LINE}*{N.SIGN}) rev,
         avg(si.unit_cost) filter (where s.status='completed' and {N.KNOWN_COST}) cost, avg({N.UNIT_NET}) filter (where s.status='completed') price
-        from sale_items si join sales s on s.id=si.sale_id join {N.line_gross("$2", has_it)} lg on lg.sale_id=si.sale_id
+        from sale_items si join sales s on s.id=si.sale_id cross join lateral {N.SALE_GROSS} lg
         where si.product_id=$1 and s.org_id=$2 and {N.COUNTED} group by 1 order by 1""", pid, ctx.org_id),
         db.fetchrow(f"{SOLD_30} and si.product_id=$3 group by 1", ctx.org_id, end, pid))
     sold = sold or {}
@@ -215,7 +214,7 @@ async def customer(cid: str, ctx: Ctx = Depends(require("view_sales"))):
         raise HTTPException(404)
     c["favorites"], c["monthly"], c["first_visit"], known = await asyncio.gather(
         db.fetch(f"""select p.name, p.name_ar, sum(si.quantity*{N.SIGN}) q, sum({N.NET_LINE}*{N.SIGN}) rev from sale_items si join sales s on s.id=si.sale_id
-        join {N.line_gross("$2", "gs.customer_id=$1")} lg on lg.sale_id=si.sale_id
+        cross join lateral {N.SALE_GROSS} lg
         join products p on p.id=si.product_id where s.org_id=$2 and s.customer_id=$1 and {N.COUNTED} group by 1,2 order by q desc limit 8""", cid, ctx.org_id),
         db.fetch(f"""select to_char(date_trunc('month', amman_date(s.sold_at)),'YYYY-MM') m, sum({N.NET_SALE}*{N.SIGN}) rev,
         count(*) filter (where s.status='completed') n from sales s
@@ -287,7 +286,7 @@ async def branches(ctx: Ctx = Depends(require("view_finance"))):
         where b.org_id=$1 group by b.id order by revenue30 desc""", ctx.org_id, end)
     rows, hidden = split_unassigned(rows)
     margins, trend = await asyncio.gather(db.fetch(f"""select s.branch_id, {N.LINE_MARGIN} margin
-        from sale_items si join sales s on s.id=si.sale_id join {N.line_gross(within="amman_date(gs.sold_at) > $2::date - 30")} lg on lg.sale_id=si.sale_id
+        from sale_items si join sales s on s.id=si.sale_id cross join lateral {N.SALE_GROSS} lg
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 30 group by 1""", ctx.org_id, end),
         db.fetch(f"""select b.name, date_trunc('week', amman_date(s.sold_at))::date w, sum({N.NET_SALE}*{N.SIGN}) rev from sales s join branches b on b.id=s.branch_id
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 120 group by 1,2 order by 2""", ctx.org_id, end))

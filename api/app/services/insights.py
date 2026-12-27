@@ -161,7 +161,7 @@ async def dashboard(org_id: str, days: int = 30, branch_id: str | None = None,
         from (select si.product_id, sum(si.quantity*{N.SIGN}) qty, sum({N.NET_LINE}*{N.SIGN}) revenue,
                      sum({N.LINE_PROFIT}*{N.SIGN}) profit, {N.LINE_MARGIN} margin
               from sale_items si join sales s on s.id=si.sale_id
-              join {N.line_gross(within="amman_date(gs.sold_at) between $2 and $3")} lg on lg.sale_id=si.sale_id
+              cross join lateral {N.SALE_GROSS} lg
               where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
               group by 1) t join products p on p.id=t.product_id
         order by t.revenue desc limit 10""", org_id, start, end, *bargs)
@@ -169,7 +169,7 @@ async def dashboard(org_id: str, days: int = 30, branch_id: str | None = None,
         select coalesce(c.name,'Uncategorised') name, case when c.id is null then 'بلا فئة' else c.name_ar end name_ar,
                sum({N.NET_LINE}*{N.SIGN}) revenue, sum({N.LINE_PROFIT}*{N.SIGN}) profit, {N.LINE_MARGIN} margin
         from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id left join categories c on c.id=p.category_id
-        join {N.line_gross(within="amman_date(gs.sold_at) between $2 and $3")} lg on lg.sale_id=si.sale_id
+        cross join lateral {N.SALE_GROSS} lg
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
         group by 1,2
         union all
@@ -228,7 +228,7 @@ async def leaks(org_id: str) -> list[dict]:
     ret = f"(s.status='returned' and not {N.LAB_FLIP})"
     dead, bc, emp, exp, sup, so, r = await asyncio.gather(
         db.fetch(f"""
-        with sold as (select si.product_id, sum(si.quantity*{N.SIGN}) q from sales s join sale_items si on si.sale_id=s.id
+        with sold as materialized (select si.product_id, sum(si.quantity*{N.SIGN}) q from sales s join sale_items si on si.sale_id=s.id
                       where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 60 group by 1)
         select p.id, p.name, p.name_ar, sum(il.quantity) stock, sum(il.quantity*p.cost) value,
           coalesce(max(sold.q),0) sold60
@@ -239,7 +239,7 @@ async def leaks(org_id: str) -> list[dict]:
         select p.id, p.name, p.name_ar, sum((si.unit_cost - {N.UNIT_NET})*si.quantity) loss, sum(si.quantity) qty,
                max(si.unit_cost) cost, max({N.UNIT_NET}) price, min(amman_date(s.sold_at)) since
         from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id
-        where si.org_id=$1 and s.status='completed' and {N.SOLD_BELOW_COST} and amman_date(s.sold_at) > $2::date - 90
+        where s.org_id=$1 and s.status='completed' and {N.SOLD_BELOW_COST} and amman_date(s.sold_at) > $2::date - 90
         group by 1,2,3 order by loss desc""", org_id, end),
         db.fetch(f"""
         select e.id, e.full_name, e.full_name_ar, b.name branch, b.name_ar branch_ar, count(*) filter (where s.status='completed') tx,
@@ -262,8 +262,8 @@ async def leaks(org_id: str) -> list[dict]:
         select su.id, su.name, su.name_ar, count(*) items, avg((new_c-old_c)/old_c)*100 pct, sum((new_c-old_c)*q) extra
         from x join suppliers su on su.id=x.supplier_id where old_c > 0 and new_c > old_c * 1.04 group by 1,2,3 order by extra desc""", org_id, end),
         db.fetch(f"""
-        with v as (select si.product_id, s.branch_id, sum({N.NET_LINE}*{N.SIGN})/28.0 daily from sale_items si join sales s on s.id=si.sale_id
-                   join {N.line_gross(within="amman_date(gs.sold_at) > $2::date - 28")} lg on lg.sale_id=si.sale_id
+        with v as materialized (select si.product_id, s.branch_id, sum({N.NET_LINE}*{N.SIGN})/28.0 daily from sale_items si join sales s on s.id=si.sale_id
+                   cross join lateral {N.SALE_GROSS} lg
                    where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 28 group by 1,2)
         select p.id, p.name, p.name_ar, b.name branch, b.name_ar branch_ar, v.daily, il.quantity from v join inventory_levels il on il.product_id=v.product_id and il.branch_id=v.branch_id
         join products p on p.id=v.product_id join branches b on b.id=v.branch_id where il.quantity <= 0 and v.daily > 1.5 order by v.daily desc""", org_id, end),
@@ -386,7 +386,7 @@ async def leaks(org_id: str) -> list[dict]:
             select p.id, p.name, p.name_ar, sum(si.quantity) qty,
                    sum({N.NET_LINE}) refunded, sum({N.LINE_PROFIT}) profit
             from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id
-            join {N.line_gross(within="amman_date(gs.sold_at) > $2::date - 90")} lg on lg.sale_id=si.sale_id
+            cross join lateral {N.SALE_GROSS} lg
             where s.org_id=$1 and {ret} and amman_date(s.sold_at) > $2::date - 90
             group by 1,2,3 order by profit desc nulls last limit 15""", org_id, end)
         brs = await db.fetch(f"""
@@ -448,13 +448,10 @@ async def forecast(org_id: str, product_id: str | None = None, category_id: str 
     if branch_id:
         where += f" and s.branch_id = ${len(args) + 1}"
         args.append(branch_id)
-    within = "amman_date(gs.sold_at) between $2 and $3"
-    if product_id:
-        within += " and gs.id in (select x.sale_id from sale_items x where x.org_id=$1 and x.product_id=$4)"
     rows = await db.fetch(f"""
         select amman_date(s.sold_at) d, sum(si.quantity*{N.SIGN}) q, sum({N.NET_LINE}*{N.SIGN}) rev
         from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id
-        join {N.line_gross(within=within)} lg on lg.sale_id=si.sale_id
+        cross join lateral {N.SALE_GROSS} lg
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {where} group by 1 order by 1""", *args)
     hist = {dt.date.fromisoformat(r["d"]): (r["q"], r["rev"] or 0) for r in rows}
     first = min(hist) if hist else end
@@ -513,7 +510,7 @@ async def forecast(org_id: str, product_id: str | None = None, category_id: str 
 @db.cached(900)
 async def ramadan_movers(org_id: str) -> list[dict]:
     rows = await db.fetch(f"""
-        with r as (select si.product_id, sum(si.quantity*{N.SIGN})/30.0 q from sale_items si join sales s on s.id=si.sale_id
+        with r as materialized (select si.product_id, sum(si.quantity*{N.SIGN})/30.0 q from sale_items si join sales s on s.id=si.sale_id
                    where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between '2026-02-18' and '2026-03-19' group by 1),
              b as (select si.product_id, sum(si.quantity*{N.SIGN})/60.0 q from sale_items si join sales s on s.id=si.sale_id
                    where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between '2025-12-19' and '2026-02-17' group by 1)
@@ -529,7 +526,7 @@ async def reorder(org_id: str, cover_days: int = 14, branch_id: str | None = Non
     bf = " and il.branch_id = $3" if branch_id else ""
     args = [org_id, end] + ([branch_id] if branch_id else [])
     rows = await db.fetch(f"""
-        with v as (select si.product_id, s.branch_id, sum(si.quantity*{N.SIGN})/28.0 daily from sale_items si join sales s on s.id=si.sale_id
+        with v as materialized (select si.product_id, s.branch_id, sum(si.quantity*{N.SIGN})/28.0 daily from sale_items si join sales s on s.id=si.sale_id
                    where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) > $2::date - 28 group by 1,2),
              onorder as (select pu.branch_id, pi.product_id, sum(pi.quantity) q from purchase_items pi join purchases pu on pu.id=pi.purchase_id
                    where pu.org_id=$1 and pu.status in ('sent','draft') group by 1,2)
@@ -583,11 +580,7 @@ MIN_FOR_SEGMENTS = 20
 async def rfm(org_id: str) -> dict:
     end = await data_end(org_id)
     rows = await db.fetch(f"""
-        select c.id, c.full_name, c.full_name_ar, c.phone, c.area, c.loyalty_points,
-               c.created_at, b.first_visit, b.last_visit, coalesce(b.freq_90,0) freq_90,
-               coalesce(b.monetary_90,0) monetary_90, coalesce(b.lifetime_tx,0) lifetime_tx,
-               coalesce(b.lifetime,0) lifetime
-        from customers c left join (
+        with b as materialized (
             select s.customer_id,
                    min(amman_date(s.sold_at)) filter (where s.status='completed') first_visit,
                    max(amman_date(s.sold_at)) filter (where s.status='completed') last_visit,
@@ -595,7 +588,12 @@ async def rfm(org_id: str) -> dict:
                    sum({N.NET_SALE}*{N.SIGN}) filter (where {N.COUNTED} and amman_date(s.sold_at) > $2::date - 90) monetary_90,
                    count(*) filter (where s.status='completed') lifetime_tx,
                    sum({N.NET_SALE}*{N.SIGN}) filter (where {N.COUNTED}) lifetime
-              from sales s where s.org_id=$1 and s.customer_id is not null group by 1) b on b.customer_id=c.id
+              from sales s where s.org_id=$1 and s.customer_id is not null group by 1)
+        select c.id, c.full_name, c.full_name_ar, c.phone, c.area, c.loyalty_points,
+               c.created_at, b.first_visit, b.last_visit, coalesce(b.freq_90,0) freq_90,
+               coalesce(b.monetary_90,0) monetary_90, coalesce(b.lifetime_tx,0) lifetime_tx,
+               coalesce(b.lifetime,0) lifetime
+        from customers c left join b on b.customer_id=c.id
         where c.org_id=$1""", org_id, end)
     if not rows:
         return {"segments": [], "customers": [], "coverage": {"total": 0, "active": 0, "qualifies_for_segments": False,

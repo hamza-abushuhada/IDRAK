@@ -314,10 +314,9 @@ class QueriesFollowTheContract(unittest.TestCase):
                               f"{rel} reads sale_items.discount, which means different things per source. "
                               f"Use the sale-level identity instead.")
 
-    def test_the_allocation_denominator_is_scoped_to_one_org(self):
-        self.assertIn("si2.org_id=", N.line_gross("$1").replace(" ", ""))
-        self.assertIn("$1", N.line_gross("$1"))
-        self.assertIn("$3", N.line_gross("$3"))
+    def test_the_allocation_denominator_is_the_lines_of_that_one_sale(self):
+        self.assertIn("si2.sale_id=si.sale_id", N.SALE_GROSS.replace(" ", ""))
+        self.assertNotIn("group by", N.SALE_GROSS)
 
     def test_net_line_divides_by_the_joined_sale_total(self):
         self.assertIn("nullif(lg.g,0)", N.NET_LINE)
@@ -333,9 +332,8 @@ class AffectedQueriesRender(unittest.IsolatedAsyncioTestCase):
     def _check(case, sql):
         case.assertEqual(sql.count("("), sql.count(")"), f"unbalanced parentheses:\n{sql}")
         if "lg.g" in sql:
-            case.assertIn("lg on lg.sale_id=si.sale_id", sql, f"NET_LINE without its denominator:\n{sql}")
-            case.assertRegex(sql, r"sum\(si2\.line_total\) g from (sale_items si2|sales gs join sale_items si2)")
-            case.assertRegex(sql, r"si2\.org_id=\$\d")
+            case.assertIn(f"cross join lateral {N.SALE_GROSS} lg", sql, f"NET_LINE without its denominator:\n{sql}")
+            case.assertRegex(sql, r"s\.org_id=\$\d", f"the sales being shared out are not one org's:\n{sql}")
         case.assertNotIn("si.line_total - si.unit_cost", sql)
 
     async def _capture(self, call):
@@ -388,5 +386,4 @@ class AffectedQueriesRender(unittest.IsolatedAsyncioTestCase):
         sqls = await self._capture(lambda: workspace.branches(ctx=CTX))
         margins = [q for q in sqls if q.startswith("select s.branch_id,") and "lg.g" in q]
         self.assertEqual(len(margins), 1, "one margin query for every branch")
-        self.assertIn("gs.org_id=$1 and si2.org_id=$1", margins[0])
         self.assertIn("where s.org_id=$1", margins[0])
