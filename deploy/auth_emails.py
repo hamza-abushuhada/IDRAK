@@ -26,7 +26,7 @@ TEMPLATES = {
         if_invited("<p style='margin:0'>Confirm your email to join your team on Idrak. When the page opens, press <b>Accept invitation</b>.</p>",
                    "<p style='margin:0'>Thanks for signing up! Confirm your email below, then upload your first file and see your <b>Data Health Score</b> in a minute.</p>"),
         "تأكيد الحساب · Confirm my account",
-        "الرابط صالح لمدة 24 ساعة. إذا ما سجّلت إنت، تجاهل هالرسالة.", "This link is valid for 24 hours. If you didn’t sign up, you can ignore this email.",
+        "الرابط صالح لمدة ساعة وحدة. إذا ما سجّلت إنت، تجاهل هالرسالة.", "This link is valid for 1 hour. If you didn’t sign up, you can ignore this email.",
     ),
     "magic_link": (
         "رابط الدخول إلى إدراك · Your Idrak sign-in link",

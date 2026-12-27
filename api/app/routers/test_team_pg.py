@@ -64,6 +64,7 @@ class Team(Members):
     async def test_joining_closes_the_other_invitations_of_that_person_and_nobody_elses(self):
         sara = await self.person("sara@example.org")
         first, second = await self.invite("sara@example.org", "manager"), await self.invite("Sara@example.org", "cashier")
+        await self.pool.execute("update invitations set status='pending' where token=$1", first)
         omars = await self.invite("omar@example.org", "cashier")
         elsewhere = uuid.uuid4().hex
         await self.pool.execute("insert into invitations(org_id,email,role,token) values($1,'sara@example.org','cashier',$2)", uuid.UUID(self.other), elsewhere)
@@ -114,16 +115,77 @@ class Team(Members):
         self.assertEqual(await waiting(omar), [])
         self.assertEqual(await waiting(User(omar.id, "", None, False)), [])
         await self.pool.execute("update invitations set status='revoked' where token=$1", new)
-        self.assertEqual(await waiting(sara), [(old, "manager", shop)])
-        await self.pool.execute("update invitations set expires_at=now()-interval '1 minute' where token=$1", old)
+        self.assertEqual(await waiting(sara), [])
+        late = await self.invite("waiting.sara@example.org", "manager")
+        self.assertEqual(await waiting(sara), [(late, "manager", shop)])
+        await self.pool.execute("update invitations set expires_at=now()-interval '1 minute' where token=$1", late)
         self.assertEqual(await waiting(sara), [])
 
     async def test_somebody_already_in_the_business_is_not_asked_to_join_it_again(self):
         token = await self.invite("joined.sara@example.org", "cashier")
         sara = await self.person("joined.sara@example.org")
         self.assertEqual((await self.ask("POST", f"/invitations/{token}/accept", sara)).status_code, 200)
-        await self.invite("joined.sara@example.org", "accountant")
+        again = await self.ask("POST", "/team/invite", json={"email": "Joined.Sara@example.org", "role": "accountant"})
+        self.assertEqual(again.status_code, 409, again.text)
+        left = await self.leftover("joined.sara@example.org", "manager")
         self.assertEqual((await self.ask("GET", "/me/invitations", sara)).json(), [])
+        self.assertEqual((await self.ask("POST", f"/invitations/{left}/accept", sara)).status_code, 200)
+        self.assertEqual(await self.role_of(sara), "cashier")
+
+    async def leftover(self, email, role, by=None):
+        """An open invitation from before invitations were withdrawn on every change to the team."""
+        token = uuid.uuid4().hex
+        await self.pool.execute("insert into invitations(org_id,email,role,token,invited_by) values($1,$2,$3,$4,$5)",
+                                self.org, email, role, token, uuid.UUID((by or self.owner).id))
+        return token
+
+    async def seat(self, user):
+        return await self.pool.fetchval("select id from memberships where org_id=$1 and user_id=$2", self.org, uuid.UUID(user.id))
+
+    async def refused(self, token, who):
+        self.assertEqual((await self.ask("GET", f"/invitations/{token}")).json()["status"], "revoked")
+        self.assertEqual((await self.ask("POST", f"/invitations/{token}/accept", who)).status_code, 404)
+
+    async def test_a_newer_invitation_replaces_the_one_before_it(self):
+        sara = await self.person("newer.sara@example.org")
+        old, new = await self.invite("newer.sara@example.org", "owner"), await self.invite("newer.sara@example.org", "cashier")
+        await self.refused(old, sara)
+        self.assertEqual((await self.ask("POST", f"/invitations/{new}/accept", sara)).status_code, 200)
+        self.assertEqual(await self.role_of(sara), "cashier")
+
+    async def test_somebody_removed_cannot_come_back_with_an_old_invitation(self):
+        sara = await self.person("Back.Sara@example.org", self.shop, "manager")
+        old = await self.leftover("back.sara@example.org", "manager")
+        omars = await self.invite("back.omar@example.org", "cashier")
+        self.assertEqual((await self.ask("DELETE", f"/team/{await self.seat(sara)}")).status_code, 200)
+        await self.refused(old, sara)
+        self.assertIsNone(await self.role_of(sara))
+        self.assertEqual((await self.ask("GET", f"/invitations/{omars}")).json()["status"], "pending")
+
+    async def test_a_changed_role_cannot_be_undone_with_an_old_invitation(self):
+        sara = await self.person("lower.sara@example.org", self.shop, "manager")
+        old = await self.leftover("lower.sara@example.org", "manager")
+        self.assertEqual((await self.ask("PATCH", f"/team/{await self.seat(sara)}", json={"role": "cashier"})).status_code, 200)
+        await self.refused(old, sara)
+        self.assertEqual(await self.role_of(sara), "cashier")
+
+    async def test_what_an_owner_sent_stops_with_them(self):
+        for change in ("DELETE", "PATCH"):
+            partner = await self.person(f"partner.{change.lower()}@example.org", self.shop, "owner")
+            second = await self.person(f"second.{change.lower()}@example.org")
+            sent = await self.leftover(second.email, "owner", by=partner)
+            body = {"json": {"role": "manager"}} if change == "PATCH" else {}
+            self.assertEqual((await self.ask(change, f"/team/{await self.seat(partner)}", **body)).status_code, 200)
+            self.assertEqual(await self.pool.fetchval("select status from invitations where token=$1", sent), "revoked")
+            await self.refused(sent, second)
+            self.assertIsNone(await self.role_of(second))
+
+    async def test_an_invitation_from_somebody_no_longer_an_owner_does_not_work(self):
+        gone, second = await self.person("gone.partner@example.org"), await self.person("gone.second@example.org")
+        sent = await self.leftover("gone.second@example.org", "owner", by=gone)
+        self.assertEqual((await self.ask("GET", "/me/invitations", second)).json(), [])
+        await self.refused(sent, second)
+        self.assertIsNone(await self.role_of(second))
 
     async def test_each_role_reaches_what_it_may_and_no_more(self):
         doors = {"/insights/dashboard": "cashier", "/audit": "manager"}
