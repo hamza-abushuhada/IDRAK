@@ -13,9 +13,10 @@ import { Badge, Button, Card } from "@/components/ui";
 import { SearchBox, useDebounced, useHref, useQueryParams } from "@/components/workspace/common";
 import OrderDrawer from "./OrderDrawer";
 import { PasteOrder } from "./PasteOrder";
+import { TimeToAnswer } from "./TimeToAnswer";
 import { isReading, ORDER_STATUSES, senderName, type OrderRow } from "./orders";
 
-type Resp = { items: OrderRow[]; total: number; counts: Partial<Record<string, number>> };
+type Resp = { items: OrderRow[]; total: number; waiting: number; counts: Partial<Record<string, number>> };
 
 export default function OrdersTab() {
   const tx = useTx();
@@ -37,6 +38,8 @@ export default function OrdersTab() {
     <span className="block max-w-[340px]">
       <span dir="auto" className="block truncate text-ink-2">{o.last_text || tx("Photo or voice note", "صورة أو رسالة صوتية")}</span>
       <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[12px] text-ink-3">
+        {o.waiting && <Badge tone="terra">{tx("Waiting for you", "بانتظار ردك")}</Badge>}
+        {(o.waiting || o.status === "new" || o.status === "accepted") && <TimeToAnswer o={o} />}
         {o.items > 0 && <span>{tx(`${num(o.items)} items`, `${num(o.items)} أصناف`)}</span>}
         {o.status === "new" && o.unsure > 0 && <Badge tone="saffron">{tx(`Check ${o.unsure}`, `تأكّد من ${o.unsure}`)}</Badge>}
         {o.read_state === "failed" && <Badge tone="danger">{tx("Couldn't read it", "ما انقرأ")}</Badge>}
@@ -61,7 +64,7 @@ export default function OrdersTab() {
   return (
     <div>
       <ScreenFilters values={{ order_status: status }} onApply={set} fields={[{ key: "order_status", label: tx("Status", "الحالة"), options: [
-        { value: "", label: tx("All orders", "كل الطلبات"), count: everything }, ...ORDER_STATUSES.map((s) => ({ value: s.v, label: tx(s.en, s.ar), count: data ? data.counts[s.v] ?? 0 : undefined }))] }]} />
+        { value: "", label: tx("All orders", "كل الطلبات"), count: everything }, { value: "waiting", label: tx("Waiting for you", "بانتظار ردك"), count: data?.waiting }, ...ORDER_STATUSES.map((s) => ({ value: s.v, label: tx(s.en, s.ar), count: data ? data.counts[s.v] ?? 0 : undefined }))] }]} />
       {error ? <ErrorBox error={error} retry={refetch} /> : nothing ? (
         <Card className="idrak-rise flex flex-col items-center px-6 py-14 text-center">
           <span className="grid size-20 place-items-center rounded-full bg-olive-soft text-olive"><WhatsAppIcon size={38} /></span>

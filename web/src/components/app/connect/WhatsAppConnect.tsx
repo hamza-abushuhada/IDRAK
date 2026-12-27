@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { ExternalLink, MessageSquarePlus, RefreshCw, Unplug } from "lucide-react";
+import { BadgeCheck, ExternalLink, MessageSquarePlus, RefreshCw, Unplug } from "lucide-react";
 import { useTx } from "@/i18n";
 import { useApiMutation, useApiQuery } from "@/lib/useApi";
 import { timeAgo } from "@/lib/format";
@@ -95,6 +95,7 @@ function Linked({ link, onAgain, onGone }: { link: WhatsAppLink; onAgain: () => 
   const tx = useTx();
   const { can } = useSession();
   const [sure, setSure] = useState(false);
+  const [naming, setNaming] = useState(false);
   const check = useApiMutation<undefined>("POST", "/whatsapp/connection/check", { invalidate: ["/whatsapp"], errorTitle: tx("The check didn't pass", "الفحص ما زبط"), onSuccess: () => toast(tx("The number answers", "الرقم شغّال")) });
   const off = useApiMutation<undefined>("DELETE", "/whatsapp/connection", { invalidate: ["/whatsapp"], errorTitle: tx("Couldn't disconnect", "ما قدرنا نفصل"), onSuccess: () => { toast(tx("WhatsApp disconnected", "انفصل واتساب"), tx("Your orders are kept.", "طلباتك محفوظة.")); onGone(); } });
   return (
@@ -123,10 +124,47 @@ function Linked({ link, onAgain, onGone }: { link: WhatsAppLink; onAgain: () => 
         <div className="flex flex-wrap gap-2">
           <Button size="sm" variant="secondary" loading={check.isPending} onClick={() => check.mutate(undefined)}><RefreshCw size={14} />{tx("Check the number", "افحص الرقم")}</Button>
           <Button size="sm" variant="secondary" onClick={onAgain}>{tx("Change details", "غيّر البيانات")}</Button>
+          {link.status !== "error" && <Button size="sm" variant="secondary" aria-expanded={naming} onClick={() => setNaming((v) => !v)}><BadgeCheck size={14} />{tx("Activate a new name", "فعّل اسم جديد")}</Button>}
           {sure ? <Button size="sm" variant="danger" loading={off.isPending} onClick={() => off.mutate(undefined)}>{tx("Yes, disconnect", "أيوه، افصله")}</Button>
             : <Button size="sm" variant="ghost" onClick={() => setSure(true)}><Unplug size={14} />{tx("Disconnect", "افصل")}</Button>}
         </div>
       )}
+      {naming && can("manager") && link.status !== "error" && <NewName onDone={() => setNaming(false)} />}
+    </div>
+  );
+}
+
+type NameState = { name: string; new_name: string; stage: "pending" | "declined" | "approved" | null };
+
+function NewName({ onDone }: { onDone: () => void }) {
+  const tx = useTx();
+  const [pin, setPin] = useState("");
+  const [sent, setSent] = useState("");
+  const q = useApiQuery<NameState>("/whatsapp/connection/name", { retry: false, staleTime: 0 });
+  const save = useApiMutation<{ pin: string }>("POST", "/whatsapp/connection/name", {
+    invalidate: ["/whatsapp"], errorTitle: tx("The name wasn't activated", "ما تفعّل الاسم"),
+    onSuccess: () => { toast(tx("The number is registered again", "انعاد تسجيل الرقم"), tx("Customers see the new name once WhatsApp updates it.", "الزبائن بيشوفوا الاسم الجديد لما واتساب يحدّثه.")); onDone(); },
+  });
+  const wrong = pin === sent ? save.error?.fields.pin : undefined;
+  if (q.isPending) return <Skeleton className="h-28" />;
+  if (q.isError) return <p role="alert" className="rounded-xl bg-danger/10 p-3 text-[13px] text-danger">{q.error.message === "network" ? tx("Can't reach the Idrak server", "ما قدرنا نوصل لسيرفر إدراك") : q.error.message}</p>;
+  const { name, new_name, stage } = q.data;
+  return (
+    <div className="space-y-3 rounded-2xl bg-saffron-soft/60 p-4 text-[13.5px] leading-relaxed text-ink">
+      <p>{tx("Name on WhatsApp: ", "الاسم على واتساب: ")}<bdi className="font-medium">{name || "—"}</bdi>{new_name && new_name !== name && <><br />{tx("New name: ", "الاسم الجديد: ")}<bdi className="font-medium">{new_name}</bdi></>}</p>
+      {stage === "pending" ? <p>{tx("Meta is still reviewing the name. Come back here after it is approved.", "Meta لسا بتراجع الاسم. ارجع لهون بعد ما توافق عليه.")}</p>
+        : stage === "declined" ? <p>{tx("Meta declined this name. Change it in WhatsApp Manager and wait for approval.", "Meta رفضت هالاسم. غيّره من WhatsApp Manager واستنى الموافقة.")}</p>
+          : (
+            <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); setSent(pin); save.mutate({ pin }); }}>
+              <p>{tx("Only do this if you changed the name in WhatsApp Manager and Meta approved it. You have 14 days from the approval.", "اعملها بس إذا غيّرت الاسم من WhatsApp Manager ووافقت عليه Meta. معك 14 يوم من الموافقة.")}</p>
+              <Field label={tx("The number's PIN", "الرقم السري لرقم واتساب")} error={wrong}
+                hint={tx("The 6-digit two-step PIN. If you never set one, choose one now and keep it.", "رقم التحقق بخطوتين، 6 أرقام. إذا ما عملت واحد قبل، اختار واحد هلأ واحفظه.")}>
+                <Input dir="ltr" name="whatsapp_pin" type="password" inputMode="numeric" autoComplete="new-password" maxLength={6} aria-invalid={!!wrong} className={wrong && "border-danger"}
+                  aria-label={tx("The number's PIN", "الرقم السري لرقم واتساب")} value={pin} onChange={(e) => setPin(e.target.value)} />
+              </Field>
+              <Button type="submit" size="sm" variant="olive" loading={save.isPending} disabled={pin.trim().length !== 6}>{tx("Activate the name", "فعّل الاسم")}</Button>
+            </form>
+          )}
     </div>
   );
 }
