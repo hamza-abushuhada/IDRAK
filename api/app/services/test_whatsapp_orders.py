@@ -67,6 +67,13 @@ class Incoming(unittest.TestCase):
         self.assertIn("Something new", W.why_failed(999999, "Something new")["ar"])
         self.assertTrue(all(W.why_failed(None, None).values()))
 
+    def test_a_failure_keeps_metas_own_words_and_code(self):
+        why = W.why_failed(131031, "Business Account locked")
+        for said in why.values():
+            self.assertTrue(said.endswith("Business Account locked (131031)"), said)
+        self.assertEqual(W.why_failed(999999, "Something new")["en"].count("Something new"), 1)
+        self.assertNotIn("Meta says", W.why_failed(131026, None)["en"])
+
     def test_only_metas_signature_is_trusted(self):
         with mock.patch.dict(os.environ, {"IDRAK_CONNECT_ENCRYPTION_KEY": Fernet.generate_key().decode()}):
             conn = {"credentials_encrypted": W.seal("t" * 50, "a" * 32)}

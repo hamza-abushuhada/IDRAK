@@ -69,8 +69,8 @@ REASONS = {
     131037: ("Meta has not approved the number's display name yet.", "Meta لسا ما وافقت على اسم العرض للرقم."),
     130497: ("Meta doesn't let this WhatsApp account message customers in this country.", "Meta ما بتسمح لحساب واتساب هاد يراسل زبائن بهالبلد."),
     130403: ("Your shop has blocked this customer on WhatsApp.", "محلك حاظر هالزبون على واتساب."),
-    **dict.fromkeys((368, 131031), ("Meta has restricted this WhatsApp account. Open WhatsApp Manager to see why.",
-                                    "Meta مقيّدة حساب واتساب هاد. افتح WhatsApp Manager لتشوف السبب.")),
+    **dict.fromkeys((368, 131031), ("Meta has restricted this WhatsApp account. Look for the reason in Meta Business Support Home.",
+                                    "Meta مقيّدة حساب واتساب هاد. دوّر على السبب بصفحة Meta Business Support Home.")),
     **dict.fromkeys((131045, 133010), ("The shop's number is not registered for sending yet. Register it in your Meta app.",
                                        "رقم المحل لسا مش مسجّل للإرسال. سجّله من تطبيقك بـ Meta.")),
     **dict.fromkeys((131000, 131016, 131057), ("WhatsApp had a problem on its side. Try sending again in a few minutes.",
@@ -440,7 +440,11 @@ async def note_news(org_id, n: dict) -> None:
 def why_failed(code: int | None, note: str | None) -> dict:
     if not code and not note:
         return {"en": "WhatsApp didn't say why.", "ar": "واتساب ما حكى السبب."}
-    return _refusal(0, {"code": code, "message": note}).detail
+    why = _refusal(0, {"code": code, "message": note}).detail
+    said = note if note and note not in why["en"] else ""
+    if said:
+        why = {"en": f"{why['en']} Meta says: {said}", "ar": f"{why['ar']} Meta بتقول: {said}"}
+    return {k: f"{v} ({code})" for k, v in why.items()} if code else why
 
 
 def incoming(payload: dict, phone_number_id: str) -> list[dict]:
