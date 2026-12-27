@@ -85,6 +85,22 @@ class Check(unittest.IsolatedAsyncioTestCase):
             await self.checked(blocked(error_code=1, error_description="Not verified.", possible_solution="Verify it."))
         self.assertIn("Not verified. Verify it.", p.exception.detail["ar"])
 
+    async def test_the_reason_comes_from_the_part_that_blocks_messages_not_calls(self):
+        sip = {"error_code": 138000, "error_description": "WhatsApp Business calling cannot use SIP because it is not enabled", "possible_solution": "Configure SIP"}
+        lock = {"error_code": 131031, "error_description": "Account locked.", "possible_solution": "Appeal."}
+        part = lambda kind, state, *errors: {"entity_type": kind, "can_send_message": state, "can_receive_call_sip": "BLOCKED", "errors": list(errors)}
+        for parts, there in (([part("PHONE_NUMBER", "AVAILABLE", sip), part("BUSINESS", "BLOCKED", lock)], "البزنس كله"),
+                             ([part("PHONE_NUMBER", "BLOCKED", sip, lock)], "رقم واتساب")):
+            with self.assertRaises(W.Problem) as p:
+                await self.checked({"can_send_message": "BLOCKED", "entities": parts})
+            said = p.exception.detail["ar"]
+            self.assertIn(there, said)
+            self.assertIn("Account locked. Appeal. (131031)", said)
+            self.assertNotIn("SIP", said)
+        with self.assertRaises(W.Problem) as p:
+            await self.checked({"can_send_message": "BLOCKED", "entities": [part("PHONE_NUMBER", "AVAILABLE", sip)]})
+        self.assertIn("ما حكت السبب", p.exception.detail["ar"])
+
     async def test_a_number_that_can_send_passes_and_so_does_one_with_no_report(self):
         for health in ({"can_send_message": "AVAILABLE"}, {"can_send_message": "LIMITED"}, {}, None, W.Problem("down", "x")):
             self.assertEqual(await self.checked(health), {"id": "c"}, health)

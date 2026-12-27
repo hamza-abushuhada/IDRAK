@@ -249,20 +249,38 @@ async def disconnect(conn: dict) -> None:
     await db.execute("delete from whatsapp_connections where id=$1", conn["id"])
 
 
+BLOCKED_AT = {"PHONE_NUMBER": ("the phone number", "رقم واتساب"), "WABA": ("the WhatsApp account", "حساب واتساب"),
+              "BUSINESS": ("the whole Meta business", "البزنس كله عند Meta"), "APP": ("the Meta app", "تطبيق Meta")}
+
+
 async def _blocked(conn: dict, creds: dict) -> Problem | None:
-    """Meta can read the number and still refuse to send from it. Its own health report says so, and why."""
+    """Meta can read the number and still refuse to send from it. Its own health report says so, where, and why.
+
+    The same report covers calls (SIP), and a part that sends fine can still list an error about them."""
     try:
         health = _dict((await call("GET", conn["phone_number_id"], creds, params={"fields": "health_status"})).get("health_status"))
     except Problem:
         return None
     if health.get("can_send_message") != "BLOCKED":
         return None
-    e = next((e for part in _dicts(health.get("entities")) for e in _dicts(part.get("errors"))), {})
-    code = e.get("error_code")
-    if code in REASONS:
-        return Problem(*REASONS[code], code)
-    said = " ".join(str(e.get(k) or "") for k in ("error_description", "possible_solution")).strip()[:400]
-    return Problem(f"Meta is not letting this number send messages. {said}".strip(), f"Meta ما عم تسمح لهالرقم يبعث رسائل. {said}".strip(), code)
+    en, ar, first = [], [], None
+    for part in _dicts(health.get("entities")):
+        if part.get("can_send_message") != "BLOCKED":
+            continue
+        where = BLOCKED_AT.get(part.get("entity_type"), ("the account", "الحساب"))
+        en.append(f"Meta is blocking messages at {where[0]}.")
+        ar.append(f"Meta مانعة الرسائل من {where[1]}.")
+        for e in _dicts(part.get("errors")):
+            said = " ".join(str(e.get(k) or "") for k in ("error_description", "possible_solution")).strip()[:400]
+            if re.search(r"\bSIP\b", said):
+                continue
+            code = e.get("error_code")
+            first = first or code
+            known = REASONS.get(code, ("", ""))
+            en.append(f"{known[0]} Meta says: {said} ({code})".strip())
+            ar.append(f"{known[1]} Meta بتقول: {said} ({code})".strip())
+    return Problem(" ".join(en) or "Meta is not letting this number send messages, and didn't say why.",
+                   " ".join(ar) or "Meta ما عم تسمح لهالرقم يبعث رسائل، وما حكت السبب.", first)
 
 
 async def check(conn: dict) -> dict:
