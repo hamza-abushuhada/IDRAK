@@ -479,3 +479,15 @@ test('every way in chooses its place first, and no tab turns into another accoun
   assert.doesNotMatch(session, /localStorage|followed/i);
   assert.match(session, /window\.location\.replace\(`\/\$\{locale\}\/login\?next=/);
 });
+
+test('a new password is only asked for after a working reset link, and for the account it belongs to', async () => {
+  const { resetToken } = await import('../src/lib/tab.ts');
+  assert.equal(resetToken('#access_token=a.b.c&type=recovery'), 'a.b.c');
+  for (const h of ['', '#error=access_denied&error_code=otp_expired', '#type=recovery', '#access_token=a.b.c', '#access_token=a.b.c&type=signup']) assert.equal(resetToken(h), null, h);
+  const client = code(read('lib/supabase.ts')), page = code(read('app/[locale]/(auth)/reset-password/page.tsx'));
+  assert.ok(client.indexOf('reset = resetToken(') > 0 && client.indexOf('reset = resetToken(') < client.indexOf('client = open(signInKey('));
+  assert.match(client, /s && reset && s\.access_token === reset \?/);
+  assert.ok(page.indexOf('if (!who) return') > 0 && page.indexOf('if (!who) return') < page.indexOf('<form'));
+  assert.match(page, /data\.session\?\.user\.id !== who\.id[\s\S]{0,80}setWho\(null\)[\s\S]{0,80}updateUser\(/);
+  assert.match(page, /\{who\.email\}/);
+});

@@ -53,6 +53,12 @@ export function arriving(hash: string): Who | null {
   } catch { return null; }
 }
 
+/** The session token a "forgot password" link brings. An expired link brings an error instead, and any other link is not one. */
+export function resetToken(hash: string): string | null {
+  const link = new URLSearchParams(hash.slice(1));
+  return link.get("type") === "recovery" ? link.get("access_token") : null;
+}
+
 export function dropAbandoned(browser: Store & Pick<Storage, "length" | "key">, now = Date.now()) {
   const keys = Array.from({ length: browser.length }, (_, i) => browser.key(i));
   for (const k of keys) {

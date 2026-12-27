@@ -261,6 +261,15 @@ async def delete_branch(branch_id: str, ctx: Ctx = Depends(require("manage_org")
 
 
 INVITES_A_DAY = 30
+# An invitation is only as good as its sender: it stops working once they are no longer an owner.
+SENT_BY_OWNER = "exists (select 1 from memberships s where s.org_id=i.org_id and s.user_id=i.invited_by and s.role='owner')"
+
+
+async def _close_invitations(c, org_id: str, user_id, sent_too: bool) -> None:
+    """Withdraw what is still open to this person, and what they sent, so an old link cannot undo a change to the team."""
+    await c.execute("""update invitations set status='revoked' where org_id=$1 and status='pending'
+                         and (lower(trim(email))=(select lower(trim(email)) from auth.users where id=$2) or ($3 and invited_by=$2))""",
+                    org_id, user_id, sent_too)
 
 
 @router.get("/team")
@@ -292,6 +301,9 @@ async def invite(i: InviteIn, ctx: Ctx = Depends(require("manage_team"))):
                                    where (org_id=$1 or invited_by=$2) and created_at > now() - interval '1 day'""", ctx.org_id, ctx.user.id)
         if sent >= INVITES_A_DAY:
             raise HTTPException(429, {"en": "You reached today's limit for invitations. Try again tomorrow.", "ar": "وصلت حد الدعوات لليوم. جرّب بكرا."})
+        if await c.fetchval("select 1 from memberships m join auth.users u on u.id=m.user_id where m.org_id=$1 and lower(trim(u.email))=$2 limit 1", ctx.org_id, to):
+            raise HTTPException(409, {"en": "They're already on your team. Change their role from the members list.", "ar": "هالشخص أصلاً بفريقك. غيّر صلاحيته من قائمة الأعضاء."})
+        await c.execute("update invitations set status='revoked' where org_id=$1 and status='pending' and lower(trim(email))=$2", ctx.org_id, to)
         await c.execute("insert into invitations(org_id,email,role,token,invited_by) values($1,$2,$3,$4,$5)", ctx.org_id, to, i.role, token, ctx.user.id)
     org = await db.fetchrow("select name, name_ar, locale from organizations where id=$1", ctx.org_id)
     loc = org["locale"] or "ar"
@@ -309,16 +321,17 @@ async def invite(i: InviteIn, ctx: Ctx = Depends(require("manage_team"))):
 @router.get("/me/invitations")
 async def my_invitations(user: User = Depends(current_user)):
     """The open invitations sent to the signed-in address. Nobody gets a session before confirming their address."""
-    return await db.fetch("""select distinct on (i.org_id) i.token, i.role, o.name, o.name_ar
+    return await db.fetch(f"""select distinct on (i.org_id) i.token, i.role, o.name, o.name_ar
                              from invitations i join organizations o on o.id=i.org_id
-                             where i.status='pending' and i.expires_at > now() and $1 <> '' and lower(trim(i.email))=$1
+                             where i.status='pending' and i.expires_at > now() and $1 <> '' and lower(trim(i.email))=$1 and {SENT_BY_OWNER}
                                and not exists (select 1 from memberships m where m.org_id=i.org_id and m.user_id=$2)
                              order by i.org_id, i.created_at desc""", user.email.strip().lower(), user.id)
 
 
 @router.get("/invitations/{token}")
 async def get_invite(token: str):
-    inv = await db.fetchrow("""select i.email, i.role, i.status, i.expires_at, o.name, o.name_ar from invitations i join organizations o on o.id=i.org_id where token=$1""", token)
+    inv = await db.fetchrow(f"""select i.email, i.role, case when i.status='pending' and not {SENT_BY_OWNER} then 'revoked' else i.status end status,
+                                       i.expires_at, o.name, o.name_ar from invitations i join organizations o on o.id=i.org_id where i.token=$1""", token)
     if not inv:
         raise HTTPException(404, "Invitation not found")
     return inv
@@ -327,16 +340,16 @@ async def get_invite(token: str):
 @router.post("/invitations/{token}/accept")
 async def accept_invite(token: str, user: User = Depends(current_user)):
     async with db.transaction() as c:
-        inv = await c.fetchrow("select * from invitations where token=$1 and status='pending' and expires_at > now() for update", token)
+        # The team is locked before the invitation, in the same order as removing a member, so the two cannot block each other.
+        team = await c.fetch("select user_id from memberships where org_id=(select org_id from invitations where token=$1) for update", token)
+        inv = await c.fetchrow(f"select i.* from invitations i where i.token=$1 and i.status='pending' and i.expires_at > now() and {SENT_BY_OWNER} for update", token)
         if not inv:
             raise HTTPException(404, {"en": "Invitation expired or already used", "ar": "الدعوة انتهت أو انستعملت من قبل."})
         if inv["email"].strip().casefold() != user.email.strip().casefold():
             raise HTTPException(403, {"en": "This invitation was sent to a different email address", "ar": "هالدعوة انبعتت لإيميل ثاني."})
-        team = await c.fetch("select user_id, role from memberships where org_id=$1 for update", inv["org_id"])
-        owners = [str(m["user_id"]) for m in team if m["role"] == "owner"]
-        if inv["role"] != "owner" and owners == [str(user.id)]:
-            raise HTTPException(400, {"en": "Can't demote the last owner", "ar": "ما بصير تغيّر دور آخر مالك."})
-        await c.execute("insert into memberships(org_id,user_id,role) values($1,$2,$3) on conflict (org_id,user_id) do update set role=excluded.role", inv["org_id"], user.id, inv["role"])
+        if any(str(m["user_id"]) == str(user.id) for m in team):  # a link never changes the role of somebody who is already in
+            return {"org_id": inv["org_id"]}
+        await c.execute("insert into memberships(org_id,user_id,role) values($1,$2,$3)", inv["org_id"], user.id, inv["role"])
         await c.execute("update invitations set status='accepted' where id=$1", inv["id"])
         await c.execute("""update invitations set status='revoked'
                            where org_id=$1 and status='pending' and lower(trim(email))=lower(trim($2))""", inv["org_id"], inv["email"])
@@ -366,6 +379,7 @@ async def change_role(membership_id: str, p: RolePatch, ctx: Ctx = Depends(requi
             if owners <= 1:
                 raise HTTPException(400, {"en": "Can't demote the last owner", "ar": "ما بصير تغيّر دور آخر مالك."})
         await c.execute("update memberships set role=$3 where id=$1 and org_id=$2", membership_id, ctx.org_id, p.role)
+        await _close_invitations(c, ctx.org_id, target["user_id"], sent_too=p.role != "owner")
     await db.audit(ctx.org_id, ctx.user.id, "team.role_changed", "membership", membership_id,
                    {"member": await _email_of(target["user_id"]), "from": target["role"], "to": p.role})
     return {"ok": True}
@@ -389,6 +403,7 @@ async def remove_member(membership_id: str, ctx: Ctx = Depends(require("manage_t
         await c.execute(
             "delete from memberships where id=$1 and org_id=$2",
             membership_id, ctx.org_id)
+        await _close_invitations(c, ctx.org_id, target["user_id"], sent_too=True)
     await db.audit(ctx.org_id, ctx.user.id, "team.removed", "membership", membership_id,
                    {"member": await _email_of(target["user_id"]), "role": target["role"]})
     return {"ok": True}
