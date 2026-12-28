@@ -92,8 +92,8 @@ class SyncPostgresTests(ConnectPostgresCase):
         sale = dict(await self.pool.fetchrow("select * from sales where org_id=$1", self.org))
         self.assertEqual((sale["invoice_number"], sale["status"], str(sale["branch_id"])),
                          ("2-1008", "completed", str(self.branch)))
-        self.assertEqual((sale["subtotal"], sale["discount"], sale["tax"], sale["total"]),
-                         (Decimal("16.600"), Decimal("0.000"), Decimal("0.920"), Decimal("17.520")))
+        self.assertEqual((sale["subtotal"], sale["discount"], sale["total"]),
+                         (Decimal("16.600"), Decimal("0.000"), Decimal("17.520")))
         self.assertEqual(str(sale["pos_connection_id"]), str(self.connection_id))
         item = dict(await self.pool.fetchrow("select * from sale_items where org_id=$1", self.org))
         self.assertEqual((item["quantity"], item["unit_price"], item["unit_cost"], item["discount"]),

@@ -9,19 +9,20 @@ from fastapi import HTTPException
 from ... import db
 from ...auth import Ctx
 from ...cleaning import safety
-from ...cleaning.fields import entity_state
+from ...cleaning.fields import ENTITY_KEY, entity_state, field_signature, missing_for
 from ..imports.uploads import FOLDER_BRANCH
+from . import file_name
 from .incoming import MAIN
 
 log = logging.getLogger(__name__)
 MOST_TRIES = 3
 READING, REVIEW, PARTLY = "reading", "review", "partly"
-DONE_BEFORE = ("duplicate_file", "already_imported")
+SURE = 0.95
 
 UNFINISHED = {"en": "Idrak is still importing this file.", "ar": "إدراك لسا عم يستورد هالملف."}
 STUCK = {"en": "Idrak couldn't finish this file by itself. Open it to finish the import.", "ar": "إدراك ما قدر يكمّل هالملف لحاله. افتحه وكمّل الاستيراد."}
 WHICH_TYPE = {"en": "Tell Idrak what this file holds, then import it.", "ar": "احكي لإدراك شو نوع هالملف، وبعدها استورده."}
-YOUR_ANSWER = {"en": "Ready, but some fixes need your answer before it is added.", "ar": "جاهز، بس في تصليحات بدها جوابك قبل ما ينضاف."}
+IN_FILS = {"en": "The amounts look like fils. Open the file and say whether they are, then it is added.", "ar": "المبالغ شكلها بالفلس. افتح الملف وأكّد، وبعدها بينضاف."}
 
 
 def _left_out(rows: int) -> dict:
@@ -58,6 +59,36 @@ async def unfinished(conn: dict) -> list[dict]:
         conn["id"], conn["org_id"], READING)]
 
 
+def named_type(name: str, headers: list[str], mapping: dict) -> str | None:
+    """What the file's own name says it holds, when its columns allow it."""
+    kind = file_name.says(name)
+    fields = {(mapping.get(h) or {}).get("field") for h in headers} - {None}
+    return kind if kind and not missing_for(kind, fields) else None
+
+
+def _name_disagrees(name: str, state: dict) -> bool:
+    """Sales and purchases can have the very same columns, so there the name decides."""
+    return not state["confirmed"] and {state["entity"], file_name.says(name)} == {"sales", "purchases"}
+
+
+async def _take_type_from_name(ctx: Ctx, upload_id, name: str, upload: dict) -> bool:
+    headers, mapping = upload["columns"] or [], dict(upload["mapping"] or {})
+    kind = named_type(name, headers, mapping)
+    if not kind:
+        return False
+    mapping[ENTITY_KEY] = {"entity": kind, "fields": field_signature({h: mapping.get(h) or {} for h in headers}), "via": "file_name",
+                           "at": dt.datetime.now(dt.timezone.utc).isoformat()}
+    await db.execute("update uploads set mapping=$3, entity=$4 where id=$1 and org_id=$2", upload_id, ctx.org_id, mapping, kind)
+    return True
+
+
+async def _approve_what_is_sure(run_id, org_id: str) -> None:
+    """Nobody is there to press approve, so sure fixes are taken and the rest stays as the file wrote it."""
+    await db.execute(
+        """update cleaning_changes set status='approved' where run_id=$1 and org_id=$2 and status='proposed'
+              and rule = any($3::text[]) and confidence >= $4""", run_id, org_id, sorted(safety.REVIEW), SURE)
+
+
 async def step(ctx: Ctx, conn: dict, upload_id, clean, apply) -> str:
     """One long job per request: clean, then import. Says "more" until the file is settled."""
     file = await db.fetchrow(
@@ -73,7 +104,8 @@ async def step(ctx: Ctx, conn: dict, upload_id, clean, apply) -> str:
 
     if upload["status"] == "imported":
         return await settle("read")
-    if entity_state(upload["columns"] or [], upload["mapping"])["blocked"]:
+    state = entity_state(upload["columns"] or [], upload["mapping"])
+    if (state["blocked"] or _name_disagrees(file["name"], state)) and not await _take_type_from_name(ctx, upload_id, file["name"], upload):
         return await settle("problem", note=_note(upload_id, REVIEW, WHICH_TYPE))
     tries = int(file["problems"][0].get("tries") or 0)
     if tries >= MOST_TRIES:
@@ -85,16 +117,17 @@ async def step(ctx: Ctx, conn: dict, upload_id, clean, apply) -> str:
             await clean(str(upload_id), ctx)
             await _save(conn, file, "problem", 0, _note(upload_id, READING, UNFINISHED), ctx.user.id)
             return "more"
-        if await db.fetchval("select exists(select 1 from cleaning_changes where run_id=$1 and status='proposed' and rule = any($2::text[]))",
-                             run["id"], sorted(safety.REVIEW)):
-            return await settle("problem", note=_note(upload_id, REVIEW, YOUR_ANSWER))
+        if await db.fetchval("select exists(select 1 from cleaning_changes where run_id=$1 and status='proposed' and rule = any($2::text[]) and confidence < $3)",
+                             run["id"], sorted(safety.ALL_OR_NOTHING), SURE):
+            return await settle("problem", note=_note(upload_id, REVIEW, IN_FILS))
+        await _approve_what_is_sure(run["id"], conn["org_id"])
         done = await apply(str(run["id"]), ctx)
     except HTTPException as e:
         words = e.detail if isinstance(e.detail, dict) else {}
-        if words.get("code") in DONE_BEFORE:
-            return await settle("read")
         if words.get("code") == "import_running":
             return "later"
+        if await db.fetchval("select status='imported' from uploads where id=$1 and org_id=$2", upload_id, conn["org_id"]):
+            return await settle("read")
         log.info("folder file %s was not imported: %s", upload_id, e.status_code)
         reason = {"en": words["en"], "ar": words["ar"]} if words.get("en") and words.get("ar") else STUCK
         return await settle("problem", note=_note(upload_id, REVIEW, reason))
@@ -102,7 +135,7 @@ async def step(ctx: Ctx, conn: dict, upload_id, clean, apply) -> str:
     if invoices:
         await db.execute("update pos_connections set last_sync_at=now(), last_success_at=now(), sync_count=sync_count+1, updated_at=now() where id=$1 and org_id=$2",
                          conn["id"], conn["org_id"])
-    left = done["skipped"]["count"] - done["imported"].get("already_imported", 0)
+    left = done["skipped"]["count"]
     if left > 0:
         return await settle("problem", invoices, _note(upload_id, PARTLY, _left_out(left)))
     return await settle("read", invoices)

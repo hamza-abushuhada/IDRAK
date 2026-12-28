@@ -144,10 +144,10 @@ class LeftOut(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(x["row"], "250" in x["reason"]) for x in res["skipped"]["sample"]], [(1, True)])
 
 
-class SalesTax(unittest.IsolatedAsyncioTestCase):
+class WhatTheCustomerPaid(unittest.IsolatedAsyncioTestCase):
     H = ["Invoice No", "Date", "Item", "Qty", "Unit Price", "Cost", "Discount", "Tax", "Total"]
     FIELDS = {"Invoice No": "invoice_number", "Date": "date", "Item": "product", "Qty": "quantity",
-              "Unit Price": "unit_price", "Cost": "cost", "Discount": "discount", "Tax": "tax", "Total": "total"}
+              "Unit Price": "unit_price", "Cost": "cost", "Discount": "discount", "Total": "total"}
     ROWS = [["1", "2026-01-05", "Soap", "2", "5.000", "3.000", "1.000", "1.440", "10.440"],
             ["2", "2026-01-05", "Shampoo", "2", "5.800", "3.000", "", "1.600", "11.600"],
             ["3", "2026-01-05", "Shampoo", "2", "5.800", "3.000", "1.160", "1.440", "10.440"],
@@ -156,49 +156,23 @@ class SalesTax(unittest.IsolatedAsyncioTestCase):
 
     async def _sales(self, rows):
         res, conn = await import_rows(self.H, rows, mapping_of(self.FIELDS), "sales")
-        return res, {(s["invoice_number"], s["status"]): s for s in conn.copies["sales"]}
+        return res, {(s["invoice_number"], s["status"]): s["total"] for s in conn.copies["sales"]}
 
-    async def test_net_sales_leave_the_tax_out(self):
+    async def test_a_sale_is_the_total_the_file_writes(self):
         res, sales = await self._sales(self.ROWS)
-        got = {k: (s["total"] - s["tax"], s["tax"], s["total"]) for k, s in sales.items()}
-        D = Decimal
-        self.assertEqual(got, {("1", "completed"): (D("9.000"), D("1.440"), D("10.440")),
-                               ("2", "completed"): (D("10.000"), D("1.600"), D("11.600")),
-                               ("3", "completed"): (D("9.000"), D("1.440"), D("10.440")),
-                               ("4", "returned"): (D("5.000"), D("0.800"), D("5.800")),
-                               ("5", "completed"): (D("2.000"), D("0"), D("2.000"))})
-        self.assertEqual(res["tax"], {"receipts": 4, "value": 3.68, "unread": 0, "unread_sample": [],
-                                      "missing": 0, "missing_sample": []})
+        self.assertEqual(sales, {("1", "completed"): Decimal("10.440"), ("2", "completed"): Decimal("11.600"),
+                                 ("3", "completed"): Decimal("10.440"), ("4", "returned"): Decimal("5.800"),
+                                 ("5", "completed"): Decimal("2.000")})
+        self.assertNotIn("tax", res)
 
-    async def test_a_return_of_goods_taxed_at_the_till_gives_the_tax_back(self):
+    async def test_a_return_gives_back_everything_that_was_paid(self):
         res, sales = await self._sales([["9", "2026-01-06", "Soap", "-1", "5.000", "3.000", "", "-0.800", "-5.800"]])
-        self.assertEqual((sales["9", "returned"]["total"], sales["9", "returned"]["tax"]), (Decimal("5.800"), Decimal("0.800")))
+        self.assertEqual(sales["9", "returned"], Decimal("5.800"))
         self.assertEqual(res["returns"]["value"], 5.8)
 
-    async def test_an_unclear_tax_is_named_and_not_guessed(self):
-        res, sales = await self._sales([["7", "2026-01-05", "Soap", "1", "13.600", "3.000", "", "1.600", "13.600"]])
-        self.assertEqual((sales["7", "completed"]["total"], sales["7", "completed"]["tax"]), (Decimal("13.600"), Decimal("0")))
-        self.assertEqual(res["tax"], {"receipts": 0, "value": 0.0, "unread": 1, "unread_sample": ["7"],
-                                      "missing": 0, "missing_sample": []})
-
-    async def test_a_receipt_with_no_tax_written_is_named_in_a_file_that_has_tax(self):
-        res, sales = await self._sales(self.ROWS + [
-            ["6", "2026-01-07", "Shampoo", "1", "5.800", "3.000", "", "", "5.800"],
-            ["8", "2026-01-07", "Shampoo", "1", "5.800", "3.000", "", "abc", "5.800"]])
-        self.assertEqual([(sales[k, "completed"]["total"], sales[k, "completed"]["tax"]) for k in "68"],
-                         [(Decimal("5.800"), Decimal("0"))] * 2)
-        self.assertEqual((res["tax"]["receipts"], res["tax"]["value"]), (4, 3.68))
-        self.assertEqual((res["tax"]["missing"], sorted(res["tax"]["missing_sample"])), (2, ["6", "8"]))
-
-    async def test_an_empty_tax_column_says_nothing(self):
-        res, _sales = await self._sales([["6", "2026-01-07", "Shampoo", "1", "5.800", "3.000", "", "", "5.800"]])
-        self.assertEqual(res["tax"]["missing"], 0)
-
-    async def test_a_file_without_tax_is_read_as_before(self):
-        res, conn = await import_rows(Sales.H, Sales.ROWS, mapping_of(Sales.FIELDS), "sales")
-        self.assertEqual({s["tax"] for s in conn.copies["sales"]}, {Decimal("0")})
-        self.assertEqual(res["tax"], {"receipts": 0, "value": 0.0, "unread": 0, "unread_sample": [],
-                                      "missing": 0, "missing_sample": []})
+    async def test_no_tax_column_is_written(self):
+        _res, conn = await import_rows(self.H, self.ROWS, mapping_of(self.FIELDS), "sales")
+        self.assertFalse({"tax", "charges_tax", "buyer_tax_number"} & set(conn.copies["sales"][0]))
 
 
 class Purchases(unittest.IsolatedAsyncioTestCase):

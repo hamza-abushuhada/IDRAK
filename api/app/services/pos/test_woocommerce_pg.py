@@ -912,10 +912,10 @@ class AmountOnlyRefundRegressions(SyncCase):
         out = await pipeline.apply_events(str(self.org), await self.row(), refunds)
         self.assertEqual((out['imported'], out['failed']), (1, 0))
         row = await self.pool.fetchrow(
-            """select subtotal, discount, tax, total, status, sold_at from sales
+            """select subtotal, discount, total, status, sold_at from sales
                 where org_id=$1 and status='returned'""", self.org)
-        self.assertEqual((row['subtotal'], row['discount'], row['tax'], row['total']),
-                         (Decimal('5.000'), Decimal('0.000'), Decimal('0.000'), Decimal('5.000')))
+        self.assertEqual((row['subtotal'], row['discount'], row['total']),
+                         (Decimal('5.000'), Decimal('0.000'), Decimal('5.000')))
         self.assertEqual(row['sold_at'].isoformat(), '2026-12-22T13:23:36+00:00',
                          'the store\'s own timestamp, not the hour it was imported')
         sale_id = await self.pool.fetchval(

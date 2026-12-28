@@ -20,16 +20,14 @@ BATCH_LEFT = """least(ib.quantity, coalesce((select greatest(x.quantity, 0) from
 COUNTED = "s.status in ('completed','returned')"
 
 
-NET_SALE = "(s.total - s.tax)"
+NET_SALE = "s.total"
 
-COLLECTED = "(s.total + s.shipping + s.fees + s.charges_tax)"
+COLLECTED = "(s.total + s.shipping + s.fees)"
 
 SALE_DISCOUNT = """(s.discount + case when s.pos_connection_id is null then 0 else
   (select coalesce(sum(si.discount),0) from sale_items si where si.sale_id=s.id) end)"""
 
 UNIT_NET = f"(si.unit_price * coalesce({NET_SALE}/nullif(s.subtotal - s.discount,0), 1))"
-
-PRICE_NET = "(p.price/(1 + coalesce(p.tax_rate,0)/100))"
 
 KNOWN_COST = "(si.cost_known and si.unit_cost <> 0)"
 

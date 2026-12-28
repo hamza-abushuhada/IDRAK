@@ -320,7 +320,7 @@ class QueriesFollowTheContract(unittest.TestCase):
 
     def test_net_line_divides_by_the_joined_sale_total(self):
         self.assertIn("nullif(lg.g,0)", N.NET_LINE)
-        self.assertIn("s.total - s.tax", N.NET_LINE)
+        self.assertIn("s.total", N.NET_LINE)
 
 
 if __name__ == "__main__":

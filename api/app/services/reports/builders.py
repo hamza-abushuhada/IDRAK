@@ -14,16 +14,16 @@ PAGE_SIZE = 50
 
 GROSS_PROFIT_NOTE = t(
     "Profit here is GROSS profit: net sales minus the cost of the goods sold. "
-    "IDRAK holds no record of rent, wages, utilities or tax, so this is not an "
+    "IDRAK holds no record of rent, wages or utilities, so this is not an "
     "accounting net profit.",
     "الربح هنا ربح إجمالي: صافي المبيعات ناقص تكلفة البضاعة المباعة. إدراك لا "
-    "يحتفظ ببيانات الإيجار والرواتب والمصاريف والضرائب، فهذا ليس صافي ربح محاسبي.")
+    "يحتفظ ببيانات الإيجار والرواتب والمصاريف، فهذا ليس صافي ربح محاسبي.")
 
 NET_SALES_NOTE = t(
-    "Net sales are after discounts and returns and BEFORE sales tax. Tax is collected for "
-    "the state, and delivery charges are shown apart, so neither is counted as sales.",
-    "صافي المبيعات بعد الخصومات والمرتجعات وقبل ضريبة المبيعات. الضريبة تُحصَّل لصالح "
-    "الدولة، ورسوم التوصيل تظهر وحدها، فلا تُحسب أي منهما ضمن المبيعات.")
+    "Net sales are what customers paid for the goods, after discounts and returns. "
+    "Delivery charges are shown apart and are not counted as sales.",
+    "صافي المبيعات هو ما دفعه الزبائن ثمناً للبضاعة، بعد الخصومات والمرتجعات. "
+    "رسوم التوصيل تظهر وحدها ولا تُحسب ضمن المبيعات.")
 
 RETURNS_NOTE = t(
     "Net figures are after returns. A return is recorded as its own document, "
@@ -83,7 +83,7 @@ def _doc(report: str, org: dict, f: Filters) -> Document:
     return Document(
         report=report, title=spec.title,
         org={"name": org.get("name"), "name_ar": org.get("name_ar"),
-             "city": org.get("city"), "tax_number": org.get("tax_number"),
+             "city": org.get("city"),
              "currency": org.get("currency") or "JOD"},
         filters=f.as_json(), generated_at=iso_now(),
         currency=org.get("currency") or "JOD",
@@ -92,7 +92,7 @@ def _doc(report: str, org: dict, f: Filters) -> Document:
 
 async def _org_row(org_id: str) -> dict:
     return await db.fetchrow(
-        "select name, name_ar, city, tax_number, currency from organizations where id=$1", org_id) or {}
+        "select name, name_ar, city, currency from organizations where id=$1", org_id) or {}
 
 
 async def _data_range(org_id: str) -> dict | None:
@@ -283,10 +283,9 @@ async def sales_performance(org_id: str, f: Filters, granularity: str = "day",
         _kpi("gross_sales", t("Gross sales", "المبيعات الإجمالية"), cur["gross_sales"], prev.get("gross_sales")),
         _kpi("returns_value", t("Returns", "المرتجعات"), cur["returns_value"], prev.get("returns_value"), inverse=True),
         _kpi("net_sales", t("Net sales", "صافي المبيعات"), cur["revenue"], prev.get("revenue"),
-             note=t("Before tax, after discounts and returns", "قبل الضريبة وبعد الخصومات والمرتجعات")),
-        _kpi("tax", t("Sales tax collected", "ضريبة المبيعات المحصّلة"), cur["tax"], prev.get("tax")),
+             note=t("After discounts and returns", "بعد الخصومات والمرتجعات")),
         _kpi("collected", t("Total collected", "إجمالي المقبوض"), cur["collected"], prev.get("collected"),
-             note=t("Net sales plus tax, delivery and fees", "صافي المبيعات مع الضريبة والتوصيل والرسوم")),
+             note=t("Net sales plus delivery and fees", "صافي المبيعات مع التوصيل والرسوم")),
         _kpi("discounts", t("Discounts", "الخصومات"), cur["discounts"], prev.get("discounts"), inverse=True),
         _kpi("tx", t("Receipts", "عدد الفواتير"), cur["tx"], prev.get("tx"), fmt="int"),
         _kpi("basket", t("Average basket", "متوسط السلة"), cur["basket"], prev.get("basket"), fmt="money3"),
@@ -377,7 +376,6 @@ def _comparison_section(cur: dict, prev: dict, f: Filters) -> Section:
             ("gross_sales", t("Gross sales", "المبيعات الإجمالية"), "money"),
             ("returns_value", t("Returns", "المرتجعات"), "money"),
             ("discounts", t("Discounts", "الخصومات"), "money"),
-            ("tax", t("Sales tax collected", "ضريبة المبيعات المحصّلة"), "money"),
             ("collected", t("Total collected", "إجمالي المقبوض"), "money"),
             ("profit", t("Gross profit", "الربح الإجمالي"), "money"),
             ("tx", t("Receipts", "الفواتير"), "int"),
@@ -478,7 +476,7 @@ async def profitability(org_id: str, f: Filters, page: int = 1, **_) -> Document
                    f"{len(under)} صنفاً بيع بأقل من تكلفته المسجّلة في هذه الفترة، بفارق {loss:,.0f} د.أ."),
             table=Table(columns=[Col("label", t("Product", "الصنف"), "text"),
                                  Col("qty", t("Units", "الكمية"), "qty"),
-                                 Col("avg_price", t("Avg price before tax", "متوسط السعر قبل الضريبة"), "money3"),
+                                 Col("avg_price", t("Average price", "متوسط السعر"), "money3"),
                                  Col("avg_cost", t("Avg cost", "متوسط التكلفة"), "money3"),
                                  Col("loss", t("Shortfall", "الفارق"), "money")],
                         rows=_bilingual_rows(under))))
@@ -503,9 +501,9 @@ async def profitability(org_id: str, f: Filters, page: int = 1, **_) -> Document
     if incomplete:
         d.notes.append(incomplete)
     d.add_unavailable(t("Operating expenses and net profit", "المصاريف التشغيلية وصافي الربح"),
-                      t("Rent, wages, utilities and tax are not recorded in IDRAK, so a net "
+                      t("Rent, wages and utilities are not recorded in IDRAK, so a net "
                         "accounting profit cannot be produced from this data.",
-                        "الإيجار والرواتب والمصاريف والضرائب غير مسجّلة في إدراك، فلا يمكن استخراج "
+                        "الإيجار والرواتب والمصاريف غير مسجّلة في إدراك، فلا يمكن استخراج "
                         "صافي ربح محاسبي من هذه البيانات."))
     return d.prune()
 

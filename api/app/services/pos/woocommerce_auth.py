@@ -250,7 +250,7 @@ async def _still_there(connection: dict, org_id: str, transport=None) -> dict | 
 async def _same_orders(client, connection: dict, org_id: str) -> bool:
     import anyio
     rows = await db.fetch(
-        '''select r.external_id, s.sold_at, (s.total + s.shipping + s.fees + s.charges_tax) paid
+        '''select r.external_id, s.sold_at, (s.total + s.shipping + s.fees) paid
            from pos_source_records r join sales s on s.id = r.internal_id and s.org_id = r.org_id
            where r.org_id=$1 and r.provider_code=$2 and r.account_ref=$3 and r.entity='sales'
              and s.status='completed' and r.external_id ~ '^[0-9]+$'

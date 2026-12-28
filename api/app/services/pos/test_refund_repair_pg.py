@@ -14,6 +14,8 @@ class RepairCase(ConnectPostgresCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.sql = MIGRATION.read_text(encoding='utf-8')
+        await self.pool.execute('alter table sales add column if not exists tax numeric(12,3) not null default 0')
+        self.addAsyncCleanup(self.pool.execute, 'alter table sales drop column if exists tax')
         await self.pool.execute('delete from pos_repair_journal where migration=$1', NAME)
         self.addAsyncCleanup(self.pool.execute,
                              'delete from pos_repair_journal where migration=$1', NAME)

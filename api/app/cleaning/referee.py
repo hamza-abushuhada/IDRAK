@@ -18,7 +18,7 @@ def candidates(headers: list[str], mapping: dict[str, dict], skip: set[str] | fr
     out = []
     for h in headers:
         m = mapping.get(h) or {}
-        if h in skip or (m.get("source") in ("memory", "user") and not m.get("review")):
+        if h in skip or m.get("source") == "left_out" or (m.get("source") in ("memory", "user") and not m.get("review")):
             continue
         if not m.get("field") or m.get("review"):
             out.append(h)

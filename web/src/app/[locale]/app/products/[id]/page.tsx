@@ -11,7 +11,7 @@ import { useSession } from "@/components/app/session";
 import { Badge, Button, Empty, Input, Label, ProgressBar } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import { BackLink, DetailSkeleton, RoleNote, useHref } from "@/components/workspace/common";
-import { daysUntil, listMargin, priceBeforeTax } from "@/components/workspace/products";
+import { daysUntil, listMargin } from "@/components/workspace/products";
 import type { ForecastBasis } from "@/components/insights/types";
 import { forecastGap } from "@/components/insights/common";
 
@@ -19,7 +19,7 @@ type Product = {
   sold30: number; revenue30: number; profit30: number | null; margin30: number | null; cost_known: boolean;
   window: { start: string; end: string; days: number };
   id: string; sku: string | null; barcode: string | null; name: string; name_ar: string | null; brand: string | null; unit: string | null; size: string | null;
-  cost: number; price: number; tax_rate: number; reorder_level: number; is_perishable: boolean; shelf_life_days: number | null; is_active: boolean;
+  cost: number; price: number; reorder_level: number; is_perishable: boolean; shelf_life_days: number | null; is_active: boolean;
   category: string | null; category_ar: string | null; supplier: string | null; supplier_id: string | null;
   stock: { branch: string; branch_ar: string | null; quantity: number }[];
   batches: { branch: string; branch_ar: string | null; quantity: number; expiry_date: string }[];
@@ -63,9 +63,9 @@ export default function ProductDetail() {
   const pNum = Number(price), cNum = Number(cost), rNum = Number(reorder);
   const valid = price !== "" && cost !== "" && reorder !== "" && pNum >= 0 && cNum >= 0 && Number.isInteger(rNum) && rNum >= 0;
   const dirty = !!p && (pNum !== p.price || cNum !== p.cost || rNum !== p.reorder_level);
-  const newMargin = listMargin(pNum, cNum, p?.tax_rate);
-  const oldMargin = p ? listMargin(p.price, p.cost, p.tax_rate) : null;
-  const unitProfit = priceBeforeTax(pNum, p?.tax_rate) - cNum;
+  const newMargin = listMargin(pNum, cNum);
+  const oldMargin = p ? listMargin(p.price, p.cost) : null;
+  const unitProfit = pNum - cNum;
 
   const totalStock = p?.stock.reduce((a, s) => a + s.quantity, 0) ?? 0;
   const daysCover = p?.forecast?.avg_daily ? totalStock / p.forecast.avg_daily : null;
@@ -153,7 +153,7 @@ export default function ProductDetail() {
         <Section title={tx("Price & stock rules", "السعر وقواعد المخزون")}>
           <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (valid && dirty && editable) save.mutate({ price: pNum, cost: cNum, reorder_level: rNum }); }}>
             <div data-basira="price-field">
-              <Label>{tx("Selling price (JD, incl. tax)", "سعر البيع (د.أ، شامل الضريبة)")}</Label>
+              <Label>{tx("Selling price (JD)", "سعر البيع (د.أ)")}</Label>
               <Input type="number" inputMode="decimal" step="0.005" min="0" value={price} onChange={(e) => setPrice(e.target.value)} disabled={!editable} className="num" />
             </div>
             {finance && <div data-basira="cost-field">
@@ -166,7 +166,7 @@ export default function ProductDetail() {
             </div>
             {finance && <div className="rounded-xl bg-paper-2 px-4 py-3 text-[13px]">
               <div className="flex items-baseline justify-between">
-                <span className="text-ink-3">{tx("Margin preview, before tax", "معاينة الهامش قبل الضريبة")}</span>
+                <span className="text-ink-3">{tx("Margin preview", "معاينة الهامش")}</span>
                 <span className={`num font-serif text-[20px] ${newMargin !== null && newMargin < 0 ? "text-danger" : "text-ink"}`}>{newMargin === null ? "—" : `${newMargin.toFixed(1)}%`}</span>
               </div>
               {dirty && oldMargin !== null && newMargin !== null && (
@@ -174,7 +174,7 @@ export default function ProductDetail() {
                   {tx("was", "كان")} <span className="num">{oldMargin.toFixed(1)}%</span> · {tx("profit per unit", "الربح بالحبة")} <Money v={unitProfit} className={unitProfit < 0 ? "text-danger" : "text-olive"} />
                 </p>
               )}
-              {newMargin !== null && newMargin < 0 && <p className="mt-1 text-[12px] text-danger">{tx("After sales tax this price is below cost — you'd lose money on every unit.", "بعد ضريبة المبيعات هالسعر تحت الكلفة — رح تخسر بكل حبة.")}</p>}
+              {newMargin !== null && newMargin < 0 && <p className="mt-1 text-[12px] text-danger">{tx("This price is below cost — you'd lose money on every unit.", "هالسعر تحت الكلفة — رح تخسر بكل حبة.")}</p>}
             </div>}
             {editable ? (
               <div className="flex items-center gap-2">
@@ -190,8 +190,8 @@ export default function ProductDetail() {
           </form>
         </Section>
 
-        <Section id="sales-history" className="lg:col-span-2" title={tx("Weekly sales", "المبيعات الأسبوعية")} subtitle={finance ? tx("Net sales per week, with the unit price before tax and the unit cost you actually sold at.", "صافي المبيعات كل أسبوع، مع سعر البيع والكلفة الفعلية للحبة.")
-          : tx("Net sales per week, with the unit price before tax.", "صافي المبيعات كل أسبوع، مع سعر البيع قبل الضريبة.")}>
+        <Section id="sales-history" className="lg:col-span-2" title={tx("Weekly sales", "المبيعات الأسبوعية")} subtitle={finance ? tx("Net sales per week, with the unit price and the unit cost you actually sold at.", "صافي المبيعات كل أسبوع، مع سعر البيع والكلفة الفعلية للحبة.")
+          : tx("Net sales per week, with the unit price.", "صافي المبيعات كل أسبوع، مع سعر البيع.")}>
           {weeklyOpt ? <Chart option={weeklyOpt} height={290} /> : <Empty title={tx("No sales recorded yet", "لسا ما في مبيعات مسجّلة")} />}
         </Section>
 

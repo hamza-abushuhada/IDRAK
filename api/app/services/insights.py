@@ -94,13 +94,12 @@ async def headline(org_id: str, start: dt.date, end: dt.date, branch_id: str | N
         with s as (select s.*, {N.SIGN} sg, {N.LAB_FLIP} lab_flip
                    from sales s where s.org_id=$1 and amman_date(s.sold_at) between $2 and $3 {bf}),
              m as (select s.status, s.sg, s.customer_id, (s.status='completed' or s.lab_flip) sold,
-                          {N.NET_SALE} net, s.tax + s.charges_tax tax, s.shipping, s.fees, {N.COLLECTED} collected,
+                          {N.NET_SALE} net, s.shipping, s.fees, {N.COLLECTED} collected,
                           sm.units, sm.lines, sm.uncosted_lines, sm.known, sm.discount disc, sm.costed, sm.profit
                    from s cross join lateral {N.SALE_MONEY})
         select coalesce(sum(net) filter (where sold),0) gross_sales,
                coalesce(sum(net) filter (where status='returned'),0) returns_value,
                coalesce(sum(net*sg),0) revenue,
-               coalesce(sum(tax*sg),0) tax,
                coalesce(sum(shipping*sg),0) shipping,
                coalesce(sum(fees*sg),0) fees,
                coalesce(sum(collected*sg),0) collected,
@@ -294,8 +293,8 @@ async def leaks(org_id: str) -> list[dict]:
         out.append(_finding("below_cost", "high", monthly,
                             f"{len(bc)} products are sold below cost — about JD {monthly:,.0f} lost every month",
                             f"{len(bc)} أصناف عم تنباع بأقل من سعر التكلفة — خسارة تقريباً {monthly:,.0f} د.أ كل شهر",
-                            "Once sales tax is taken out, the price doesn't cover what the product costs you. Raise the selling price or renegotiate the cost.",
-                            "بعد ما تطلع ضريبة المبيعات، السعر ما بيغطي تكلفة الصنف عليك. ارفع سعر البيع أو فاوض المورد على التكلفة.",
+                            "The price doesn't cover what the product costs you. Raise the selling price or renegotiate the cost.",
+                            "السعر ما بيغطي تكلفة الصنف عليك. ارفع سعر البيع أو فاوض المورد على التكلفة.",
                             "/app/products?filter=below_cost",
                             [{"id": x["id"], "name": x["name"], "name_ar": x["name_ar"], "cost": _r(x["cost"]), "price": _r(x["price"]), "loss_90d": _r(x["loss"]), "since": x["since"]} for x in bc]))
 
@@ -663,28 +662,18 @@ async def rfm(org_id: str) -> dict:
 @db.cached(300)
 async def compliance(org_id: str, days: int = 90) -> dict:
     end = await data_end(org_id)
-    org = await db.fetchrow("select tax_number, name from organizations where id=$1", org_id)
-    rows = await db.fetch("""select s.id, s.invoice_number, s.branch_id, b.name branch, s.sold_at, s.total, s.tax, s.status, s.pos_connection_id,
-            case when s.pos_connection_id is not null then 0
-                 when s.tax <> 0 and abs(s.total - (s.subtotal - s.discount + s.tax)) < 0.005 then
-            (select coalesce(sum(si.line_total*p.tax_rate/100),0)*(s.subtotal - s.discount)/nullif(s.subtotal,0)
-               from sale_items si join products p on p.id=si.product_id where si.sale_id=s.id) else
-            (select coalesce(sum(si.line_total - si.line_total/(1+p.tax_rate/100)),0) from sale_items si join products p on p.id=si.product_id where si.sale_id=s.id) end expected_tax
+    rows = await db.fetch("""select s.id, s.invoice_number, s.branch_id, b.name branch, s.sold_at, s.total, s.status, s.pos_connection_id
         from sales s join branches b on b.id=s.branch_id where s.org_id=$1 and amman_date(s.sold_at) > $2::date - $3::int""", org_id, end, days)
     issues = []
     dup_count = defaultdict(list)
     seqs = defaultdict(list)
-    tax_bad = []
     for r in rows:
-        dup_count[(r["pos_connection_id"], r["invoice_number"])].append(r)
+        dup_count[(r["pos_connection_id"], r["invoice_number"], r["status"] == "returned")].append(r)
         try:
             pre, yr, n = r["invoice_number"].rsplit("-", 2)
             seqs[(r["branch"], pre, yr)].append(int(n))
         except (ValueError, AttributeError):
             pass
-        if r["status"] == "completed" and r["expected_tax"] and abs(r["tax"] - r["expected_tax"] * (r["total"] / max(r["total"], 0.001))) > 0.05 and abs(r["tax"] - r["expected_tax"]) > 0.05 * max(r["expected_tax"], 0.01):
-            if r["tax"] == 0 or abs(r["tax"] - r["expected_tax"]) / max(r["expected_tax"], 0.01) > 0.3:
-                tax_bad.append(r)
     dups = [v for v in dup_count.values() if len(v) > 1]
     gaps = []
     for (branch, pre, yr), ns in seqs.items():
@@ -699,13 +688,6 @@ async def compliance(org_id: str, days: int = 90) -> dict:
         if jumps:
             gaps.append({"branch": branch, "prefix": f"{pre}-{yr}", "missing": 0, "out_of_sequence": len(jumps), "examples": jumps[:5]})
     score = 100.0
-    if not org["tax_number"]:
-        score -= 25
-        issues.append({"key": "no_tax_number", "severity": "high", "en": "Your business tax number is missing", "ar": "الرقم الضريبي للمنشأة غير مُدخل", "count": 1, "link": "/app/settings"})
-    if tax_bad:
-        score -= min(25, 3 + len(tax_bad))
-        issues.append({"key": "tax_mismatch", "severity": "high", "en": "Invoices where sales tax doesn't add up", "ar": "فواتير ضريبة المبيعات فيها مش مظبوطة",
-                       "count": len(tax_bad), "items": [{"invoice": x["invoice_number"], "branch": x["branch"], "total": _r(x["total"]), "tax": _r(x["tax"]), "expected": _r(x["expected_tax"])} for x in tax_bad[:20]]})
     if dups:
         score -= min(20, 4 * len(dups))
         issues.append({"key": "duplicate_numbers", "severity": "high", "en": "Duplicate invoice numbers", "ar": "أرقام فواتير مكررة", "count": len(dups),
@@ -718,11 +700,9 @@ async def compliance(org_id: str, days: int = 90) -> dict:
     if rows and voids / len(rows) > 0.01:
         score -= 5
         issues.append({"key": "voids", "severity": "low", "en": "High share of voided invoices — keep a reason for each void", "ar": "نسبة عالية من الفواتير الملغية — سجّل سبب لكل إلغاء", "count": voids})
-    return {"score": max(0, round(score, 1)), "invoices_checked": len(rows), "days": days, "issues": issues, "tax_number": org["tax_number"],
+    return {"score": max(0, round(score, 1)), "invoices_checked": len(rows), "days": days, "issues": issues,
             "checklist": [
-                {"en": "Business registered on the national e-invoicing portal", "ar": "تسجيل المنشأة على نظام الفوترة الوطني", "ok": bool(org["tax_number"])},
                 {"en": "Every invoice has a unique sequential number", "ar": "كل فاتورة إلها رقم متسلسل فريد", "ok": not dups and not gap_total},
-                {"en": "Sales tax calculated correctly per line", "ar": "ضريبة المبيعات محسوبة صح لكل سطر", "ok": not tax_bad},
                 {"en": "Voids and returns documented", "ar": "الإلغاءات والمرتجعات موثّقة", "ok": not (rows and voids / len(rows) > 0.01)},
             ]}
 

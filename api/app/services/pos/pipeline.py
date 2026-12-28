@@ -253,12 +253,12 @@ async def _apply_sale(c, org_id: str, connection_id: str, ev: "model.Event",
     sid = uuid.uuid4()
     await c.execute(
         """insert into sales(id,org_id,branch_id,employee_id,customer_id,invoice_number,sold_at,
-                             subtotal,discount,tax,total,payment_method,status,pos_connection_id,channel,
-                             shipping,fees,charges_tax)
-           values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)""",
+                             subtotal,discount,total,payment_method,status,pos_connection_id,channel,
+                             shipping,fees)
+           values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)""",
         sid, org_id, branch_id, emp_id, cust_id, sale.invoice_number, sold_at,
-        sale.subtotal(), sale.discount, sale.tax, sale.total(), sale.payment_method, status, connection_id, channel,
-        model.q3(sale.shipping), model.q3(sale.fees), model.q3(sale.charges_tax))
+        sale.subtotal(), sale.discount, sale.total(), sale.payment_method, status, connection_id, channel,
+        model.q3(sale.shipping), model.q3(sale.fees + sale.charges_tax))
     item_recs, inv_lines = [], []
     for line in sale.lines:
         line_cost = line.unit_cost if getattr(line, "cost_known", True) else None

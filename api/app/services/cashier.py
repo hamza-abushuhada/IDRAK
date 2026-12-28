@@ -2,16 +2,16 @@ from __future__ import annotations
 
 from ..auth import PERMISSIONS, ROLE_RANK
 
-KPIS = ("revenue", "net_sales", "gross_sales", "returns_value", "tax", "shipping", "fees", "collected",
+KPIS = ("revenue", "net_sales", "gross_sales", "returns_value", "shipping", "fees", "collected",
         "discounts", "tx", "voids", "returns", "customers", "units", "basket", "units_per_tx")
 SALE = ("id", "invoice_number", "sold_at", "status", "payment_method", "branch", "cashier", "customer",
-        "customer_phone", "buyer_tax_number", "subtotal", "discount", "discounts", "net", "tax", "charges_tax",
+        "customer_phone", "subtotal", "discount", "discounts", "net",
         "shipping", "fees", "total", "collected", "channel", "source", "source_name")
 SALE_LINE = ("id", "product_id", "name", "name_ar", "quantity", "unit_price", "discount", "line_total")
-PRODUCT_ROW = ("id", "sku", "barcode", "name", "name_ar", "brand", "size", "price", "tax_rate", "reorder_level",
+PRODUCT_ROW = ("id", "sku", "barcode", "name", "name_ar", "brand", "size", "price", "reorder_level",
                "is_perishable", "is_active", "category_id", "category", "category_ar", "stock", "stock_known",
                "sold30", "revenue30", "next_expiry", "dead")
-PRODUCT = ("id", "sku", "barcode", "name", "name_ar", "brand", "unit", "size", "price", "tax_rate",
+PRODUCT = ("id", "sku", "barcode", "name", "name_ar", "brand", "unit", "size", "price",
            "reorder_level", "is_perishable", "shelf_life_days", "is_active", "category", "category_ar",
            "window", "sold30", "revenue30")
 CUSTOMER = ("id", "full_name", "full_name_ar", "phone", "email", "gender", "city", "area", "loyalty_card",

@@ -71,7 +71,7 @@ export default function SupplierDetail() {
     { key: "name", label: tx("Product", "الصنف"), render: (p) => <span className="text-ink">{name(p.name, p.name_ar)}</span> },
     { key: "cost", label: tx("Cost", "الكلفة"), render: (p) => <Money v={p.cost} /> },
     { key: "price", label: tx("Price", "السعر"), render: (p) => <Money v={p.price} /> },
-    { key: "margin", label: tx("Margin", "الهامش"), render: (p) => { const m = listMargin(p.price, p.cost, p.tax_rate); return <span className={`num ${m !== null && m < 0 ? "text-danger" : "text-ink-2"}`}>{m === null ? "—" : `${m.toFixed(1)}%`}</span>; } },
+    { key: "margin", label: tx("Margin", "الهامش"), render: (p) => { const m = listMargin(p.price, p.cost); return <span className={`num ${m !== null && m < 0 ? "text-danger" : "text-ink-2"}`}>{m === null ? "—" : `${m.toFixed(1)}%`}</span>; } },
   ];
 
   return (

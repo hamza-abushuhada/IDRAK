@@ -112,7 +112,7 @@ def build_products(spec, cats):
         for i, (size, size_ar, cost, price) in enumerate(sizes):
             pid = uid()
             prods.append(dict(
-                id=pid, cat=cat, category_id=cats[cat]["id"], tax=cats[cat]["tax"], supplier_key=sup, brand=brand,
+                id=pid, cat=cat, category_id=cats[cat]["id"], supplier_key=sup, brand=brand,
                 name=f"{name} {size}", name_ar=f"{name_ar} {size_ar}", base=name, size=size,
                 cost=cost, price=price, pop=pop * (1.0 if i == 0 else 0.55 / i), shelf=shelf,
                 perishable=bool(shelf and shelf <= 30), sku=f"{cat[:3].upper()}-{len(prods) + 1001}",
@@ -246,7 +246,7 @@ def simulate(org_id, branches, prods, employees, customers, start, end, mult_fn,
                     chosen[idx] = chosen.get(idx, 0) + 1
                 sale_id = uid()
                 seq[b["id"]] += 1
-                subtotal = tax = 0.0
+                subtotal = 0.0
                 lines = []
                 for idx, cnt in chosen.items():
                     p = prods[idx]
@@ -262,7 +262,6 @@ def simulate(org_id, branches, prods, employees, customers, start, end, mult_fn,
                         unit_cost = p["old_cost"]
                     lt = r3(q * p["price"])
                     subtotal += lt
-                    tax += lt - lt / (1 + p["tax"] / 100)
                     lines.append((p, q, unit_cost, lt))
                 disc = 0.0
                 rate = 0.0
@@ -286,10 +285,9 @@ def simulate(org_id, branches, prods, employees, customers, start, end, mult_fn,
                             cust = c
                             break
                 total = r3(subtotal - disc)
-                tax_v = r3(tax * (1 - rate))
                 pm = RNG.choices(["cash", "card", "cliq", "wallet"], pay)[0]
                 inv = f"{b['code']}-{d.year}-{seq[b['id']]:06d}"
-                sales.append((sale_id, org_id, b["id"], cashier["id"], cust, inv, ts, r3(subtotal), disc, tax_v, total, pm, status))
+                sales.append((sale_id, org_id, b["id"], cashier["id"], cust, inv, ts, r3(subtotal), disc, total, pm, status))
                 for p, q, uc, lt in lines:
                     ld = r3(lt * rate)
                     items.append((uid(), org_id, sale_id, p["id"], float(q), p["price"], uc, ld, r3(lt - ld)))
@@ -302,8 +300,6 @@ def simulate(org_id, branches, prods, employees, customers, start, end, mult_fn,
 def plant_compliance(sales, branch_id):
     idxs = [i for i, s in enumerate(sales) if s[2] == branch_id and (END - s[6].date()).days < 120]
     RNG.shuffle(idxs)
-    for i in idxs[:9]:
-        s = list(sales[i]); s[9] = 0.0; sales[i] = tuple(s)
     for i in idxs[9:12]:
         j = idxs[RNG.randint(20, 200)]
         s = list(sales[i]); s[5] = sales[j][5]; sales[i] = tuple(s)
@@ -378,9 +374,9 @@ async def copy(conn, table, cols, recs):
 async def seed_tenant(conn, cfg, users):
     org_id = uid()
     await conn.execute(
-        """insert into organizations(id,name,name_ar,slug,industry,city,plan,tax_number,onboarding_completed,is_demo,created_at,locale)
-           values($1,$2,$3,$4,$5,$6,$7,$8,true,true,$9,'ar')""",
-        org_id, cfg["name"], cfg["name_ar"], cfg["slug"], cfg["industry"], cfg["city"], cfg["plan"], cfg.get("tax_number"),
+        """insert into organizations(id,name,name_ar,slug,industry,city,plan,onboarding_completed,is_demo,created_at,locale)
+           values($1,$2,$3,$4,$5,$6,$7,true,true,$8,'ar')""",
+        org_id, cfg["name"], cfg["name_ar"], cfg["slug"], cfg["industry"], cfg["city"], cfg["plan"],
         dt.datetime.combine(cfg["start"] - dt.timedelta(days=20), dt.time(9), AMMAN))
     for email, role in cfg["members"]:
         await conn.execute("insert into memberships(org_id,user_id,role) values($1,$2,$3)", org_id, users[email], role)
@@ -436,8 +432,8 @@ async def seed_tenant(conn, cfg, users):
                          f"orders@{slug}.example.com", terms, cat))
     await copy(conn, "suppliers", ["id", "org_id", "name", "name_ar", "contact_name", "phone", "email", "payment_terms_days", "category"], sup_rows)
     cats = {}
-    for key, en, ar, tax in cfg["categories"]:
-        cats[key] = dict(id=uid(), tax=tax)
+    for key, en, ar in cfg["categories"]:
+        cats[key] = dict(id=uid())
         await conn.execute("insert into categories(id,org_id,name,name_ar) values($1,$2,$3,$4)", cats[key]["id"], org_id, en, ar)
     prods = build_products(cfg["products"], cats)
 
@@ -457,9 +453,9 @@ async def seed_tenant(conn, cfg, users):
             p["cost"] = r3(p["cost"] * 1.09)
 
     prod_rows = [(p["id"], org_id, p["category_id"], sup_ids[p["supplier_key"]], p["sku"], p["barcode"], p["name"], p["name_ar"], p["brand"],
-                  "pcs", p["size"], p["cost"], p["price"], float(p["tax"]), max(6, int(p["pop"] * 4)), p["perishable"], p["shelf"], True) for p in prods]
+                  "pcs", p["size"], p["cost"], p["price"], max(6, int(p["pop"] * 4)), p["perishable"], p["shelf"], True) for p in prods]
     await copy(conn, "products", ["id", "org_id", "category_id", "supplier_id", "sku", "barcode", "name", "name_ar", "brand", "unit", "size", "cost",
-                                  "price", "tax_rate", "reorder_level", "is_perishable", "shelf_life_days", "is_active"], prod_rows)
+                                  "price", "reorder_level", "is_perishable", "shelf_life_days", "is_active"], prod_rows)
     alias_rows = []
     for p in prods:
         alias_rows.append((uid(), org_id, p["id"], p["name_ar"], "catalog"))
@@ -472,7 +468,7 @@ async def seed_tenant(conn, cfg, users):
                                   return_rate=cfg.get("return_rate", 0.003))
     if cfg.get("compliance_branch"):
         plant_compliance(sales, next(b["id"] for b in branches if b["code"] == cfg["compliance_branch"]))
-    await copy(conn, "sales", ["id", "org_id", "branch_id", "employee_id", "customer_id", "invoice_number", "sold_at", "subtotal", "discount", "tax", "total", "payment_method", "status"], sales)
+    await copy(conn, "sales", ["id", "org_id", "branch_id", "employee_id", "customer_id", "invoice_number", "sold_at", "subtotal", "discount", "total", "payment_method", "status"], sales)
     await copy(conn, "sale_items", ["id", "org_id", "sale_id", "product_id", "quantity", "unit_price", "unit_cost", "discount", "line_total"], items)
 
     await conn.execute("""update customers c set loyalty_points = coalesce(x.pts,0) from
@@ -555,7 +551,7 @@ async def seed_tenant(conn, cfg, users):
 
 MINIMARKET = dict(
     name="Al-Nashama Market", name_ar="أسواق النشامى", slug="al-nashama", industry="minimarket", city="Amman", plan="growth",
-    tax_number="117845239", card="NSH",
+    card="NSH",
     members=[("owner@nashama.example.com", "owner"), ("manager@nashama.example.com", "manager"),
              ("accountant@nashama.example.com", "accountant"), ("cashier@nashama.example.com", "cashier"),
              ("founder@idrak.example.com", "owner")],
@@ -571,7 +567,7 @@ MINIMARKET = dict(
 )
 PHARMACY = dict(
     name="Al-Shifa Pharmacy", name_ar="صيدلية الشفاء", slug="al-shifa", industry="pharmacy", city="Irbid", plan="starter",
-    tax_number=None, card="SHF",
+    card="SHF",
     members=[("owner@alshifa.example.com", "owner")],
     branches=[("SH", "University Street", "شارع الجامعة", "University St.", 32.5363, 35.8596, 46)],
     staffing=[("pharmacist", "any", 2), ("cashier", "split", 2)],
@@ -638,7 +634,7 @@ async def main():
                                [(org1, k, t, l, now - dt.timedelta(hours=h), None if h < 10 else now - dt.timedelta(hours=h - 1)) for k, t, l, h in notes])
         acts = [("login", None), ("upload.created", "pos_export_october.xlsx"), ("cleaning.applied", "pos_export_october.xlsx"), ("team.invited", "accountant@nashama.example.com"),
                 ("alert.created", "Top sellers running low"), ("report.exported", "Monthly summary"), ("purchase.emailed", "Pepsi Jordan Distribution"),
-                ("settings.updated", "Tax number"), ("insight.dismissed", "Dead stock: Philips LED Bulb")]
+                ("settings.updated", "City"), ("insight.dismissed", "Dead stock: Philips LED Bulb")]
         audit = []
         for i in range(36):
             a, ent = RNG.choice(acts)

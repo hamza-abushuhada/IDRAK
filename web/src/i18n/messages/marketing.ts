@@ -205,8 +205,8 @@ const en = {
       {
         key: "compliance",
         name: "Compliance",
-        body: "A readiness check for Jordan's national e-invoicing system (JoFotara): missing tax numbers, invalid invoice fields and gaps, flagged before they become a problem.",
-        points: ["E-invoice readiness", "Team roles & audit trail", "Weekly email digest"],
+        body: "A check of your invoice numbers: repeated numbers, gaps and too many voids, flagged before they become a problem.",
+        points: ["Invoice number check", "Team roles & audit trail", "Weekly email digest"],
       },
       {
         key: "assistant",
@@ -227,8 +227,8 @@ const en = {
       segments: ["Champions", "Loyal", "At risk"],
       checks: [
         { label: "Invoice serials continuous", ok: true },
-        { label: "Customer tax numbers", ok: false, meta: "3 missing" },
-        { label: "Sales tax on every line", ok: true },
+        { label: "Repeated invoice numbers", ok: false, meta: "3 found" },
+        { label: "Voided invoices", ok: true },
       ],
       ask: "كم بعت بيبسي بخلدا هالأسبوع؟",
       answer: "1,284 cans · JD 449.400 · +12% vs last week",
@@ -307,7 +307,7 @@ const en = {
     items: [
       { key: "starter", name: "Starter", tagline: "For one shop getting its data in order.", monthly: 19, features: ["1 branch", "5,000 rows / month", "Cleaning Studio & Health Score", "Money Leak Detector", "Weekly email digest"] },
       { key: "growth", name: "Growth", tagline: "For growing shops that want answers, not reports.", monthly: 49, features: ["Up to 3 branches", "Idrak Assistant", "Ramadan-aware forecasts & reorder", "Customer segments & win-back", "Everything in Starter"] },
-      { key: "business", name: "Business", tagline: "For multi-branch shops and pharmacies with compliance needs.", monthly: 99, features: ["Up to 10 branches", "E-invoice readiness checks", "API access", "Priority support in Arabic & English", "Everything in Growth"] },
+      { key: "business", name: "Business", tagline: "For multi-branch shops and pharmacies with compliance needs.", monthly: 99, features: ["Up to 10 branches", "Invoice number checks", "API access", "Priority support in Arabic & English", "Everything in Growth"] },
     ],
   },
 
@@ -603,7 +603,7 @@ const en = {
         name: "Business",
         rows: [
           { label: "Team roles & permissions", values: [true, true, true] },
-          { label: "E-invoice (JoFotara) readiness check", values: [false, false, true] },
+          { label: "Invoice number check", values: [false, false, true] },
           { label: "API access", values: [false, false, true] },
           { label: "Support", values: ["Email", "Email & WhatsApp", "Priority, Arabic & English"] },
         ],
@@ -1011,8 +1011,8 @@ const ar: typeof en = {
       {
         key: "compliance",
         name: "الامتثال",
-        body: "فحص جاهزية لنظام الفوترة الوطني الإلكتروني (جو فوترة): أرقام ضريبية ناقصة، حقول فواتير غلط، وفجوات — بتنكشف قبل ما تصير مشكلة.",
-        points: ["جاهزية الفوترة الإلكترونية", "أدوار الفريق وسجل التدقيق", "ملخّص أسبوعي بالإيميل"],
+        body: "فحص لأرقام فواتيرك: أرقام مكررة، وفجوات، وفواتير ملغية كثير — بتنكشف قبل ما تصير مشكلة.",
+        points: ["فحص أرقام الفواتير", "أدوار الفريق وسجل التدقيق", "ملخّص أسبوعي بالإيميل"],
       },
       {
         key: "assistant",
@@ -1033,8 +1033,8 @@ const ar: typeof en = {
       segments: ["الأوفياء جداً", "الدائمون", "معرّضون للغياب"],
       checks: [
         { label: "تسلسل الفواتير متّصل", ok: true },
-        { label: "الأرقام الضريبية للزبائن", ok: false, meta: "3 ناقصة" },
-        { label: "ضريبة المبيعات على كل سطر", ok: true },
+        { label: "أرقام فواتير مكررة", ok: false, meta: "لقينا 3" },
+        { label: "الفواتير الملغية", ok: true },
       ],
       ask: "كم بعت بيبسي بخلدا هالأسبوع؟",
       answer: "1,284 علبة · 449.400 د.أ · ‎+12% عن الأسبوع الماضي",
@@ -1113,7 +1113,7 @@ const ar: typeof en = {
     items: [
       { key: "starter", name: "الأساسية", tagline: "لمحل واحد بدّه يرتّب بياناته.", monthly: 19, features: ["فرع واحد", "5,000 صف بالشهر", "استوديو التنظيف ومؤشر الصحة", "كاشف تسريب المصاري", "ملخّص أسبوعي بالإيميل"] },
       { key: "growth", name: "النمو", tagline: "للمحلات اللي عم تكبر وبدها أجوبة، مش تقارير.", monthly: 49, features: ["لحد 3 فروع", "مساعد إدراك", "توقّعات وطلبيات بتحسب حساب رمضان", "شرائح الزبائن وترجيعهم", "كل إشي بالأساسية"] },
-      { key: "business", name: "الأعمال", tagline: "للمحلات متعددة الفروع والصيدليات اللي عندها متطلبات امتثال.", monthly: 99, features: ["لحد 10 فروع", "فحص جاهزية الفوترة الإلكترونية", "وصول للـ API", "دعم بأولوية بالعربي والإنجليزي", "كل إشي بالنمو"] },
+      { key: "business", name: "الأعمال", tagline: "للمحلات متعددة الفروع والصيدليات اللي عندها متطلبات امتثال.", monthly: 99, features: ["لحد 10 فروع", "فحص أرقام الفواتير", "وصول للـ API", "دعم بأولوية بالعربي والإنجليزي", "كل إشي بالنمو"] },
     ],
   },
 
@@ -1409,7 +1409,7 @@ const ar: typeof en = {
         name: "الأعمال",
         rows: [
           { label: "أدوار الفريق والصلاحيات", values: [true, true, true] },
-          { label: "فحص جاهزية الفوترة الإلكترونية (جو فوترة)", values: [false, false, true] },
+          { label: "فحص أرقام الفواتير", values: [false, false, true] },
           { label: "وصول للـ API", values: [false, false, true] },
           { label: "الدعم", values: ["إيميل", "إيميل وواتساب", "أولوية، عربي وإنجليزي"] },
         ],

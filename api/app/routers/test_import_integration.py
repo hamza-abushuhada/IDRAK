@@ -300,12 +300,11 @@ class Scenarios(RealDatabase):
         self.assertEqual(await self.one("select sum(quantity) from sale_items where org_id=$1", self.org), 2)
         self.assertEqual(res["not_applied"].get("duplicate_row"), 1)
 
-    async def test_the_same_file_renamed_is_refused(self):
+    async def test_the_same_file_renamed_adds_nothing(self):
         await self.apply(await self.clean(await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales", "january.csv")))
         run2 = await self.clean(await self.upload(SALES_H, MILK_ROWS, SALES_F, "sales", "january (1).csv"))
-        with self.assertRaises(HTTPException) as cm:
-            await self.apply(run2)
-        self.assertEqual(cm.exception.detail["code"], "duplicate_file")
+        res = await self.apply(run2)
+        self.assertEqual((res["imported"]["sales"], res["imported"]["already_imported"], res["skipped"]["count"]), (0, 3, 0))
         self.assertEqual(await self.one("select count(*) from sales where org_id=$1", self.org), 3)
 
     async def test_two_concurrent_imports_write_the_file_once(self):
@@ -350,9 +349,7 @@ class Scenarios(RealDatabase):
         self.assertEqual(res["imported"]["sales"], 2)
         self.assertEqual(res["imported"]["already_imported"], 3)
         self.assertEqual(await self.one("select count(*) from sales where org_id=$1", self.org), 5)
-        self.assertEqual(res["skipped"]["count"], 3)
-        for item in res["skipped"]["sample"]:
-            self.assertTrue(item["reason"] and item["reason_ar"], item)
+        self.assertEqual(res["skipped"]["count"], 0)
 
     async def test_a_new_line_on_an_invoice_already_imported_is_reported_not_dropped(self):
         first = [["1001", "2026-01-05", "Main", "حليب كامل الدسم 1 لتر", "6281000011", "MLK-FULL", "2", "1.250", "0.900"]]
@@ -434,18 +431,15 @@ class Scenarios(RealDatabase):
         got = await read("Item,Stock Quantity,Date\nRice,5,2026-06-01\nTea,7,2026-06-02\n")
         self.assertEqual(got["field"], "quantity")
 
-    async def test_a_repeated_list_is_not_said_to_double_sales(self):
+    async def test_a_repeated_list_adds_nothing_and_names_the_first_file(self):
         head, fields = ["Item", "Price"], {"Item": "product", "Price": "unit_price"}
         for name in ("a.csv", "b.csv"):
             run = await self.clean(await self.upload(head, [["Rice", "2.500"]], fields, "products", name))
             if name == "a.csv":
                 await self.apply(run)
-        with self.assertRaises(HTTPException) as cm:
-            await self.apply(run)
-        self.assertEqual(cm.exception.detail["code"], "duplicate_file")
-        self.assertNotIn("sales", cm.exception.detail["en"])
-        self.assertNotIn("المبيعات", cm.exception.detail["ar"])
-        self.assertIn("\u2068a.csv\u2069", cm.exception.detail["ar"])
+        res = await self.apply(run)
+        self.assertEqual((res["imported"]["same_as"]["file_name"], res["imported"]["already_imported"]), ("a.csv", 1))
+        self.assertEqual(await self.one("select count(*) from products where org_id=$1", self.org), 1)
 
     async def test_undo_takes_back_the_branch_the_file_added(self):
         head = ["Receipt", "Date", "Product", "Qty", "Price", "Total", "Branch"]
@@ -502,7 +496,7 @@ class Scenarios(RealDatabase):
 
     HAND_H = ["Receipt", "Date", "Product", "Qty", "Price", "Tax", "Total", "Branch"]
     HAND_F = {"Receipt": "invoice_number", "Date": "date", "Product": "product", "Qty": "quantity",
-              "Price": "unit_price", "Tax": "tax", "Total": "total", "Branch": "branch"}
+              "Price": "unit_price", "Total": "total", "Branch": "branch"}
 
     async def asks(self, run):
         r = await data.get_run(run, self.ctx)
@@ -525,7 +519,7 @@ class Scenarios(RealDatabase):
                 ["H-8", "2026-06-02", "Rice", "1", "5.800", "0.800", "5.800", "Main"]]
         run = await self.clean(await self.upload(self.HAND_H, rows, self.HAND_F, "sales", "hand.csv"))
         self.assertEqual(await self.asks(run), {"invalid_date": 1, "invalid_number": 1, "missing_required": 1,
-                                                "total_mismatch": 1, "missing_tax": 1, "unknown_branch": 1})
+                                                "total_mismatch": 1, "unknown_branch": 1})
         grid = await data.run_grid(run, only_changed=True, ctx=self.ctx)
         self.assertEqual([x["i"] for x in grid["rows"]], [1, 2, 3, 4, 5])
         self.assertEqual(grid["total"], 5)
@@ -535,9 +529,7 @@ class Scenarios(RealDatabase):
         await self.edit(run, 2, "Qty", "1")
         await self.edit(run, 3, "Product", "Rice")
         await self.edit(run, 4, "Qty", "10")
-        self.assertEqual(await self.asks(run), {"missing_tax": 1, "unknown_branch": 1})
-        await self.edit(run, 4, "Tax", "8.000")
-        await self.edit(run, 5, "Tax", "0.800")
+        self.assertEqual(await self.asks(run), {"unknown_branch": 1})
         res = await self.edit(run, 5, "Branch", "Main")
         self.assertEqual((res["learned"], res["also"]), (True, 1))
         self.assertEqual(await self.asks(run), {})
@@ -545,10 +537,10 @@ class Scenarios(RealDatabase):
         self.assertEqual(await self.asks(run), {"invalid_date": 1})
         await self.edit(run, 7, "Date", "2026-06-02")
         res = await self.apply(run)
-        self.assertEqual((res["skipped"]["count"], res["branches_created"], res["tax"]["missing"]), (0, [], 0))
+        self.assertEqual((res["skipped"]["count"], res["branches_created"]), (0, []))
         self.assertEqual(await self.one("select count(*) from branches where org_id=$1", self.org), 1)
-        got = await self.many("""select count(*) n, sum(total) total, sum(tax) tax from sales where org_id=$1""", self.org)
-        self.assertEqual((got[0]["n"], float(got[0]["total"]), float(got[0]["tax"])), (8, 104.4, 14.4))
+        got = await self.many("""select count(*) n, sum(total) total from sales where org_id=$1""", self.org)
+        self.assertEqual((got[0]["n"], float(got[0]["total"])), (8, 104.4))
 
     async def test_a_cell_left_unreadable_by_hand_never_becomes_a_sale(self):
         rows = [["U-1", "2026-06-01", "Rice", "1", "5.000", "0", "5.000", "Main"],

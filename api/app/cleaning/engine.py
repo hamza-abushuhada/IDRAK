@@ -60,7 +60,6 @@ FLAGS = {
     "missing_required": ("Missing required values", "قيم أساسية ناقصة"),
     "unknown_product": ("Products not in your catalog", "أصناف غير موجودة بقائمتك"),
     "unknown_branch": ("Branches you don't have yet", "فروع مش موجودة عندك"),
-    "missing_tax": ("Receipts with no tax, in a file that writes it", "فواتير بلا ضريبة، والملف بيكتب الضريبة"),
     "missing_total": ("Line total is missing", "إجمالي السطر ناقص"),
     "total_mismatch": ("Line total does not match quantity × unit price", "إجمالي السطر لا يطابق الكمية × سعر الوحدة"),
     "money_outlier": ("Amounts far out of scale (fils or a typo?)", "مبالغ بعيدة جداً عن الباقي (فلس أو غلطة؟)"),
@@ -318,12 +317,14 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
     changes: list[Change] = []
     flags: list[Flag] = []
     cell_rules: dict[tuple[int, int], list[str]] = defaultdict(list)
+    cell_sure: dict[tuple[int, int], float] = {}
     clusters: list[dict] = []
     conflicts: list[dict] = []
 
     def record(ri, ci, new, rule, conf=1.0, group=None):
         if rule:
             cell_rules[(ri, ci)].append(rule)
+            cell_sure[(ri, ci)] = min(conf, cell_sure.get((ri, ci), 1.0))
         if new is None:
             new = ""
         if new != clean[ri][ci]:
@@ -676,8 +677,7 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
             grp = f"{h}::{clean[ri][ci]}"
         elif rule in ("fils_detected", "fils_to_jd"):
             grp = f"fils::{ri}"
-        conf = 1.0
-        changes.append(Change(ri, h, raw[ri][ci], clean[ri][ci], rule, RULES[rule][2], conf, grp))
+        changes.append(Change(ri, h, raw[ri][ci], clean[ri][ci], rule, RULES[rule][2], cell_sure.get((ri, ci), 1.0), grp))
 
     line_ids = [col_idx[x] for x, ff in fields.items() if ff in LINE_IDENTITY]
     seen = {}
@@ -709,9 +709,6 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
                 continue
             if not clean[ri][ci] and not any(clean[ri][si] for si in stand_ins):
                 flags.append(Flag(ri, h, "", "missing_required"))
-
-    if entity == "sales":
-        flags += _missing_tax(fields, col_idx, clean, blank)
 
     removed = set(blank)
     exp_h = next((x for x, ff in fields.items() if ff == "expiry_date"), None)
@@ -746,7 +743,8 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
     }
 
 
-TAX_RATES = (Decimal("0"), Decimal("0.16"), Decimal("0.08"), Decimal("0.04"), Decimal("0.10"))
+# How much a written total may hold on top of quantity × price.
+ADDED_RATES = (Decimal("0"), Decimal("0.16"), Decimal("0.08"), Decimal("0.04"), Decimal("0.10"))
 
 
 def _close(a: Decimal, b: Decimal) -> bool:
@@ -757,27 +755,9 @@ def _total_explained(total: Decimal, expected: Decimal, discount: Decimal = Deci
     for base in {expected, expected - discount}:
         if base <= 0:
             continue
-        if any(_close(total, (base * (1 + r)).quantize(Decimal("0.001"))) for r in TAX_RATES):
+        if any(_close(total, (base * (1 + r)).quantize(Decimal("0.001"))) for r in ADDED_RATES):
             return True
     return False
-
-
-def _missing_tax(fields, col_idx, clean, blank) -> list[Flag]:
-    from . import receipt_tax as RT
-
-    tax_h = next((x for x, ff in fields.items() if ff == "tax"), None)
-    if tax_h is None:
-        return []
-    inv_h = next((x for x, ff in fields.items() if ff == "invoice_number"), None)
-    receipts: dict = {}
-    for ri, row in enumerate(clean):
-        if ri not in blank:
-            no = row[col_idx[inv_h]] if inv_h else ""
-            receipts.setdefault(no or ri, []).append((ri, RT.Line(goods=Decimal(0), tax=row[col_idx[tax_h]])))
-    if not any(RT.has_tax([ln for _ri, ln in lines]) for lines in receipts.values()):
-        return []
-    return [Flag(lines[0][0], tax_h, "", "missing_tax") for lines in receipts.values()
-            if RT.gap([ln for _ri, ln in lines]) == "blank"]
 
 
 def _pair_languages(headers, fields, col_idx, clean, blank, ctx, record, clusters) -> None:

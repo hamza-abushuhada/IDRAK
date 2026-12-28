@@ -69,8 +69,8 @@ class Repairing(IdentityCase):
         async with self.pool.acquire() as c:
             known = await c.fetchrow('select * from sales where pos_connection_id=$1 limit 1', self.second)
             orphan = await c.fetchval(
-                """insert into sales(org_id,branch_id,invoice_number,sold_at,subtotal,discount,tax,total,payment_method,status,pos_connection_id)
-                   select org_id,branch_id,invoice_number,sold_at,subtotal,discount,tax,total,payment_method,status,pos_connection_id
+                """insert into sales(org_id,branch_id,invoice_number,sold_at,subtotal,discount,total,payment_method,status,pos_connection_id)
+                   select org_id,branch_id,invoice_number,sold_at,subtotal,discount,total,payment_method,status,pos_connection_id
                      from sales where id=$1 returning id""", known['id'])
             before = await books.fingerprint(c, self.org)
             async with c.transaction():

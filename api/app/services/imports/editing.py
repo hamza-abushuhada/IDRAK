@@ -14,11 +14,9 @@ _SAME_EVERYWHERE = {"branch", "payment", "city", "area", "category", "company"}
 
 
 def _after_edit(stats: dict, row: int, column: str, old: str, before: list[dict], after: list[dict],
-                field_of, everywhere: bool, taxed_rows: set[int]) -> dict:
+                field_of, everywhere: bool) -> dict:
     def answered(f: dict) -> bool:
         if f["row"] == row and (f["column"] == column or f["reason"] in engine.ROW_FLAGS):
-            return True
-        if f["reason"] == "missing_tax" and f["row"] in taxed_rows:
             return True
         return everywhere and f["column"] == column and f.get("value") == old
 
@@ -101,14 +99,9 @@ async def edit_cell(run_id: str, row: int, column: str, value: str, remember: bo
                      and not exists (select 1 from cleaning_changes c where c.run_id=$2 and c.column_name=$3 and c.row_index=t.ord-1)""",
                 ctx.org_id, run_id, column, old, value, r["upload_id"], ci))
     after = await row_flags()
-    taxed_rows: set[int] = set()
-    inv = next((i for i, h in enumerate(r["columns"]) if fields[h] == "invoice_number"), None)
-    if field == "tax" and value.strip() and inv is not None:
-        number = d["raw_rows"][row][inv]
-        taxed_rows = {i for i, x in enumerate(d["raw_rows"]) if number and x[inv] == number}
     async with db.transaction() as c:
         stats = await c.fetchval("select stats from cleaning_runs where id=$1 for update", run_id)
         if stats:
             await c.execute("update cleaning_runs set stats=$2 where id=$1", run_id, _after_edit(
-                stats, row, column, old, before, after, fields.get, learned and kind in _SAME_EVERYWHERE, taxed_rows))
+                stats, row, column, old, before, after, fields.get, learned and kind in _SAME_EVERYWHERE))
     return {"ok": True, "learned": learned, "also": also}

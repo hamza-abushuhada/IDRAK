@@ -1,11 +1,11 @@
 "use client";
 import { Suspense, useState } from "react";
 import clsx from "clsx";
-import { CheckCircle2, ChevronDown, Info, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, XCircle } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
 import { num } from "@/lib/format";
-import { ErrorBox, Money, N, PageHeader, Section, Table, type Col } from "@/components/app/kit";
+import { ErrorBox, N, PageHeader, Section, Table, type Col } from "@/components/app/kit";
 import { useSession } from "@/components/app/session";
 import { Button, Card, Empty, Skeleton, Tabs } from "@/components/ui";
 import { PageSkeleton, RoleNotice, SeverityBadge, oneOf, useParamState } from "@/components/insights/common";
@@ -15,8 +15,6 @@ import type { Compliance, ComplianceIssue } from "@/components/insights/types";
 const WINDOWS = ["30", "90", "180"] as const;
 
 const FIX: Record<string, { en: string; ar: string }> = {
-  no_tax_number: { en: "Add your sales-tax number in Settings so it prints on every invoice.", ar: "ضيف الرقم الضريبي من الإعدادات عشان ينطبع على كل فاتورة." },
-  tax_mismatch: { en: "Check the tax rate on these items in the POS (most goods are 16%, some basics are reduced or exempt) and re-issue the invoices.", ar: "راجع نسبة الضريبة على هالأصناف بنظام الكاشير (أغلب السلع 16%، وبعض الأساسيات مخفّضة أو معفاة) وأعد إصدار الفواتير." },
   duplicate_numbers: { en: "Each invoice number must be used once. Fix the POS counter so two tills can't issue the same number.", ar: "كل رقم فاتورة لازم ينستعمل مرة وحدة. ظبّط عدّاد الكاشير عشان ما يطلع نفس الرقم من جهازين." },
   sequence_gaps: { en: "Numbers should run without gaps. Document why numbers were skipped or jumped (e.g. a till reset) and keep the note.", ar: "الأرقام لازم تمشي بدون فجوات. وثّق ليش انقفزت أرقام (مثلاً إعادة ضبط الجهاز) واحتفظ بالملاحظة." },
   voids: { en: "Record a reason and approver for every voided invoice.", ar: "سجّل سبب ومين وافق على كل فاتورة ملغية." },
@@ -44,25 +42,19 @@ function ComplianceScreen() {
 
   return (
     <div>
-      <PageHeader title={tx("Compliance", "الامتثال")} />
+      <PageHeader title={tx("Invoice check", "فحص الفواتير")} />
       <SettingsNav />
 
       <div className="mb-5 flex flex-wrap items-center gap-3">
-        <h2 className="font-serif text-[18px] text-ink">{tx("E-invoice readiness", "جاهزية الفوترة الإلكترونية")}</h2>
+        <h2 className="font-serif text-[18px] text-ink">{tx("Invoice numbers and voids", "أرقام الفواتير والملغي منها")}</h2>
         <Tabs value={days} onChange={(v) => setDays(v)} items={WINDOWS.map((w) => ({ value: w, label: tx(`${w} days`, `${w} يوم`) }))} />
       </div>
-
-      <Card className="mb-5 flex gap-3 border-sky/30 bg-[#dce8eb]/40 px-4 py-3 text-[12.5px] leading-relaxed text-ink-2 shadow-none">
-        <Info size={16} className="mt-0.5 shrink-0 text-sky" />
-        <p>{tx("This is a readiness aid based on public guidance about Jordan's national e-invoicing system. It is not an official validation by the Income and Sales Tax Department (ISTD) — confirm with your accountant or ISTD before relying on it.",
-          "هاد فحص مساعد للجاهزية مبني على الإرشادات المنشورة عن نظام الفوترة الوطني بالأردن. مش تحقق رسمي من دائرة ضريبة الدخل والمبيعات — تأكد مع محاسبك أو مع الدائرة قبل ما تعتمد عليه.")}</p>
-      </Card>
 
       {q.error ? <ErrorBox error={q.error} retry={() => q.refetch()} /> : (
         <>
           <div className="grid gap-5 lg:grid-cols-3">
             <Card data-basira="compliance-score" className="p-6">
-              <p className="text-[13px] text-ink-3">{tx("Readiness score", "علامة الجاهزية")}</p>
+              <p className="text-[13px] text-ink-3">{tx("Score", "العلامة")}</p>
               {!d ? <Skeleton className="mt-3 h-14 w-32" /> : (<>
                 <p className={clsx("mt-2 font-serif text-[56px] leading-none", tone === "olive" ? "text-olive" : tone === "saffron" ? "text-[#8a5d0e]" : "text-danger")}>
                   <span className="num">{num(d.score)}</span><span className="text-[22px] text-ink-3">/100</span>
@@ -72,18 +64,16 @@ function ComplianceScreen() {
                 </div>
                 <p className="mt-3 text-[13px] text-ink-2">
                   {d.score >= 85 ? tx("Looking good — fix the remaining items and you're set.", "ماشي منيح — صلّح اللي باقي وبتكون جاهز.")
-                    : d.score >= 60 ? tx("A few problems to fix before going live.", "في كم مشكلة لازم تتصلّح قبل التشغيل.") : tx("Several blocking problems — start with the red ones.", "في مشاكل كثيرة بتعطّل — ابدأ بالأحمر.")}
+                    : d.score >= 60 ? tx("A few problems to fix.", "في كم مشكلة لازم تتصلّح.") : tx("Several blocking problems — start with the red ones.", "في مشاكل كثيرة بتعطّل — ابدأ بالأحمر.")}
                 </p>
                 <dl className="mt-4 space-y-1.5 border-t border-line/70 pt-3 text-[12.5px]">
                   <div className="flex justify-between"><dt className="text-ink-3">{tx("Invoices checked", "فواتير انفحصت")}</dt><dd><N v={d.invoices_checked} /></dd></div>
                   <div className="flex justify-between"><dt className="text-ink-3">{tx("Period", "الفترة")}</dt><dd>{tx(`last ${d.days} days`, `آخر ${d.days} يوم`)}</dd></div>
-                  <div className="flex justify-between"><dt className="text-ink-3">{tx("Tax number", "الرقم الضريبي")}</dt>
-                    <dd className={clsx("num", !d.tax_number && "text-danger")}>{d.tax_number || tx("missing", "ناقص")}</dd></div>
                 </dl>
               </>)}
             </Card>
 
-            <Section id="compliance-checklist" className="lg:col-span-2" title={tx("Checklist", "قائمة التحقق")} subtitle={tx("What e-invoicing generally expects from every seller", "شو بيتطلب نظام الفوترة عادةً من كل بائع")}>
+            <Section id="compliance-checklist" className="lg:col-span-2" title={tx("Checklist", "قائمة التحقق")} subtitle={tx("What every invoice list should have", "شو لازم يكون بكل قائمة فواتير")}>
               {!d ? <div className="space-y-3">{[0, 1, 2, 3].map((i) => <Skeleton key={i} className="h-6 w-full" />)}</div> : (
                 <ul className="divide-y divide-line/60">
                   {d.checklist.map((c) => (
@@ -118,14 +108,7 @@ function IssueCard({ i, locale }: { i: ComplianceIssue; locale: "ar" | "en" }) {
   const s = (v: unknown) => (v === null || v === undefined ? "—" : String(v));
   const n = (v: unknown) => (typeof v === "number" ? v : null);
   let cols: Col<Record<string, unknown>>[] = [];
-  if (i.key === "tax_mismatch") cols = [
-    { key: "invoice", label: tx("Invoice", "الفاتورة"), render: (r) => <span className="num text-ink" dir="ltr">{s(r.invoice)}</span> },
-    { key: "branch", label: tx("Branch", "الفرع"), render: (r) => <span className="text-ink-2">{s(r.branch)}</span> },
-    { key: "total", label: tx("Total", "المجموع"), render: (r) => <Money decimals={3} v={n(r.total)} /> },
-    { key: "tax", label: tx("Tax charged", "الضريبة المحسوبة"), render: (r) => <Money decimals={3} v={n(r.tax)} className="text-danger" /> },
-    { key: "expected", label: tx("Expected", "المفروض"), render: (r) => <Money decimals={3} v={n(r.expected)} /> },
-  ];
-  else if (i.key === "duplicate_numbers") cols = [
+  if (i.key === "duplicate_numbers") cols = [
     { key: "invoice", label: tx("Invoice number", "رقم الفاتورة"), render: (r) => <span className="num text-ink" dir="ltr">{s(r.invoice)}</span> },
     { key: "branch", label: tx("Branch", "الفرع"), render: (r) => <span className="text-ink-2">{s(r.branch)}</span> },
     { key: "times", label: tx("Used", "انستعمل"), render: (r) => <span className="num">{s(r.times)}×</span> },
@@ -150,7 +133,7 @@ function IssueCard({ i, locale }: { i: ComplianceIssue; locale: "ar" | "en" }) {
         </div>
         <div className="flex shrink-0 items-center gap-3 sm:flex-col sm:items-end">
           <p className="sm:text-end"><span className="num font-serif text-[26px] leading-none text-ink">{num(i.count)}</span>
-            <span className="ms-1 text-[12px] text-ink-3">{i.key === "no_tax_number" ? "" : tx("cases", "حالة")}</span></p>
+            <span className="ms-1 text-[12px] text-ink-3">{tx("cases", "حالة")}</span></p>
           {i.link && <Button size="sm" variant="secondary" href={`/${locale}${i.link}`}>{tx("Fix it", "صلّحها")}</Button>}
         </div>
       </div>

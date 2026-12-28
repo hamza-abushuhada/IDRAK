@@ -1,3 +1,5 @@
+import re
+
 from rapidfuzz import fuzz, process
 
 from .arabic import match_key
@@ -27,7 +29,6 @@ FIELDS: dict[str, tuple[str, list[str]]] = {
     "discount": ("money", ["discount", "disc", "خصم", "الخصم"]),
     "profit": ("money", ["profit", "total profit", "gross profit", "net profit", "line profit", "margin", "profit margin",
                          "الربح", "ربح", "صافي الربح", "اجمالي الربح", "إجمالي الربح", "هامش الربح", "الهامش"]),
-    "tax": ("money", ["tax", "vat", "sales tax", "ضريبة", "الضريبة", "ضريبة المبيعات"]),
     "payment_method": ("payment", ["payment", "payment method", "pay method", "tender", "method", "transaction type", "payment type", "طريقة الدفع", "الدفع", "وسيلة الدفع"]),
     "customer_name": ("person", ["customer", "customer name", "client", "name", "full name", "الزبون", "اسم الزبون", "العميل", "اسم العميل", "الاسم",
                                  "المريض", "اسم المريض", "patient", "patient name"]),
@@ -63,7 +64,7 @@ LABELS = {
     "invoice_number": ("Invoice number", "رقم الفاتورة"), "date": ("Date", "التاريخ"), "sale_time": ("Time of sale", "وقت البيع"), "branch": ("Branch", "الفرع"),
     "cashier": ("Cashier", "الكاشير"), "product": ("Product", "الصنف"), "barcode": ("Barcode", "الباركود"), "sku": ("SKU", "رمز الصنف"),
     "category": ("Category", "الفئة"), "quantity": ("Quantity", "الكمية"), "unit_price": ("Unit price", "سعر الوحدة"),
-    "cost": ("Cost", "التكلفة"), "total": ("Total", "الإجمالي"), "discount": ("Discount", "الخصم"), "profit": ("Profit", "الربح"), "tax": ("Tax", "الضريبة"),
+    "cost": ("Cost", "التكلفة"), "total": ("Total", "الإجمالي"), "discount": ("Discount", "الخصم"), "profit": ("Profit", "الربح"),
     "payment_method": ("Payment method", "طريقة الدفع"), "customer_name": ("Customer name", "اسم الزبون"), "phone": ("Phone", "الهاتف"),
     "email": ("Email", "الإيميل"), "city": ("City", "المدينة"), "area": ("Area", "المنطقة"), "supplier": ("Supplier", "المورد"),
     "carton_price": ("Carton price", "سعر الكرتونة"), "pack_size": ("Pack size", "عدد الحبات"), "stock": ("Stock", "المخزون"), "minimum_stock": ("Minimum stock", "الحد الأدنى"),
@@ -111,6 +112,19 @@ _OTHER_THINGS = {match_key(w) for w in (
     "customer", "client", "member", "زبون", "الزبون", "عميل", "العميل", "supplier", "vendor", "مورد", "المورد",
     "branch", "store", "فرع", "الفرع", "employee", "cashier", "staff", "موظف", "الموظف", "كاشير",
     "postal", "zip", "بريدي", "البريدي", "invoice", "order", "فاتوره", "الفاتوره", "طلب", "الطلب")}
+
+
+_LEFT_OUT = {match_key(w) for w in ("tax", "vat", "gst", "ضريبة", "الضريبة", "ضريبي", "الضريبي", "ضرائب", "الضرائب")}
+_LEFT_OUT_WITH = {match_key(w) for w in (
+    "sales", "sale", "amount", "value", "rate", "total", "sum", "number", "no", "id", "code", "jod", "jd", "of", "the",
+    "مبيعات", "المبيعات", "قيمة", "القيمة", "مبلغ", "المبلغ", "نسبة", "النسبة", "إجمالي", "الإجمالي", "مجموع", "المجموع",
+    "رقم", "الرقم", "مضافة", "المضافة", "دينار", "على", *_PERCENT)}
+
+
+def left_out(header) -> bool:
+    """A column Idrak doesn't use (sales tax). "Total including tax" is still the total."""
+    words = {w for w in re.split(r"[\W\d]+", header_key(header)) if w}
+    return bool(words & _LEFT_OUT) and words <= _LEFT_OUT | _LEFT_OUT_WITH
 
 
 def _fits(words: set[str], syn_key: str, field: str) -> bool:
@@ -161,6 +175,8 @@ def auto_map(headers: list[str], rows: list[list] | None = None,
 
 
 def _guess(header: str, shared: dict[str, str] | None) -> tuple[str | None, float, str | None, int]:
+    if left_out(header):
+        return None, 1.0, "left_out", 3
     f, conf = guess_field(header)
     if f and conf >= 1.0:
         return f, conf, "rules", 0
@@ -184,7 +200,7 @@ def _map_by_name(headers: list[str], shared: dict[str, str] | None = None) -> di
             f, conf = None, 0.0
         if f:
             used.add(f)
-        chosen[h] = (f, conf, source if f else None)
+        chosen[h] = (f, conf, source if f or source == "left_out" else None)
     return {h: {"field": chosen[h][0], "confidence": round(chosen[h][1], 2), "source": chosen[h][2]} for h in headers}
 
 

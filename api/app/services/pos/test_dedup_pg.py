@@ -350,9 +350,9 @@ class CostPolicyTests(TwoSourceCase):
 class ExcelProtectionTests(TwoSourceCase):
     async def test_an_excel_owned_sale_is_never_claimed_as_a_duplicate(self):
         sale_id = await self.pool.fetchval(
-            """insert into sales(org_id,branch_id,invoice_number,sold_at,subtotal,discount,tax,total,
+            """insert into sales(org_id,branch_id,invoice_number,sold_at,subtotal,discount,total,
                                  status,payment_method)
-               values($1,$2,'F-1',$3,18,0,0,18,'completed','cash') returning id""",
+               values($1,$2,'F-1',$3,18,0,18,'completed','cash') returning id""",
             self.org, self.branch, WHEN)
         await self.pool.execute(
             """insert into sale_items(org_id,sale_id,product_id,quantity,unit_price,discount,

@@ -1,26 +1,32 @@
+from ...cleaning.arabic import match_key
 from .job import Job
-from .values import same_person
 
 
 async def write(job: Job) -> None:
-    c, get, known = job.c, job.sheet.get, job.records.customers
+    c, get, records = job.c, job.sheet.get, job.records
+    # Someone written with no phone is the same person when the name is the same and there is no phone either.
+    no_phone = {match_key(r["full_name"]): r["id"] for r in await c.fetch(
+        "select id, full_name from customers where org_id=$1 and phone is null", job.org_id) if r["full_name"]}
     updates = []
     for row in job.sheet.rows:
         name, phone = get(row, "customer_name"), get(row, "phone")
         if not name and not phone:
             continue
         details = (get(row, "email"), get(row, "city"), get(row, "area"))
-        if phone and phone in known:
-            if same_person(known[phone][1], name, phone):
-                updates.append((known[phone][0], job.org_id, name, *details))
-                continue
-            job.records.customer_conflict(phone, name)
+        known = records.customer(phone, name) if phone else no_phone.get(match_key(name))
+        if known is not None:
+            updates.append((known, job.org_id, name, *details))
+            continue
+        if phone and phone in records.customers:
+            records.customer_conflict(phone, name)
         cid = await c.fetchval(
             """insert into customers(org_id,full_name,phone,email,city,area,first_seen,upload_id)
                values($1,$2,$3,$4,$5,$6,current_date,$7) returning id""",
             job.org_id, name or phone, phone, *details, job.upload_id)
-        if phone and phone not in known:
-            known[phone] = (cid, name or phone)
+        if phone:
+            records.remember_customer(phone, cid, name or phone)
+        else:
+            no_phone[match_key(name)] = cid
         job.stats["customers"] += 1
     if updates:
         await c.executemany(
