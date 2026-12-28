@@ -5,6 +5,7 @@ from decimal import Decimal as D
 import asyncpg
 
 from app.routers.test_import_integration import MIGRATIONS, PRODUCTS_F, PRODUCTS_H, RealDatabase
+from app.services.imports import editing
 
 H = ["Invoice", "Date", "Branch", "Item", "Qty", "Price", "Total"]
 F = {"Invoice": "invoice_number", "Date": "date", "Branch": "branch", "Item": "product", "Qty": "quantity", "Price": "unit_price", "Total": "total"}
@@ -101,6 +102,49 @@ class TheSameSalesAgain(Case):
                     if counts:
                         self.assertEqual((done["sales"], skipped["count"]), counts, skipped)
                 self.assertEqual(await self.books(), (3, D("15.250")))
+
+
+class ABranchThatIsGone(Case):
+    OLD = "العقبة - وسط البلد"
+
+    async def branches(self):
+        return sorted(r["name"] for r in await self.many("select b.name from branches b where org_id=$1 and exists (select 1 from sales s where s.branch_id=b.id)", self.org))
+
+    async def remember(self, said, name):
+        await self.many("insert into cleaning_rules(org_id,column_kind,match_value,replace_value,created_at) values($1,'branch',$2,$3,now()-interval '9 days') returning id",
+                        self.org, said, name)
+
+    @staticmethod
+    def rows(*places):
+        return [[str(i), "2026-01-05", p, "Rice", "2", "3.000", "6.000"] for i, p in enumerate(places, 1)]
+
+    async def test_its_remembered_name_does_not_bring_it_back(self):
+        await self.remember("Aqaba", self.OLD)
+        run = await self.clean(await self.upload(H, self.rows("العقبة", "العقبة", "Aqaba"), F, "sales", "file.csv"))
+        await self.many("update cleaning_changes set status='approved' where run_id=$1 returning id", run)
+        await self.apply(run)
+        self.assertEqual(await self.branches(), ["العقبة"])
+        self.assertEqual(await self.one("select replace_value from cleaning_rules where org_id=$1 and match_value='Aqaba'", self.org), "العقبة")
+        done, skipped = await self.bring(self.rows("العقبة", "العقبة", "Aqaba"), name="again.csv")
+        self.assertEqual((done["sales"], done["already_imported"], skipped["count"]), (0, 3, 0))
+
+    async def test_a_name_for_a_branch_that_is_there_is_still_used(self):
+        await self.bring(self.rows(self.OLD))
+        await self.remember("The port shop", self.OLD)
+        await self.bring([["9", "2026-01-06", "The port shop", "Rice", "1", "3.000", "3.000"]])
+        self.assertEqual(await self.branches(), [self.OLD])
+
+    async def test_a_name_remembered_as_no_branch_stays_empty(self):
+        await self.remember("Head office", "")
+        run = await self.clean(await self.upload(H, self.rows("Main", "Head office"), F, "sales", "file.csv"))
+        self.assertEqual([r["new_value"] for r in await self.many("select new_value from cleaning_changes where run_id=$1 and column_name='Branch'", run)], [""])
+
+    async def test_a_new_branch_named_while_checking_the_file_is_kept(self):
+        upload = await self.upload(H, self.rows("Main", "The port shop"), F, "sales", "file.csv")
+        run = await self.clean(upload)
+        await editing.edit_cell(run, 1, "Branch", "Aqaba Port", True, self.ctx)
+        await self.apply(await self.clean(upload))
+        self.assertEqual(await self.branches(), ["Aqaba Port", "Main"])
 
 
 class SalesThatMissSomething(Case):

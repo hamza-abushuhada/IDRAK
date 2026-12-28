@@ -211,7 +211,7 @@ async def clean(upload_id: str, ctx: Ctx = Depends(require("clean_data"))):
     if state["blocked"]:
         raise HTTPException(409, BLOCKED)
     mapping = {h: ((u["mapping"] or {}).get(h) or {}).get("field") for h in headers}
-    ctxk = await load_context(ctx.org_id)
+    ctxk = await load_context(ctx.org_id, u.get("created_at"))
     prior = await columns.industry(ctx.org_id)
     sector = SEC.sector_state(headers, d["raw_rows"][:SEC.SAMPLE_ROWS], u["mapping"], prior)["sector"]
     res = engine.run(headers, d["raw_rows"], mapping, ctxk, entity=state["entity"], sector=sector)
