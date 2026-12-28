@@ -175,6 +175,10 @@ test('each screen keeps its filters behind one button', () => {
   }
 });
 
+test('an empty WhatsApp list says when messages were put aside', () => {
+  assert.match(code(read('components/workspace/sales/OrdersTab.tsx')), /\{aside > 0 && <Button [^\n]*order_status: "ignored"/);
+});
+
 test('an order sent by WhatsApp keeps its message after its supplier leaves the list', () => {
   const source = code(read('components/workspace/products/ReorderTab.tsx'));
   const screen = source.slice(source.indexOf('function ReorderScreen'), source.indexOf('function Groups'));

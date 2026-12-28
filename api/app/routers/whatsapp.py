@@ -171,6 +171,13 @@ LISTED = f"""with {O.talks('$1')}
     left join talk on talk.phone=regexp_replace(o.phone,'\\D','','g') left join turn on turn.id=o.id"""
 
 
+# What the list opens on: the orders, and for a day whatever else a customer wrote, so no message seems lost. A message
+# a person put aside stays aside, and one from a customer who has an open order is reached from that order.
+OPENS_ON = """(o.status<>'ignored' or (o.handled_by is null and o.last_message_at > now() - interval '24 hours'
+    and not exists (select 1 from whatsapp_orders l where l.org_id=o.org_id and l.status in ('new','accepted')
+                      and regexp_replace(l.phone,'\\D','','g')=regexp_replace(o.phone,'\\D','','g'))))"""
+
+
 @router.get("/orders")
 async def orders(q: str | None = None, status: str | None = None, offset: int = 0, limit: int = paging.PAGE,
                  ctx: Ctx = Depends(require("manage_orders"))):
@@ -181,19 +188,20 @@ async def orders(q: str | None = None, status: str | None = None, offset: int = 
     elif status == "waiting":
         where.append("o.id in (select id from turn)")
     else:
-        where.append("o.status<>'ignored'")
+        where.append(OPENS_ON)
     if q:
         args.append(paging.like(q))
         where.append(f"""(o.sender_name ilike ${len(args)} or o.phone ilike ${len(args)}
             or exists (select 1 from whatsapp_messages m where m.order_id=o.id and m.body ilike ${len(args)}))""")
     w = " and ".join(where)
     start, size = paging.bounds(offset, limit)
-    counts, total, waiting, items = await asyncio.gather(
+    counts, everything, total, waiting, items = await asyncio.gather(
         db.fetch("select status, count(*) n from whatsapp_orders where org_id=$1 group by 1", ctx.org_id),
+        db.fetchval(f"select count(*) from whatsapp_orders o where o.org_id=$1 and {OPENS_ON}", ctx.org_id),
         db.fetchval(f"with {O.talks('$1')} select count(*) from whatsapp_orders o where {w}", *args),
         db.fetchval(f"with {O.talks('$1')} select count(*) from turn", ctx.org_id),
         db.fetch(f"{LISTED} where {w} order by (turn.id is null), turn.last_in, (o.status='new') desc, o.last_message_at desc, o.id offset {start} limit {size}", *args))
-    return {"items": items, "total": total, "waiting": waiting, "counts": {r["status"]: r["n"] for r in counts}}
+    return {"items": items, "total": total, "all": everything, "waiting": waiting, "counts": {r["status"]: r["n"] for r in counts}}
 
 
 async def _one(ctx: Ctx, order_id) -> dict:

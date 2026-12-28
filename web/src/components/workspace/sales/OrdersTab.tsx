@@ -16,7 +16,7 @@ import { PasteOrder } from "./PasteOrder";
 import { TimeToAnswer } from "./TimeToAnswer";
 import { isReading, ORDER_STATUSES, senderName, type OrderRow } from "./orders";
 
-type Resp = { items: OrderRow[]; total: number; waiting: number; counts: Partial<Record<string, number>> };
+type Resp = { items: OrderRow[]; total: number; all: number; waiting: number; counts: Partial<Record<string, number>> };
 
 export default function OrdersTab() {
   const tx = useTx();
@@ -32,7 +32,7 @@ export default function OrdersTab() {
   const { data, error, refetch, paging } = usePagedQuery<Resp>("/whatsapp/orders", { q, status }, { refetchInterval: 15000, refetchOnWindowFocus: true });
   const linked = useWhatsApp().data;
   const nothing = !!data && !data.total && !q && !status;
-  const everything = data ? ORDER_STATUSES.filter((s) => s.v !== "ignored").reduce((a, s) => a + (data.counts[s.v] ?? 0), 0) : undefined;
+  const aside = data?.counts.ignored ?? 0;
 
   const what = (o: OrderRow) => isReading(o) ? <span className="idrak-shimmer text-[13px]">{tx("Idrak is reading it", "إدراك عم يقرأه")}</span> : (
     <span className="block max-w-[340px]">
@@ -64,7 +64,7 @@ export default function OrdersTab() {
   return (
     <div>
       <ScreenFilters values={{ order_status: status }} onApply={set} fields={[{ key: "order_status", label: tx("Status", "الحالة"), options: [
-        { value: "", label: tx("All orders", "كل الطلبات"), count: everything }, { value: "waiting", label: tx("Waiting for you", "بانتظار ردك"), count: data?.waiting }, ...ORDER_STATUSES.map((s) => ({ value: s.v, label: tx(s.en, s.ar), count: data ? data.counts[s.v] ?? 0 : undefined }))] }]} />
+        { value: "", label: tx("All", "الكل"), count: data?.all }, { value: "waiting", label: tx("Waiting for you", "بانتظار ردك"), count: data?.waiting }, ...ORDER_STATUSES.map((s) => ({ value: s.v, label: tx(s.en, s.ar), count: data ? data.counts[s.v] ?? 0 : undefined }))] }]} />
       {error ? <ErrorBox error={error} retry={refetch} /> : nothing ? (
         <Card className="idrak-rise flex flex-col items-center px-6 py-14 text-center">
           <span className="grid size-20 place-items-center rounded-full bg-olive-soft text-olive"><WhatsAppIcon size={38} /></span>
@@ -72,6 +72,7 @@ export default function OrdersTab() {
           <p className="mt-2 max-w-[440px] text-[14px] leading-relaxed text-ink-2">{tx("Paste what the customer wrote, or add their photo, voice note or file. Idrak finds the products and the quantities.", "الصق شو كتب الزبون، أو ضيف الصورة أو التسجيل أو الملف. إدراك بيلاقي الأصناف والكميات.")}</p>
           <div className="mt-6 flex flex-wrap justify-center gap-2.5">
             {add}
+            {aside > 0 && <Button variant="secondary" onClick={() => set({ order_status: "ignored" })}>{tx(`Messages that aren't orders (${num(aside)})`, `رسائل مش طلبات (${num(aside)})`)}</Button>}
             {linked && !linked.connection && can("manager") && <Button variant="secondary" href={href("/app/data?tab=connect")}><WhatsAppIcon />{tx("Receive them by themselves", "خلّيها توصل لحالها")}</Button>}
           </div>
         </Card>

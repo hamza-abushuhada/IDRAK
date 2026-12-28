@@ -102,10 +102,14 @@ class FromMessageToInvoice(Orders):
             await self.meta("وكمان خبز", "m3")
         self.assertEqual((await self.call("GET", "/whatsapp/orders")).json()["counts"], {"new": 1, "accepted": 1})
 
-    async def test_a_greeting_is_put_aside_and_can_be_brought_back(self):
+    async def test_a_greeting_shows_for_a_day_marked_not_an_order_and_can_be_brought_back(self):
         with self.reads(is_order=False):
             await self.meta("شكرا")
-        self.assertEqual((await self.call("GET", "/whatsapp/orders")).json()["total"], 0)
+        r = (await self.call("GET", "/whatsapp/orders")).json()
+        self.assertEqual((r["total"], r["all"], [o["status"] for o in r["items"]]), (1, 1, ["ignored"]))
+        await self.pool.execute("update whatsapp_orders set last_message_at=now()-interval '25 hours' where org_id=$1", self.shop)
+        r = (await self.call("GET", "/whatsapp/orders")).json()
+        self.assertEqual((r["total"], r["all"], r["counts"]), (0, 0, {"ignored": 1}))
         aside = (await self.call("GET", "/whatsapp/orders?status=ignored")).json()["items"]
         self.assertEqual(len(aside), 1)
         self.assertEqual((await self.call("POST", f"/whatsapp/orders/{aside[0]['id']}/status", json={"status": "new"})).json()["status"], "new")
@@ -328,10 +332,17 @@ class Waiting(Orders):
         self.assertTrue(full["can_answer"])
         self.assertEqual((await self.call("GET", f"/whatsapp/orders/{full['wrote_in']}")).json()["last_text"], "وين طلبي؟")
 
-    async def test_a_question_with_no_order_shows_under_waiting_only(self):
+    async def test_a_question_with_no_order_stays_listed_until_a_person_puts_it_aside(self):
         await self.wrote("بكم البندورة؟", 1, order=False)
-        self.assertEqual((await self.listed())["items"], [])
-        self.assertEqual([o["last_text"] for o in (await self.listed("waiting"))["items"]], ["بكم البندورة؟"])
+        for status in ("", "waiting"):
+            [o] = (await self.listed(status))["items"]
+            self.assertEqual((o["last_text"], o["waiting"]), ("بكم البندورة؟", True))
+        await self.answer(o["id"], "a1")
+        self.assertEqual([o["waiting"] for o in (await self.listed())["items"]], [False])
+        for status in ("new", "ignored"):
+            await self.call("POST", f"/whatsapp/orders/{o['id']}/status", json={"status": status})
+        r = await self.listed()
+        self.assertEqual((r["items"], r["all"]), ([], 0))
 
     async def test_the_reminder_comes_once_near_the_end_and_only_for_who_waits(self):
         async def told():
