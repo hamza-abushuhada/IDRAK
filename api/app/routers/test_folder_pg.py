@@ -151,6 +151,115 @@ class WhichFiles(Folder):
         self.assertEqual(await self.check(bad), ["a.csv"])
 
 
+class Imports(Folder):
+    ITEMS = "sku,product,category,cost,price,stock,branch\nT1,Olive soap,Care,1,2,30,Irbid\nT2,Lamp,Home,5,9,12,Irbid\n"
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.manager = await self.member("manager")
+
+    def history(self, rows, first=1):
+        return "invoice,date,item,qty,price,total,payment\n" + "".join(f"H{n},2026-04-{n % 28 + 1:02d},Honey,1,2,2,cash\n" for n in range(first, first + rows))
+
+    async def bring(self, name, text, modified="2026-05-01T18:00:00Z"):
+        r = await self.http.post("/data/uploads", headers={"X-Org-Id": self.shop}, files={"file": (name, text.encode())})
+        self.assertEqual(r.status_code, 200, r.text)
+        upload = r.json()["id"]
+        r = await self.ask("POST", f"/integrations/folder/{self.link}/imports", self.manager,
+                           json={"name": name, "size": len(text), "modified": modified, "upload_id": upload})
+        self.assertEqual(r.status_code, 200, r.text)
+        return upload
+
+    async def finish(self, upload):
+        steps = []
+        while not steps or (steps[-1] == "more" and len(steps) < 9):
+            r = await self.ask("POST", f"/integrations/folder/{self.link}/imports/{upload}", self.manager)
+            self.assertEqual(r.status_code, 200, r.text)
+            steps.append(r.json()["status"])
+        return steps
+
+    async def shown(self):
+        return (await self.ask("GET", f"/integrations/folder/{self.link}", self.manager)).json()
+
+    async def test_a_list_or_a_long_history_is_handed_to_the_import_when_a_manager_is_there(self):
+        for name, text in (("items.csv", self.ITEMS), ("history.csv", self.history(1001)), ("people.csv", "name,phone\nSara,0791234567\nOmar,0781234567\n")):
+            self.assertEqual((await self.send(self.file(name, text), who=self.manager))[0]["status"], "import", name)
+        self.assertEqual(await self.sales(), {})
+        self.assertEqual((await self.send(self.file("day.csv", DAY), who=self.manager))[0]["status"], "read")
+
+    async def test_a_long_history_lands_in_the_folders_branch_once_even_as_it_grows(self):
+        self.who = self.manager
+        self.assertEqual(await self.finish(await self.bring("h.csv", self.history(60))), ["more", "read"])
+        sales = await self.sales()
+        self.assertEqual((len(sales), {s["branch_id"] for s in sales.values()}), (60, {self.branch}))
+        st = await self.shown()
+        self.assertEqual((st["read"], st["invoices"], st["problems"]), (1, 60, []))
+        self.assertEqual((await self.send(self.file("h.csv", self.history(62), "2026-05-02T18:00:00Z"), who=self.manager))[0]["new"], 2)
+        self.who = self.manager
+        await self.finish(await self.bring("h2.csv", self.history(65)))
+        self.assertEqual(len(await self.sales()), 65)
+
+    async def test_the_same_rows_under_another_name_are_not_added_twice(self):
+        self.who = self.manager
+        await self.finish(await self.bring("h.csv", self.history(30)))
+        self.who = self.manager
+        self.assertEqual((await self.finish(await self.bring("copy.csv", self.history(30))))[-1], "read")
+        self.assertEqual(len(await self.sales()), 30)
+
+    async def test_a_file_that_needs_an_answer_waits_with_a_link_and_adds_nothing(self):
+        self.who = self.manager
+        rows = self.history(40)
+        upload = await self.bring("h.csv", rows + rows.splitlines()[-1] + "\n")
+        self.assertEqual((await self.finish(upload))[-1], "problem")
+        st = await self.shown()
+        self.assertEqual((await self.sales(), st["problem_count"]), ({}, 1))
+        self.assertTrue(st["problems"][0]["link"].startswith("/data/runs/"))
+        run = st["problems"][0]["link"].rsplit("/", 1)[1]
+        await self.ask("POST", f"/data/runs/{run}/decide", self.manager, json={"status": "approved", "all": True})
+        self.assertEqual((await self.ask("POST", f"/data/runs/{run}/apply", self.manager)).status_code, 200)
+        self.assertEqual({s["branch_id"] for s in (await self.sales()).values()}, {self.branch})
+        self.assertEqual((await self.shown())["problem_count"], 0)
+
+    async def test_an_import_cut_short_is_offered_again_and_given_up_after_three_tries(self):
+        self.who = self.manager
+        upload = await self.bring("h.csv", self.history(20))
+        body = {"files": [{"name": "h.csv", "size": 1, "modified": "2026-05-01T18:00:00Z"}]}
+        waiting = (await self.ask("POST", f"/integrations/folder/{self.link}/check", self.manager, json=body)).json()["unfinished"]
+        self.assertEqual([(w["name"], w["upload_id"]) for w in waiting], [("h.csv", upload)])
+        await self.pool.execute("update folder_files set problems=jsonb_set(problems, '{0,tries}', '3')")
+        self.assertEqual(await self.finish(upload), ["problem"])
+        await self.ask("POST", f"/integrations/folder/{self.link}/retry", self.manager)
+        self.assertEqual(await self.finish(upload), ["more", "read"])
+
+    async def test_a_file_naming_a_branch_idrak_does_not_know_opens_that_branch(self):
+        text = "invoice,date,item,qty,price,total,payment,branch\n1,2026-05-01,Honey,1,2,2,cash,Aqaba\n"
+        self.assertEqual((await self.send(self.file("a.csv", text), who=self.manager))[0]["status"], "import")
+        self.who = self.manager
+        self.assertEqual((await self.finish(await self.bring("a.csv", text)))[-1], "read")
+        aqaba = await self.pool.fetchval("select id from branches where org_id=$1 and name='Aqaba'", self.shop)
+        self.assertEqual({s["branch_id"] for s in (await self.sales()).values()}, {aqaba})
+        self.assertEqual((await self.send(self.file("b.csv", text.replace("\n1,", "\n2,")), who=self.manager))[0]["status"], "read")
+        self.assertEqual((await self.sales())["2"]["branch_id"], aqaba)
+
+    async def test_older_files_are_counted_and_read_when_asked(self):
+        self.link = await self.connect(read_from="2026-05-02T00:00:00Z")
+        f = self.file("old.csv", DAY)
+        ask = lambda: self.ask("POST", f"/integrations/folder/{self.link}/check", self.manager, json={"files": [{k: f[k] for k in ("name", "size", "modified")}]})
+        r = (await ask()).json()
+        self.assertEqual((r["send"], r["older"]), ([], 1))
+        self.assertEqual((await self.ask("POST", f"/integrations/folder/{self.link}/all", self.cashier)).status_code, 403)
+        self.assertEqual((await self.ask("POST", f"/integrations/folder/{self.link}/all", self.manager)).status_code, 200)
+        r = (await ask()).json()
+        self.assertEqual((r["send"], r["older"]), (["old.csv"], 0))
+
+    async def test_only_a_manager_of_this_shop_imports(self):
+        self.who = self.manager
+        upload = await self.bring("h.csv", self.history(5))
+        self.assertEqual((await self.ask("POST", f"/integrations/folder/{self.link}/imports/{upload}", self.cashier)).status_code, 403)
+        boss = await self.person("boss2@example.org", self.other, "owner")
+        self.assertEqual((await self.ask("POST", f"/integrations/folder/{self.link}/imports/{upload}", boss, self.other)).status_code, 404)
+
+
 class WhoMay(Folder):
     async def test_a_manager_connects_and_nobody_else_reaches_it(self):
         body = {"folder": "x", "branch_id": str(self.branch)}

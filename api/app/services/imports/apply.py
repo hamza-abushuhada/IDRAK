@@ -1,4 +1,5 @@
 import datetime as dt
+import uuid
 from collections import defaultdict
 
 import asyncpg
@@ -42,7 +43,8 @@ WHY_HELD = {
 
 async def _read_run(run_id: str, org_id: str) -> dict:
     run = await db.fetchrow("""select r.*, u.columns, u.mapping, u.entity, u.file_name, u.batch_id,
-                                      to_jsonb(u) ->> 'content_hash' as content_hash
+                                      to_jsonb(u) ->> 'content_hash' as content_hash,
+                                      (select b.id from branches b where b.org_id=r.org_id and b.id::text=u.mapping->'__folder_branch__'->>'id') folder_branch
                                from cleaning_runs r join uploads u on u.id=r.upload_id
                                where r.id=$1 and r.org_id=$2""", run_id, org_id)
     if not run:
@@ -218,7 +220,7 @@ async def apply_run(run_id: str, ctx: Ctx) -> dict:
         await _lock(c, run, run_id, ctx.org_id)
         records = Records(c, ctx.org_id, upload_id, stats, sheet.usual_costs, entity in DEFERRED)
         await records.load()
-        job = Job(c, ctx.org_id, upload_id, entity, sheet, records, stats)
+        job = Job(c, ctx.org_id, upload_id, entity, sheet, records, stats, branch=uuid.UUID(str(run["folder_branch"])) if run.get("folder_branch") else None)
         if entity in WRITERS:
             await WRITERS[entity](job)
         await records.flush()

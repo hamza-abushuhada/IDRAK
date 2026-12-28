@@ -39,7 +39,7 @@ jobs:
 
       - run: python -m pip install -r api/requirements.txt
 
-      - name: Team and cashier tests, failing if any is skipped
+      - name: Team, cashier and folder tests, failing if any is skipped
         working-directory: api
         env:
           PYTHONIOENCODING: utf-8
@@ -47,7 +47,7 @@ jobs:
         run: |
           python - <<'PY'
           import unittest
-          suite = unittest.TestLoader().loadTestsFromNames(["app.routers.test_team_pg", "app.routers.test_cashier_pg"])
+          suite = unittest.TestLoader().loadTestsFromNames(["app.routers.test_team_pg", "app.routers.test_cashier_pg", "app.routers.test_folder_pg"])
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           assert result.testsRun, "no team tests were collected"
           assert not result.skipped, f"the real-database tests were skipped: {result.skipped[:1]}"

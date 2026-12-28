@@ -1,8 +1,9 @@
 "use client";
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { AlertTriangle, CheckCircle2, FolderOpen, FolderSearch, RefreshCw } from "lucide-react";
 import clsx from "clsx";
-import { useTx } from "@/i18n";
+import { useLocale, useTx } from "@/i18n";
 import { api, getOrgId } from "@/lib/api";
 import { timeAgo } from "@/lib/format";
 import { canPickFolder, look, pickFolder, type Contents, type Folder } from "@/lib/folder/files";
@@ -17,7 +18,7 @@ import { useFolders } from "./useFolders";
 type Words = { en: string; ar: string };
 type FolderInfo = {
   id: string; status: string; folder: string | null; read_from: string | null; read: number; problem_count: number; invoices: number;
-  last_read_at: string | null; problems: { name: string; problems: { number: string | null; reason: Words }[] }[];
+  last_read_at: string | null; problems: { name: string; link: string | null; problems: { number: string | null; reason: Words }[] }[];
 };
 
 export default function FolderConnect({ open, onOpenChange, onLoyverse, onConnected }: {
@@ -130,6 +131,7 @@ function NewFolder({ onDone }: { onDone: () => void }) {
 
 export function FolderPanel({ id, canManage }: { id: string; canManage: boolean }) {
   const tx = useTx();
+  const locale = useLocale();
   const { data } = useApiQuery<FolderInfo>(`/integrations/folder/${id}`, { refetchInterval: 10000 });
   const now = useFolders((s) => s.states[id]);
   const again = useFolders((s) => s.again);
@@ -139,6 +141,7 @@ export function FolderPanel({ id, canManage }: { id: string; canManage: boolean 
     invalidate: ["/integrations/folder"], errorTitle: tx("Couldn't read them again", "ما قدرنا نقرأهم من جديد"),
     onSuccess: () => { again(); toast(tx("Reading them again", "عم نقرأهم من جديد")); },
   });
+  const [everything, setEverything] = useState(false);
   useEffect(() => {
     let on = true;
     void savedFolders(getOrgId() ?? "").then((all) => on && setHere(all.some((f) => f.id === id))).catch(() => on && setHere(false));
@@ -154,15 +157,39 @@ export function FolderPanel({ id, canManage }: { id: string; canManage: boolean 
     again();
   }
 
+  async function readEverything() {
+    setEverything(true);
+    try {
+      await api(`/integrations/folder/${id}/all`, { method: "POST" });
+      const mine = (await savedFolders(getOrgId() ?? "")).find((f) => f.id === id);
+      if (mine) await saveFolder({ ...mine, read: {} });
+      again();
+      toast(tx("Reading every file in the folder", "عم نقرأ كل ملفات المجلد"), tx("Invoices you already have are not added twice.", "الفواتير الموجودة عندك ما بتنضاف مرتين."));
+    } catch (e) {
+      toast(tx("Couldn't read them", "ما قدرنا نقرأهم"), e instanceof Error && e.message !== "network" ? e.message : tx("Check your internet connection.", "تأكد من الإنترنت."), "error");
+    } finally {
+      setEverything(false);
+    }
+  }
+
   if (!data) return <Skeleton className="h-40" />;
+  const progress = now && now.state !== "allow" ? now : null;
+  const importing = progress?.state === "reading" ? progress.importing : undefined;
+  const file = importing ? `\u2068${importing.name}\u2069` : "";
   const doing = !here ? tx("Not read from this computer", "مش مقروء من هالجهاز")
+    : importing ? (importing.percent === null ? tx(`Importing ${file}`, `عم نستورد ${file}`) : tx(`Sending ${file}, ${importing.percent}%`, `عم نرفع ${file}، ${importing.percent}%`))
     : now?.state === "allow" ? tx("Waiting for you to allow the folder", "بنستناك تسمح بالمجلد")
       : now?.state === "reading" ? tx(`Reading, ${now.left} left`, `عم نقرأ، ضايل ${now.left}`)
         : now?.state === "missing" ? tx("The folder was moved or renamed. Choose it again.", "المجلد انتقل أو تغيّر اسمه. اختاره من جديد.")
           : now?.state === "offline" ? tx("No connection. Idrak tries again by itself.", "ما في اتصال. إدراك بيجرّب لحاله.")
             : tx("Watching for new invoices", "بنراقب الفواتير الجديدة");
   const good = here && (now?.state === "waiting" || now?.state === "reading" || now?.state === "looking");
-  const tooLarge = now && "tooLarge" in now ? now.tooLarge : [];
+  const stuck = [
+    ...(progress?.refused ?? []),
+    ...(progress?.needManager ?? []).map((name) => ({ name, why: tx("Long files are read when a manager or the owner opens Idrak on this computer.", "الملفات الطويلة بتنقرأ لما المدير أو المالك يفتح إدراك على هالجهاز.") })),
+    ...(progress?.tooLarge ?? []).map((name) => ({ name, why: tx("Too large for Idrak to read.", "أكبر من اللي بيقدر إدراك يقرأه.") })),
+  ];
+  const older = progress?.older ?? 0;
   return (
     <div className="space-y-4">
       <div className="rounded-2xl border border-line bg-[#FFFCF7] p-4">
@@ -184,8 +211,18 @@ export function FolderPanel({ id, canManage }: { id: string; canManage: boolean 
             <FolderSearch size={14} />{here ? tx("Choose another folder", "اختار مجلد ثاني") : tx("Read from this computer", "اقرأ من هالجهاز")}
           </Button>
         )}
+        {here && canManage && data.status === "connected" && !older && data.read > 0 && progress?.state === "waiting" && (
+          <Button size="sm" variant="ghost" className="mt-1 w-full" loading={everything} onClick={() => void readEverything()}><RefreshCw size={14} />{tx("Read every file again", "اقرأ كل الملفات من جديد")}</Button>
+        )}
       </div>
-      {(data.problem_count > 0 || tooLarge.length > 0) && (
+      {older > 0 && (
+        <div className="rounded-2xl border border-saffron/40 bg-saffron-soft/40 p-4" data-basira="folder-older">
+          <p className="text-[14px] font-medium text-ink">{tx(`${older.toLocaleString("en")} files not read`, `${older.toLocaleString("en")} ${older > 1 && older < 11 ? "ملفات" : "ملف"} ما انقرأوا`)}</p>
+          <p className="mt-1 text-[13px] text-ink-2">{tx("Their date is older than the day you connected the folder, and you chose new invoices only.", "تاريخهم أقدم من يوم ربط المجلد، وإنت اخترت الفواتير الجديدة بس.")}</p>
+          {canManage && <Button size="sm" className="mt-3" loading={everything} onClick={() => void readEverything()}>{tx("Read them too", "اقرأهم كمان")}</Button>}
+        </div>
+      )}
+      {(data.problem_count > 0 || stuck.length > 0) && (
         <div className="rounded-2xl border border-saffron/40 bg-saffron-soft/40 p-4">
           <div className="flex items-center justify-between gap-3">
             <p className="text-[14px] font-medium text-ink">{tx("Files that need a look", "ملفات بدها نظرة")}</p>
@@ -196,10 +233,11 @@ export function FolderPanel({ id, canManage }: { id: string; canManage: boolean 
               <li key={f.name} className="text-[13px]">
                 <p className="truncate font-medium text-ink"><bdi>{f.name}</bdi></p>
                 {f.problems.slice(0, 3).map((p, i) => <p key={i} className="text-ink-2">{p.number && <><bdi className="num">{p.number}</bdi>: </>}{tx(p.reason.en, p.reason.ar)}</p>)}
+                {f.link && canManage && <Link href={`/${locale}/app${f.link}`} className="mt-1 inline-block font-medium text-terra underline underline-offset-4">{tx("Open the file", "افتح الملف")}</Link>}
               </li>
             ))}
-            {tooLarge.slice(0, 20).map((name) => (
-              <li key={name} className="text-[13px]"><p className="truncate font-medium text-ink"><bdi>{name}</bdi></p><p className="text-ink-2">{tx("Larger than 3 MB. Import it from Import data.", "أكبر من 3 ميغا. استورده من شاشة الاستيراد.")}</p></li>
+            {stuck.slice(0, 20).map(({ name, why }) => (
+              <li key={name} className="text-[13px]"><p className="truncate font-medium text-ink"><bdi>{name}</bdi></p><p className="text-ink-2">{why}</p></li>
             ))}
           </ul>
         </div>

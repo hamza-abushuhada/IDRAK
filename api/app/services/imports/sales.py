@@ -156,7 +156,7 @@ class SalesImport:
         invoice = self.get(first, "invoice_number")
         sold = self._sold_at(invoice, first, index)
         branch_name = self.get(first, "branch")
-        branch = await self.records.branch_id(branch_name) if branch_name else None
+        branch = await self.records.branch_id(branch_name) if branch_name else self.job.branch
         if (invoice, sold.date(), branch) in known:
             self.job.count("already_imported")
             day = sold.date().isoformat()

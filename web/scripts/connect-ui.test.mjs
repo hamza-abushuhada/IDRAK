@@ -510,3 +510,14 @@ test('everybody new proves the address first, then replaces any password chosen 
   assert.match(onboarding, /await choosePassword\(password\);\s*setChoose\(false\)/);
   assert.match(onboarding, /\{i\.token && <Button href=/);
 });
+
+test('a long file in the cashier folder is imported by itself, and nothing in the folder is passed over in silence', () => {
+  const files = code(read('lib/folder/files.ts')), watch = code(read('lib/folder/watch.ts')), panel = code(read('components/app/connect/FolderConnect.tsx'));
+  assert.match(files, /large && \(!TABLE\.test\(name\) \|\| file\.size > MAX_FILE_MB/);
+  assert.match(watch, /o\.status === "import"\) imports\.push\(found\)/);
+  assert.match(watch, /sendFile<[\s\S]{0,60}\(found\.file/);
+  assert.match(watch, /ORDER = \["products"[^\]]*"sales"\]/);
+  for (const kind of ['needManager', 'tooLarge', 'refused', 'older']) assert.match(panel, new RegExp(`progress\\?\\.${kind}`), kind);
+  assert.match(panel, /f\.link && canManage/);
+  assert.doesNotMatch(panel, /3 MB|3 ميغا/);
+});
