@@ -1,3 +1,4 @@
+import asyncio
 import datetime as dt
 import uuid
 from collections import defaultdict
@@ -10,14 +11,14 @@ from ...auth import Ctx
 from ...cleaning import engine, safety
 from ...cleaning.arabic import PAYMENT_LOOKUP, match_key
 from ...cleaning.context import KIND_ALIAS
-from ...cleaning.fields import entity_state, kind_of
+from ...cleaning.fields import FIELDS, entity_state, kind_of
 from ...cleaning.result import blocks, materialize
 from .. import branches as branch_upkeep
 from . import customers, products, purchases, sales
 from .job import Job
 from .records import Records
 from .sheet import Sheet
-from .values import BLOCKED, IMPORTED, whole
+from .values import BLOCKED, IMPORTED
 
 WRITERS = {"sales": sales.write, "purchases": purchases.write, "customers": customers.write,
            "products": products.write, "supplier_prices": products.write}
@@ -26,6 +27,7 @@ MERGE_RULES = {"product_match", "person_match", "branch_map", "value_merge", "pa
 MOST_LEARNED = 150
 MOST_SKIPPED = 500
 SAMPLE = 20
+WAIT_FOR_ANOTHER = 45
 UNDO_KEYS = ("old_costs", "old_prices", "purchase_ids", "old_stock", "old_reorder", "old_batches", "batches_written")
 PRIVATE_STATS = (*UNDO_KEYS, "aliases_added")
 WHY_HELD = {
@@ -127,29 +129,34 @@ async def _lock(c, run: dict, run_id: str, org_id: str) -> None:
                                   "ar": "هالملف عم ينستورد هلأ. استنى لحد ما يخلص وبعدين حدّث الصفحة."}) from None
     if locked and locked["imported_at"] and not locked["reverted_at"]:
         raise HTTPException(409, IMPORTED)
-    if run.get("content_hash"):
-        await _refuse_twin(c, run, org_id)
+    for _ in range(WAIT_FOR_ANOTHER):
+        if await c.fetchval("select pg_try_advisory_xact_lock(hashtextextended($1, 0))", f"{org_id}:imports") is not False:
+            return
+        await asyncio.sleep(1)
+    raise HTTPException(409, {"code": "import_running",
+                              "en": "Another file is being imported. Wait for it to finish, then try again.",
+                              "ar": "في ملف ثاني عم ينستورد هلأ. استنى لحد ما يخلص وجرّب مرة ثانية."})
 
 
-async def _refuse_twin(c, run: dict, org_id: str) -> None:
-    await c.execute("select pg_advisory_xact_lock(hashtextextended($1, 0))", f"{org_id}:{run['content_hash']}")
-    twin = await c.fetchrow("""select u.file_name, r.imported_at
-                               from cleaning_runs r join uploads u on u.id=r.upload_id
-                               where r.org_id=$1 and u.content_hash = $2 and u.id <> $3
-                                 and r.imported_at is not null and r.reverted_at is null
-                               order by r.imported_at limit 1""", org_id, run["content_hash"], run["upload_id"])
-    if not twin:
-        return
-    when, selling = twin["imported_at"].date().isoformat(), run["entity"] == "sales"
-    raise HTTPException(409, {
-        "code": "duplicate_file",
-        "en": f"This file holds exactly the same rows as \"{twin['file_name']}\", imported on {when}. "
-              + ("Importing it again would double those sales. " if selling else "Everything in it is already in. ")
-              + "Undo that import first, or upload the new rows only.",
-        "ar": f"هذا الملف نفس صفوف \"{whole(twin['file_name'])}\" اللي انستورد بتاريخ {whole(when)}. "
-              + ("استيراده مرة تانية بيضاعف نفس المبيعات. " if selling else "كل اللي فيه انضاف من قبل. ")
-              + "تراجع عن الاستيراد الأول، أو ارفع الصفوف الجديدة بس.",
-        "file_name": twin["file_name"], "imported_at": when})
+def _read_as(mapping: dict | None, headers: list[str]) -> dict:
+    return {h: ((mapping or {}).get(h) or {}).get("field") for h in headers if ((mapping or {}).get(h) or {}).get("field") in FIELDS}
+
+
+async def _all_in_already(c, run: dict, org_id: str, changes: list[dict]) -> dict | None:
+    """The same list imported before. Reading it again would only put old prices and stock back.
+    Sales and purchases don't stop here: they are compared receipt by receipt."""
+    if not run.get("content_hash") or run["entity"] in DEFERRED or any(ch["rule"] == "memory" and ch["status"] == "approved" for ch in changes):
+        return None
+    headers = run["columns"]
+    for twin in await c.fetch("""select u.file_name, u.mapping, r.imported_at
+                                 from cleaning_runs r join uploads u on u.id=r.upload_id
+                                 where r.org_id=$1 and u.content_hash = $2 and u.id <> $3 and u.entity = $4
+                                   and r.imported_at is not null and r.reverted_at is null
+                                   and not (coalesce(r.stats->'import', '{}'::jsonb) ? 'same_as')
+                                 order by r.imported_at""", org_id, run["content_hash"], run["upload_id"], run["entity"]):
+        if _read_as(twin["mapping"], headers) == _read_as(run["mapping"], headers):
+            return {"file_name": twin["file_name"], "imported_at": twin["imported_at"].date().isoformat()}
+    return None
 
 
 async def _learn(c, run: dict, changes: list[dict], ctx: Ctx) -> int:
@@ -196,7 +203,7 @@ async def _finish(job: Job, run_id: str, learned: int, score_after: dict) -> Non
                  "branches_created": records.branches_created, "branch_ids_created": records.branch_ids,
                  "employees_created": records.employees_created, "employee_ids_created": records.employee_ids,
                  "categories_created": records.categories_created, "category_ids_created": records.category_ids,
-                 "tax": job.tax_report(), "returns": job.returns_report()}, score_after)
+                 "returns": job.returns_report()}, score_after)
     imported = (stats["sales"] or stats["customers"] or stats.get("purchase_lines", 0)
                 or (stats["products_created"] + stats["products_updated"]))
     await c.execute("update uploads set status='imported', imported_rows=$2, health_after=$3 where id=$1",
@@ -221,7 +228,10 @@ async def apply_run(run_id: str, ctx: Ctx) -> dict:
         records = Records(c, ctx.org_id, upload_id, stats, sheet.usual_costs, entity in DEFERRED)
         await records.load()
         job = Job(c, ctx.org_id, upload_id, entity, sheet, records, stats, branch=uuid.UUID(str(run["folder_branch"])) if run.get("folder_branch") else None)
-        if entity in WRITERS:
+        twin = await _all_in_already(c, run, ctx.org_id, changes)
+        if twin:
+            stats.update(same_as=twin, already_imported=len(sheet.rows))
+        elif entity in WRITERS:
             await WRITERS[entity](job)
         await records.flush()
         learned = await _learn(c, run, changes, ctx)
@@ -241,4 +251,4 @@ async def apply_run(run_id: str, ctx: Ctx) -> dict:
             "branches_created": records.branches_created,
             "employees_created": records.employees_created,
             "categories_created": records.categories_created,
-            "tax": job.tax_report(), "returns": job.returns_report()}
+            "returns": job.returns_report()}

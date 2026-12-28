@@ -1,8 +1,8 @@
 type Branch = { id: string; name: string; name_ar: string | null };
-export type OrgDetail = { id: string; name: string; name_ar: string | null; tax_number: string | null; monthly_rent: number; branches: Branch[]; data_range?: { first_day: string | null; last_day: string | null } };
+export type OrgDetail = { id: string; name: string; name_ar: string | null; monthly_rent: number; branches: Branch[]; data_range?: { first_day: string | null; last_day: string | null } };
 
 type Kpis = { revenue: number; gross_sales?: number; gross_profit?: number | null; returns_profit?: number | null; tx: number; discounts: number; voids: number; returns?: number; returns_value?: number; customers: number; profit: number | null; units: number; basket: number; margin: number | null; units_per_tx: number;
-  tax?: number; shipping?: number; fees?: number; collected?: number;
+  shipping?: number; fees?: number; collected?: number;
   profit_incomplete?: number; cost_coverage_pct?: number | null;
   lines_without_cost?: number; cost_lines?: number; revenue_without_cost?: number };
 type Deltas = Partial<Record<"revenue" | "profit" | "tx" | "basket" | "margin" | "customers" | "discounts", number | null>>;
@@ -64,4 +64,4 @@ export type AlertRule = {
 };
 
 export type ComplianceIssue = { key: string; severity: "high" | "medium" | "low"; en: string; ar: string; count: number; items?: Record<string, unknown>[]; link?: string };
-export type Compliance = { score: number; invoices_checked: number; days: number; issues: ComplianceIssue[]; tax_number: string | null; checklist: { en: string; ar: string; ok: boolean }[] };
+export type Compliance = { score: number; invoices_checked: number; days: number; issues: ComplianceIssue[]; checklist: { en: string; ar: string; ok: boolean }[] };

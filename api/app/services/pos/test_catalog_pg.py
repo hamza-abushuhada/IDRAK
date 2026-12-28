@@ -638,9 +638,9 @@ class ExcelProtectionTests(CatalogCase):
                returning id""", self.org)
         sale = uuid.uuid4()
         await self.pool.execute(
-            """insert into sales(id,org_id,branch_id,invoice_number,sold_at,subtotal,discount,tax,total,
+            """insert into sales(id,org_id,branch_id,invoice_number,sold_at,subtotal,discount,total,
                                  payment_method,status)
-               values($1,$2,$3,'E-1',now(),100,0,0,100,'cash','completed')""", sale, self.org, self.branch)
+               values($1,$2,$3,'E-1',now(),100,0,100,'cash','completed')""", sale, self.org, self.branch)
         await self.pool.execute(
             """insert into sale_items(id,org_id,sale_id,product_id,quantity,unit_price,unit_cost,discount,line_total)
                values($1,$2,$3,$4,2,50,3,0,100)""", uuid.uuid4(), self.org, sale, product)

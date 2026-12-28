@@ -87,7 +87,7 @@ const WORDS: Record<string, [string, string]> = {
   imported: ["new", "جديد"], updated: ["updated", "تحدّث"], skipped: ["skipped", "انترك"], failed: ["failed", "ما زبط"],
   member: ["person", "الشخص"], role: ["role", "الصلاحية"], email_ok: ["email sent", "انبعت الإيميل"], supplier: ["supplier", "المورد"], error: ["problem", "المشكلة"], ok: ["sent", "انبعت"],
   price: ["price", "السعر"], cost: ["cost", "التكلفة"], reorder_level: ["reorder level", "حد الطلب"], is_active: ["active", "فعّال"],
-  industry: ["industry", "القطاع"], city: ["city", "المدينة"], tax_number: ["tax number", "الرقم الضريبي"], locale: ["language", "اللغة"],
+  industry: ["industry", "القطاع"], city: ["city", "المدينة"], locale: ["language", "اللغة"],
   format: ["format", "الصيغة"], period: ["period", "الفترة"], start: ["from", "من"], end: ["to", "لـ"],
   provider: ["system", "النظام"], display_name: ["name", "الاسم"], store: ["store", "المتجر"], stores: ["stores", "المتاجر"], currency: ["currency", "العملة"],
   mapped: ["matched", "انربط"], added: ["added", "انضاف"], sales_kept: ["sales kept", "مبيعات ضلّت"], status: ["result", "النتيجة"], state: ["state", "الحالة"],

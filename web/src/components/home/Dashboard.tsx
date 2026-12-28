@@ -88,7 +88,7 @@ export default function Dashboard() {
           )}
           <div className={clsx("grid grid-cols-2 gap-3 sm:gap-4", finance ? "sm:grid-cols-6 sm:[&>*]:col-span-2 sm:[&>*:nth-child(-n+2)]:col-span-3 xl:grid-cols-5 xl:[&>*:nth-child(n)]:col-span-1" : "lg:grid-cols-4")}>
             {!k ? Array.from({ length: finance ? 5 : 4 }).map((_, i) => <StatSkeleton key={i} />) : (<>
-              <Stat id="kpi-revenue" tone="terra" label={<span title={tx("Before sales tax, after discounts and returns", "قبل ضريبة المبيعات، وبعد الخصومات والمرتجعات")}>{tx("Net sales", "صافي المبيعات")}</span>} value={<Money v={k.revenue} compact />} delta={d.deltas.revenue}
+              <Stat id="kpi-revenue" tone="terra" label={<span title={tx("After discounts and returns", "بعد الخصومات والمرتجعات")}>{tx("Net sales", "صافي المبيعات")}</span>} value={<Money v={k.revenue} compact />} delta={d.deltas.revenue}
                 hint={k.returns_value
                   ? tx(`Gross ${jd(k.gross_sales ?? k.revenue, locale)} − returns ${jd(k.returns_value, locale)}`,
                        `الإجمالي ${jd(k.gross_sales ?? k.revenue, locale)} − مرتجعات ${jd(k.returns_value, locale)}`)

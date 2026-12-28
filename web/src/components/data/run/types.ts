@@ -10,7 +10,6 @@ export type Run = {
   stats: { rows_before: number; rows_after: number; issues: Issue[]; clusters: Cluster[]; conflicts?: Conflict[]; flag_count: number; memory_hits: number; import?: Record<string, number | string[]>; learned_rules?: number;
     skipped?: { count: number; items: { row: number | null; reason: string; reason_ar: string; data: Record<string, string> }[] };
     branches_created?: string[];
-    tax?: { receipts: number; value: number; unread: number; unread_sample: string[]; missing?: number; missing_sample?: string[] };
     returns?: { lines: number; invoices: number; value: number; imported?: boolean } };
   rule_status: Record<string, { proposed: number; approved: number; rejected: number }>; totals: { proposed: number; approved: number; rejected: number };
   safety_tiers?: Record<string, string>; imported_at: string | null; reverted_at: string | null; batch_id: string | null;

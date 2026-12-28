@@ -41,7 +41,6 @@ export default function Onboarding() {
   const [nameAr, setNameAr] = useState("");
   const [industry, setIndustry] = useState("minimarket");
   const [city, setCity] = useState("Amman");
-  const [tax, setTax] = useState("");
   const [branches, setBranches] = useState([{ name: "", name_ar: "", area: "" }]);
 
   useEffect(() => {
@@ -90,7 +89,7 @@ export default function Onboarding() {
     setLoading(true);
     try {
       const res = await api<{ id: string }>("/orgs", { method: "POST", json: {
-        name: name || nameAr, name_ar: nameAr || null, industry, city, locale, tax_number: tax || null,
+        name: name || nameAr, name_ar: nameAr || null, industry, city, locale,
         branches: branches.filter((b) => b.name || b.name_ar).map((b) => ({ name: b.name || b.name_ar, name_ar: b.name_ar || null, city, area: b.area || null })),
       } });
       setOrgId(res.id);
@@ -211,9 +210,6 @@ export default function Onboarding() {
                 </Field>
                 <Field label={tx("City", "المدينة")}>
                   <Select value={city} onChange={(e) => setCity(e.target.value)} className="w-full">{CITIES.map((c) => <option key={c} value={c}>{tx(c, CITIES_AR[c])}</option>)}</Select>
-                </Field>
-                <Field label={tx("Tax number (optional)", "الرقم الضريبي (اختياري)")} hint={tx("Needed for the e-invoice readiness check", "بنحتاجه لفحص جاهزية الفوترة الإلكترونية")}>
-                  <Input value={tax} onChange={(e) => setTax(e.target.value)} dir="ltr" />
                 </Field>
               </div>
               <div className="flex justify-end"><Button disabled={!name && !nameAr} onClick={() => setStep(1)}>{tx("Continue", "متابعة")}</Button></div>

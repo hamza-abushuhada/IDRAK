@@ -33,7 +33,7 @@ DISCOVERABLE = {
     "date_strict": ("date", "date"),
 }
 FUTURE_DAYS = 30
-TAX_RATES_PCT = {0, 4, 8, 10, 16}
+FIXED_RATES_PCT = {0, 4, 8, 10, 16}
 _CURRENCY = re.compile(r"(jod|jd|د\.?\s?أ|د\.?\s?ا|دينار)")
 _PURE_NUMBER = re.compile(r"[-+]?\d+(\.\d+)?")
 
@@ -104,8 +104,8 @@ def profile(values: list) -> dict[str, float] | None:
             c["currency"] += 1
         if low.endswith("%"):
             try:
-                if float(low[:-1].strip()) in TAX_RATES_PCT:
-                    c["tax_rate_pct"] += 1
+                if float(low[:-1].strip()) in FIXED_RATES_PCT:
+                    c["fixed_rate_pct"] += 1
             except ValueError:
                 pass
         if key in PAYMENT_LOOKUP:
@@ -219,7 +219,7 @@ def refine_with_values(headers: list[str], rows: list[list], mapping: dict[str, 
 
     for i, h in enumerate(headers):
         m = out[h]
-        if m.get("field"):
+        if m.get("field") or m.get("source") == "left_out":
             continue
         alt = _clear_kind(profiles[i], date_allowed())
         if alt and alt[0] not in used:
@@ -227,15 +227,12 @@ def refine_with_values(headers: list[str], rows: list[list], mapping: dict[str, 
 
     for i, h in enumerate(headers):
         m, p = out[h], profiles[i]
-        if m.get("field") or not p or p.get("n", 0) < MIN_VALUES:
+        if m.get("field") or m.get("source") == "left_out" or not p or p.get("n", 0) < MIN_VALUES:
             continue
         if p.get("percent", 0) >= CLEAR_KIND:
-            tax_like = p.get("tax_rate_pct", 0) >= CLEAR_KIND and len({clean_text(v) for v in column_sample(rows, i)}) <= 2
-            field = ("tax" if tax_like else "discount")
-            if field in used:
-                field = "discount" if field == "tax" else "tax"
-            if field not in used:
-                take(m, field, "percent", p["percent"])
+            same_everywhere = p.get("fixed_rate_pct", 0) >= CLEAR_KIND and len({clean_text(v) for v in column_sample(rows, i)}) <= 2
+            if not same_everywhere and "discount" not in used:
+                take(m, "discount", "percent", p["percent"])
         elif p.get("currency", 0) >= CLEAR_KIND:
             field = next((f for f in ("unit_price", "total") if f not in used), None)
             if field:

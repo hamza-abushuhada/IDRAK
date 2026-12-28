@@ -87,7 +87,7 @@ export type Section = {
 export type ReportDoc = {
   report: ReportId;
   title: Txt;
-  org: { name: string; name_ar: string | null; city: string | null; tax_number: string | null; currency: string };
+  org: { name: string; name_ar: string | null; city: string | null; currency: string };
   filters: {
     period: { preset: string; label: Txt; start: string; end: string; days: number };
     compare: { mode: "previous" | "year" | "none"; label: Txt; start: string | null; end: string | null };

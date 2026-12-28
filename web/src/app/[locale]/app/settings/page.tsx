@@ -15,9 +15,9 @@ import SettingsNav from "@/components/workspace/SettingsNav";
 import { OwnerNote } from "@/components/workspace/common";
 import { CITIES, INDUSTRIES, type OrgFull } from "@/components/workspace/org";
 
-type Form = { name: string; name_ar: string; industry: string; city: string; tax_number: string; locale: string };
+type Form = { name: string; name_ar: string; industry: string; city: string; locale: string };
 const toForm = (o: OrgFull): Form => ({
-  name: o.name || "", name_ar: o.name_ar || "", industry: o.industry || "minimarket", city: o.city || "", tax_number: o.tax_number || "",
+  name: o.name || "", name_ar: o.name_ar || "", industry: o.industry || "minimarket", city: o.city || "",
   locale: o.locale || "ar",
 });
 
@@ -79,7 +79,7 @@ function BusinessForm({ org, owner }: { org: OrgFull; owner: boolean }) {
     e.preventDefault();
     if (!owner || !f.name.trim()) return;
     save.mutate({
-      name: f.name.trim(), name_ar: f.name_ar.trim() || null, industry: f.industry, city: f.city || null, tax_number: f.tax_number.trim() || null,
+      name: f.name.trim(), name_ar: f.name_ar.trim() || null, industry: f.industry, city: f.city || null,
       locale: f.locale,
     });
   };
@@ -104,11 +104,6 @@ function BusinessForm({ org, owner }: { org: OrgFull; owner: boolean }) {
               {f.city && !CITIES.some((c) => c.v === f.city) && <option value={f.city}>{f.city}</option>}
               {CITIES.map((c) => <option key={c.v} value={c.v}>{tx(c.v, c.ar)}</option>)}
             </Select>
-          </Field>
-        </div>
-        <div data-basira="tax-number-field">
-          <Field label={tx("Tax number", "الرقم الضريبي")}>
-            <Input value={f.tax_number} onChange={up("tax_number")} disabled={!owner} inputMode="numeric" className="num" dir="ltr" />
           </Field>
         </div>
         <Field label={tx("Language for emails & invitations", "لغة الإيميلات والدعوات")}>

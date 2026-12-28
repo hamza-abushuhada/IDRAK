@@ -28,7 +28,7 @@ async def build_summary(org_id: str, days: int, start: dt.date | None = None, en
     dash = await I.dashboard(org_id, days, start=start, end=end)
     leaks = await I.leaks(org_id)
     reo = await I.reorder(org_id)
-    org = await db.fetchrow("select name, name_ar, city, tax_number from organizations where id=$1", org_id)
+    org = await db.fetchrow("select name, name_ar, city from organizations where id=$1", org_id)
     comp = await I.compliance(org_id, 90)
     return {"org": org, "period_days": dash["range"]["days"], "dashboard": dash, "leaks": [{**x, "items": (x.get("items") or [])[:20]} for x in leaks[:6]], "reorder": {"total": reo["total"], "lines": reo["lines"], "critical": reo["critical"],
             "suppliers": [{"supplier": g["supplier"], "supplier_ar": g["supplier_ar"], "total": g["total"], "lines": len(g["lines"])} for g in reo["groups"][:6]]},

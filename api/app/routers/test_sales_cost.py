@@ -282,8 +282,8 @@ class ResolverFollowsTheRule(unittest.TestCase):
 
     def test_the_sales_path_still_consumes_the_resolved_cost(self):
         src = _read("services/imports/sales.py")
-        self.assertIn("pid, cost = await self._product(row, name, each, cost)", src)
-        self.assertIn("pid, cost = await self._product(row, name, each, abs(cost)", src)
+        self.assertIn("pid, cost = await self._product(line)", src)
+        self.assertIn("line.price, cost, line.discount", src)
 
 
 if __name__ == "__main__":

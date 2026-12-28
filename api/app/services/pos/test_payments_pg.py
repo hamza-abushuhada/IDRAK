@@ -58,7 +58,7 @@ class ReceiptCase(CatalogCase):
 
     async def sale(self, invoice="2-1008") -> dict | None:
         row = await self.pool.fetchrow(
-            """select id, payment_method, subtotal, discount, tax, total, status, branch_id
+            """select id, payment_method, subtotal, discount, total, status, branch_id
                from sales where org_id=$1 and invoice_number=$2""", self.org, invoice)
         return dict(row) if row else None
 
@@ -100,7 +100,7 @@ class PaymentFidelityTests(ReceiptCase):
         await self.pool.execute("delete from pos_source_records where org_id=$1", self.org)
         await self.apply(self.receipt(payments=[pay("CASH", 5), pay("WORLDPAY", 6), pay("CHECK", 6.52)]))
         split = await self.sale()
-        for key in ("subtotal", "discount", "tax", "total"):
+        for key in ("subtotal", "discount", "total"):
             self.assertEqual(plain[key], split[key], key)
         self.assertEqual(len(await self.payments_of()), 3)
 

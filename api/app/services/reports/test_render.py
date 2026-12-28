@@ -321,7 +321,7 @@ class Exports(unittest.TestCase):
         from openpyxl import load_workbook
         doc = build("sales_performance")
         want = {pick["label"]["en"]: pick for s in doc.sections if s.key == "comparison" for pick in s.table.rows}
-        self.assertEqual(len(want), 9)
+        self.assertEqual(len(want), 8)
         wb = load_workbook(io.BytesIO(render_sheets.to_xlsx(doc, "en")))
         got = {r[0].value: r for r in wb["Period comparison"].iter_rows() if r[0].value in want}
         text = render_sheets.to_csv(doc, "en").decode("utf-8-sig").split("Period comparison", 1)[1]

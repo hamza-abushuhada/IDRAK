@@ -30,7 +30,7 @@ SUPPLIERS = [("Jordan Dairy Co.", "شركة الألبان الأردنية"), (
              ("Petra Distribution", "البتراء للتوزيع"), ("Amman Household", "عمّان للمنزليات")]
 
 ORG = {"name": "Al Nashama Market", "name_ar": "سوق النشامى", "city": "Amman",
-       "tax_number": "100200300", "currency": "JOD"}
+       "currency": "JOD"}
 
 
 def _rng(seed: int = 20261220) -> random.Random:
@@ -108,7 +108,7 @@ def _headline(scale: float = 1.0) -> dict:
         "basket": round(gross / tx, 3) if tx else 0,
         "margin": round(100 * profit / rev, 2) if rev else 0,
         "gross_margin_before_returns": round(100 * gross_profit / gross, 2) if gross else 0,
-        "tax": round(rev * 0.16, 3), "shipping": 0.0, "fees": 0.0, "collected": round(rev * 1.16, 3),
+        "shipping": 0.0, "fees": 0.0, "collected": round(rev, 3),
         "costed_revenue": round(rev, 3), "lines_without_cost": 0, "cost_lines": tx * 3,
         "revenue_without_cost": 0.0, "cost_coverage_pct": 100.0, "profit_incomplete": False,
         "units_per_tx": 3.4,

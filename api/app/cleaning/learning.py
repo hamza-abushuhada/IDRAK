@@ -5,7 +5,7 @@ import hashlib
 import re
 
 from .arabic import clean_text, to_western_digits
-from .fields import ENTITIES, FIELDS, _EXACT, field_signature, header_key
+from .fields import ENTITIES, FIELDS, _EXACT, field_signature, header_key, left_out
 from .profile import MIN_VALUES, MISMATCH_BELOW, column_sample, fit, profile
 
 MIN_ORGS = 3
@@ -125,7 +125,7 @@ def apply_file_memory(headers: list[str], rows: list[list], saved: dict | None) 
             taken.add("stock")
             out[h] = {"field": "stock", "confidence": 0.8, "source": "memory", "via": "file", "review": True, "evidence": None}
             continue
-        if f is None:
+        if f is None or (f not in FIELDS and left_out(h)):
             out[h] = {"field": None, "confidence": 1.0, "source": "memory", "via": "file", "review": False, "evidence": None}
             unused.add(h)
             continue
@@ -149,7 +149,7 @@ def carried_entity(headers: list[str], mapping: dict[str, dict], saved: dict | N
         return None
     if any((mapping.get(h) or {}).get("review") for h in headers):
         return None
-    if _key_signature(headers, mapping) != saved["signature"]:
+    if _key_signature(headers, mapping) != [pair for pair in saved["signature"] if pair[1] in FIELDS]:
         return None
     cols = {h: mapping.get(h) or {} for h in headers}
     return {"entity": entity, "fields": field_signature(cols), "by": saved.get("confirmed_by"),

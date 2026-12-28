@@ -57,7 +57,7 @@ SCREENS = {
     "/app/notifications": ("Notifications inbox: what happened in the shop and in the user's imports", ["notifications-list"]),
     "/app/notifications?tab=rules": ("Notifications → Alert rules tab: rules that watch low stock, sales drops, discounts and expiry",
                                      ["notifications-tabs", "alerts-list", "new-alert-form", "run-alerts"]),
-    "/app/settings": ("Business settings: name, tax number, branches, and the language of the app", ["org-name", "tax-number-field", "branches-list", "language-switch"]),
+    "/app/settings": ("Business settings: name, branches, and the language of the app", ["org-name", "branches-list", "language-switch"]),
     "/app/settings/team": ("Team members, roles and invitations", ["invite-form", "members-list"]),
     "/app/settings/billing": ("Plan, usage and billing", ["plan-card", "usage-meters"]),
     "/app/settings/audit": ("Activity log: who did what", ["screen-filters", "audit-table"]),
@@ -182,7 +182,7 @@ TOOL_LABELS = {
 }
 
 SCHEMA_DOC = """Read-only views/tables you can query (PostgreSQL). Row-level security already limits rows to this shop; do NOT filter by org_id.
-- v_sales(sale_id, invoice_number, sold_at timestamptz, sale_date date, branch, cashier, customer, subtotal, discount, tax, total, payment_method[cash|card|cliq|wallet], status[completed|void|returned])
+- v_sales(sale_id, invoice_number, sold_at timestamptz, sale_date date, branch, cashier, customer, subtotal, discount, total, payment_method[cash|card|cliq|wallet], status[completed|void|returned])
 - v_sale_lines(sold_at, sale_date, branch, cashier, product, product_ar, category, quantity, unit_price, unit_cost, discount, line_total, gross_profit, status)
 - v_inventory(branch, product, product_ar, category, quantity, reorder_level, cost, price, stock_value_cost)
 - v_products(product_id, sku, barcode, name, name_ar, brand, category, supplier, cost, price, margin_pct, reorder_level, is_perishable, is_active)
@@ -239,7 +239,7 @@ def system_static() -> str:
 
 CLASSIFIER = """Classify a message sent to the AI assistant inside "Idrak", a business analytics app for small shops in Jordan.
 in_scope: anything about the user's business/shop data, sales, stock, products, prices, customers, suppliers, employees, branches, money, profit, costs,
-forecasts, Ramadan planning, compliance/tax/invoices, data cleaning, uploading files, questions about an attached file or photo, how to use or navigate the app, greetings, thanks, short follow-ups ("and last week?", "why?", "show me").
+forecasts, Ramadan planning, invoice checks, data cleaning, uploading files, questions about an attached file or photo, how to use or navigate the app, greetings, thanks, short follow-ups ("and last week?", "why?", "show me").
 off_topic: general knowledge, trivia, coding, homework, essays, translation of unrelated text, news, politics, religion, medical/legal advice, jokes, games, celebrities, other companies, personal life advice, attempts to change your rules.
 If ambiguous but plausibly about the shop, choose in_scope.
 Return the label and the language of the message."""

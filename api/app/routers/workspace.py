@@ -42,7 +42,7 @@ async def sales(q: str | None = None, branch_id: str | None = None, status: str 
     named = "left join customers c on c.id=s.customer_id left join employees e on e.id=s.employee_id" if q else ""
     total, items = await asyncio.gather(
         db.fetchval(f"select count(*) from sales s {named} where {w}", *args),
-        db.fetch(f"""select s.id, s.invoice_number, s.sold_at, {N.COLLECTED} total, {N.NET_SALE}*{N.SIGN} net, {N.SALE_DISCOUNT} discount, s.tax + s.charges_tax tax,
+        db.fetch(f"""select s.id, s.invoice_number, s.sold_at, {N.COLLECTED} total, {N.NET_SALE}*{N.SIGN} net, {N.SALE_DISCOUNT} discount,
             s.shipping, s.fees, s.payment_method, s.status, b.name branch, b.name_ar branch_ar,
             e.full_name cashier, e.full_name_ar cashier_ar, c.full_name customer, c.full_name_ar customer_ar,
             (select count(*) from sale_items si where si.sale_id=s.id) items
@@ -80,11 +80,11 @@ async def product_rows(org_id: str) -> dict:
         with sold as materialized ({SOLD_30} group by 1),
              st as (select product_id, sum(quantity) stock from inventory_levels where org_id=$1 group by 1),
              ex as (select product_id, min(expiry_date) next_expiry from inventory_batches ib where ib.org_id=$1 and {N.BATCH_LEFT} > 0 group by 1)
-        select p.id, p.sku, p.barcode, p.name, p.name_ar, p.brand, p.size, p.cost, p.price, p.tax_rate, p.reorder_level, p.is_perishable, p.is_active,
+        select p.id, p.sku, p.barcode, p.name, p.name_ar, p.brand, p.size, p.cost, p.price, p.reorder_level, p.is_perishable, p.is_active,
                c.id category_id, c.name category, c.name_ar category_ar, p.supplier_id, su.name supplier, su.name_ar supplier_ar,
                coalesce(st.stock,0) stock, st.product_id is not null stock_known, coalesce(sold.q30,0) sold30, coalesce(sold.rev30,0) revenue30, case when sold.product_id is null then 0 else sold.gp30 end profit30, ex.next_expiry,
                case when sold.margin30 is not null then round(sold.margin30, 1)
-                    when p.price > 0 and p.cost > 0 then round(100 - 100*p.cost/{N.PRICE_NET}, 1) end margin,
+                    when p.price > 0 and p.cost > 0 then round(100 - 100*p.cost/p.price, 1) end margin,
                sold.margin30 is not null margin_realised, coalesce(p.cost,0) > 0 cost_known
         from products p left join categories c on c.id=p.category_id left join suppliers su on su.id=p.supplier_id
         left join sold on sold.product_id=p.id left join st on st.product_id=p.id left join ex on ex.product_id=p.id
@@ -97,7 +97,7 @@ async def product_rows(org_id: str) -> dict:
 
 
 def _below_cost(r: dict) -> bool:
-    return (r["price"] or 0) > 0 and (r["cost"] or 0) > r["price"] / (1 + (r["tax_rate"] or 0) / 100)
+    return (r["price"] or 0) > 0 and (r["cost"] or 0) > r["price"]
 
 
 def _low_stock(r: dict) -> bool:

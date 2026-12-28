@@ -39,9 +39,6 @@ export default function ReportView({ doc, onPage }: { doc: ReportDoc; onPage?: (
           <Meta label={tx("Prepared", "أُعدّ في")}>
             <span className="num">{isolate(dateTime(doc.generated_at, locale))}</span>
           </Meta>
-          {doc.org.tax_number && (
-            <Meta label={tx("Tax number", "الرقم الضريبي")}><span className="num">{doc.org.tax_number}</span></Meta>
-          )}
         </dl>
       </header>
 

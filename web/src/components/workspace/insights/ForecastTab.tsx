@@ -64,7 +64,7 @@ function ForecastScreen() {
             {!d ? [0, 1, 2, 3].map((i) => <StatSkeleton key={i} />) : (<>
               <RamadanCard d={d} />
               <Stat label={tx("Expected next 30 days", "المتوقع بالـ 30 يوم الجاية")} value={<N v={d.next30_qty} />} hint={d.sufficient ? tx("units", "قطعة") : tx("not enough history yet", "التاريخ مش كافي لسّا")} tone="terra" />
-              <Stat label={tx("Net sales next 30 days", "صافي مبيعات الـ 30 يوم الجاية")} value={<Money v={d.next30_revenue} compact />} hint={d.sufficient ? tx(`before tax, at ~${num(d.unit_price, 3)} JD / unit`, `قبل الضريبة، على متوسط ${num(d.unit_price, 3)} د.أ للقطعة`) : tx("not enough history yet", "التاريخ مش كافي لسّا")} />
+              <Stat label={tx("Net sales next 30 days", "صافي مبيعات الـ 30 يوم الجاية")} value={<Money v={d.next30_revenue} compact />} hint={d.sufficient ? tx(`at ~${num(d.unit_price, 3)} JD / unit`, `على متوسط ${num(d.unit_price, 3)} د.أ للقطعة`) : tx("not enough history yet", "التاريخ مش كافي لسّا")} />
               <Stat label={tx("Normal day today", "اليوم العادي هلأ")} value={<N v={d.avg_daily} d={1} />} hint={tx("units / day (last 4 weeks of your data)", "قطعة باليوم (آخر 4 أسابيع من بياناتك)")} />
             </>)}
           </div>

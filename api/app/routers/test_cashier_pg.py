@@ -12,8 +12,8 @@ from app.services import assistant as A
 
 ANY_ID = "00000000-0000-4000-8000-000000000000"
 FORBIDDEN = re.compile(r"cost|profit|margin|leak|salary|supplier|stock_value|forecast|spend|rent$|opening_cash|"
-                       r"tax_rate_default|tax_number$|plan|usage|alias|next30|\bgp\b", re.I)
-ALLOWED_NAMES = {"buyer_tax_number"}
+                       r"\btax|plan|usage|alias|next30|\bgp\b", re.I)
+ALLOWED_NAMES: set[str] = set()
 FINANCE = [r for r, n in ROLE_RANK.items() if n >= 2]
 
 
@@ -51,11 +51,11 @@ class CashierCase(Members):
         await self.pool.execute("insert into inventory_levels(org_id,branch_id,product_id,quantity) values($1,$2,$3,7),($1,$2,$4,9)",
                                 self.org, self.branch, self.tea, self.loss)
         self.buyer = await self.pool.fetchval("insert into customers(org_id,full_name,phone) values($1,'Huda','0790000001') returning id", self.org)
-        self.receipt = await self.sale("R-1", [(self.tea, "2", self.PRICE, self.COST)], tax="1.6")
+        self.receipt = await self.sale("R-1", [(self.tea, "2", self.PRICE, self.COST)])
         await self.sale("R-2", [(self.loss, "1", "13", "23.719")], days_ago=8)
         await self.sale("R-3", [(self.tea, "1", self.PRICE, self.COST)], days_ago=8, status="returned")
         await self.pool.execute("update sales set customer_id=$2 where org_id=$1", self.org, self.buyer)
-        await self.pool.execute("update organizations set tax_number='998877', monthly_rent=777.123, opening_cash=888.321 where id=$1", self.org)
+        await self.pool.execute("update organizations set monthly_rent=777.123, opening_cash=888.321 where id=$1", self.org)
         await self.pool.execute("insert into product_aliases(org_id,product_id,alias,source) values($1,$2,'Shai','ai')", self.org, self.tea)
         await self.pool.execute("insert into goals(org_id,branch_id,metric,period_month,target) values($1,$2,'revenue',date_trunc('month',$3::date),500)",
                                 self.org, self.branch, self.today)
@@ -213,7 +213,7 @@ class WhatACashierIsRefused(CashierCase):
             self.assertEqual(got["accountant"], got["owner"], path)
             self.assertEqual(got["manager"], got["owner"], path)
         org = await self.read("/org", people["accountant"])
-        self.assertTrue({"monthly_rent", "opening_cash", "tax_number", "plan", "usage"} <= set(org))
+        self.assertTrue({"monthly_rent", "opening_cash", "plan", "usage"} <= set(org))
         self.assertEqual(float((await self.read(f"/ws/products/{self.tea}", people["accountant"]))["cost"]), 3.417)
 
 

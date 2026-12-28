@@ -3,7 +3,7 @@ from collections import defaultdict
 from decimal import Decimal
 
 from ...cleaning.arabic import match_key, place_key
-from .values import SkippedRow, digits, money, sku_key, valid_barcode, whole
+from .values import SkippedRow, digits, money, same_person, sku_key, valid_barcode, whole
 
 SAMPLE = 200
 _ADD_ALIAS = """insert into product_aliases(org_id,product_id,alias,source)
@@ -26,6 +26,7 @@ class Records:
         self.categories: dict[str, str] = {}
         self.suppliers: dict[str, str] = {}
         self.customers: dict[str, tuple] = {}
+        self.people: dict[str, list[tuple]] = defaultdict(list)
         self.names: dict[str, list[dict]] = defaultdict(list)
         self.barcodes: dict[str, list[dict]] = defaultdict(list)
         self.skus: dict[str, list[dict]] = defaultdict(list)
@@ -56,14 +57,21 @@ class Records:
             self.employees[match_key(e["full_name"])] = e["id"]
         for p in await c.fetch("select id,name,cost,price,barcode,sku,category_id from products where org_id=$1", org):
             self._remember_product(dict(p))
-        for cu in await c.fetch("select id, phone, full_name from customers where org_id=$1 and phone is not null", org):
-            self.customers[cu["phone"]] = (cu["id"], cu["full_name"])
+        for cu in await c.fetch("select id, phone, full_name from customers where org_id=$1 and phone is not null order by created_at, id", org):
+            self.remember_customer(cu["phone"], cu["id"], cu["full_name"])
         for r in await c.fetch("select id,name from categories where org_id=$1", org):
             self.categories[match_key(r["name"])] = r["id"]
         for s in await c.fetch("select id, name, name_ar from suppliers where org_id=$1 order by created_at", org):
             for name in (s["name"], s["name_ar"]):
                 if name:
                     self.suppliers.setdefault(match_key(name), s["id"])
+
+    def remember_customer(self, phone: str, cid, name: str) -> None:
+        self.customers.setdefault(phone, (cid, name))
+        self.people[phone].append((cid, name))
+
+    def customer(self, phone: str, name: str | None):
+        return next((cid for cid, known in self.people.get(phone, ()) if same_person(known, name, phone)), None)
 
     def _remember_product(self, product: dict) -> None:
         self.names[match_key(product["name"])].append(product)

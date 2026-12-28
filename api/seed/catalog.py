@@ -1,20 +1,20 @@
 CATEGORIES = [
-    ("beverages", "Soft Drinks & Juices", "مشروبات غازية وعصائر", 16),
-    ("water", "Water", "مياه", 16),
-    ("dairy", "Dairy & Cheese", "ألبان وأجبان", 4),
-    ("bakery", "Bakery", "مخبوزات", 0),
-    ("snacks", "Chips & Snacks", "شيبس وسناكات", 16),
-    ("sweets", "Chocolate & Sweets", "شوكولاتة وحلويات", 16),
-    ("coffee_tea", "Coffee & Tea", "قهوة وشاي", 16),
-    ("staples", "Rice, Sugar & Grains", "أرز وسكر وحبوب", 4),
-    ("canned", "Canned & Jarred", "معلبات", 16),
-    ("oils_spices", "Oils & Spices", "زيوت وبهارات", 4),
-    ("chilled", "Chilled & Frozen", "مبردات ومجمدات", 16),
-    ("cleaning", "Cleaning & Paper", "منظفات ومحارم", 16),
-    ("personal", "Personal Care", "عناية شخصية", 16),
-    ("baby", "Baby", "مستلزمات أطفال", 16),
-    ("seasonal", "Ramadan & Seasonal", "رمضانيات وموسمي", 4),
-    ("household", "Household & Stationery", "أدوات منزلية وقرطاسية", 16),
+    ("beverages", "Soft Drinks & Juices", "مشروبات غازية وعصائر"),
+    ("water", "Water", "مياه"),
+    ("dairy", "Dairy & Cheese", "ألبان وأجبان"),
+    ("bakery", "Bakery", "مخبوزات"),
+    ("snacks", "Chips & Snacks", "شيبس وسناكات"),
+    ("sweets", "Chocolate & Sweets", "شوكولاتة وحلويات"),
+    ("coffee_tea", "Coffee & Tea", "قهوة وشاي"),
+    ("staples", "Rice, Sugar & Grains", "أرز وسكر وحبوب"),
+    ("canned", "Canned & Jarred", "معلبات"),
+    ("oils_spices", "Oils & Spices", "زيوت وبهارات"),
+    ("chilled", "Chilled & Frozen", "مبردات ومجمدات"),
+    ("cleaning", "Cleaning & Paper", "منظفات ومحارم"),
+    ("personal", "Personal Care", "عناية شخصية"),
+    ("baby", "Baby", "مستلزمات أطفال"),
+    ("seasonal", "Ramadan & Seasonal", "رمضانيات وموسمي"),
+    ("household", "Household & Stationery", "أدوات منزلية وقرطاسية"),
 ]
 
 P = [
@@ -234,9 +234,9 @@ PHARMA = [
     ("devices", "Local", "Digital Thermometer", "ميزان حرارة رقمي", [("1 pc", "حبة", 2.100, 3.250)], 1.5, None, "ph_devices"),
     ("devices", "Local", "Medical Face Masks", "كمامات طبية", [("50 pcs", "50 حبة", 1.200, 2.000)], 2, None, "ph_devices"),
 ]
-PHARMA_CATEGORIES = [("otc", "OTC Medicines", "أدوية بدون وصفة", 0), ("vitamins", "Vitamins", "فيتامينات", 16),
-                     ("skin", "Skin Care", "عناية بالبشرة", 16), ("baby", "Mother & Baby", "الأم والطفل", 16),
-                     ("devices", "Medical Devices", "أجهزة طبية", 16)]
+PHARMA_CATEGORIES = [("otc", "OTC Medicines", "أدوية بدون وصفة"), ("vitamins", "Vitamins", "فيتامينات"),
+                     ("skin", "Skin Care", "عناية بالبشرة"), ("baby", "Mother & Baby", "الأم والطفل"),
+                     ("devices", "Medical Devices", "أجهزة طبية")]
 PHARMA_SUPPLIERS = {
     "ph_gsk": ("Haleon (GSK) Agent - Al-Nahda", "وكيل هاليون - النهضة", "Rami Al-Bashir", "OTC", 60),
     "ph_hikma": ("Hikma Pharmaceuticals", "أدوية الحكمة", "Lina Haddad", "Medicines", 60),

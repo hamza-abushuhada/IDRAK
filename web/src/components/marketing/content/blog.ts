@@ -113,7 +113,7 @@ export const ARTICLES: Article[] = [
         { t: "h2", text: "Talk to your POS provider early" },
         { t: "p", text: "Ask whether your current system supports e-invoicing integration, what it costs, and what you need to prepare. If your provider has a timeline, put it in your calendar alongside the official deadlines that apply to you." },
         { t: "h2", text: "Where Idrak helps" },
-        { t: "p", text: "Idrak's compliance check (on the Business plan) scans your sales and invoice data for the kinds of problems above — missing tax numbers, sequence gaps, inconsistent tax treatment — and shows you exactly which records to fix. It doesn't submit invoices for you and doesn't replace your accountant; it helps you arrive prepared." },
+        { t: "p", text: "Idrak's compliance check (on the Business plan) looks at your invoice numbers for some of the problems above — repeated numbers, gaps in the sequence and too many voids — and shows you exactly which records to fix. It doesn't check tax, doesn't submit invoices for you and doesn't replace your accountant; it helps you arrive prepared." },
       ],
     },
     ar: {
@@ -129,7 +129,7 @@ export const ARTICLES: Article[] = [
         { t: "h2", text: "احكِ مع مزوّد نظام نقاط البيع بدري" },
         { t: "p", text: "اسأله إذا نظامك الحالي بيدعم الربط مع الفوترة الإلكترونية، وقديش الكلفة، وشو لازم تجهّز. وإذا عنده جدول زمني، حطّه بتقويمك جنب المواعيد الرسمية اللي بتنطبق عليك." },
         { t: "h2", text: "وين بيساعد إدراك" },
-        { t: "p", text: "فحص الامتثال في إدراك (بباقة الأعمال) بيفحص بيانات مبيعاتك وفواتيرك عن هالنوع من المشاكل — أرقام ضريبية ناقصة، فجوات بالتسلسل، معاملة ضريبية مش متّسقة — وبيورجيك بالزبط أي سجلات لازم تتصلّح. ما بيبعت الفواتير عنك وما بيغني عن محاسبك؛ بيساعدك توصل جاهز." },
+        { t: "p", text: "فحص الامتثال في إدراك (بباقة الأعمال) بيفحص أرقام فواتيرك عن جزء من هالمشاكل — أرقام مكررة، فجوات بالتسلسل، وفواتير ملغية كثير — وبيورجيك بالزبط أي سجلات لازم تتصلّح. ما بيفحص الضريبة، وما بيبعت الفواتير عنك وما بيغني عن محاسبك؛ بيساعدك توصل جاهز." },
       ],
     },
   },

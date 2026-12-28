@@ -127,22 +127,18 @@ def _q3(value: Decimal) -> Decimal:
 
 
 def expected() -> dict:
-    gross = tax = Decimal('0')
+    gross = Decimal('0')
     for o in ORDERS:
         paid = bool(o['date_paid_gmt'])
         if not ((o['status'] in ('completed', 'processing') and paid) or o['status'] == 'refunded'):
             continue
         for li in o['line_items']:
-            gross += _q3(Decimal(li['total']))
-            tax += _q3(Decimal(li['total_tax']))
-    returns = returns_tax = Decimal('0')
+            gross += _q3(Decimal(li['total'])) + _q3(Decimal(li['total_tax']))
+    returns = Decimal('0')
     for rs in REFUNDS.values():
         for r in rs:
-            rtax = abs(Decimal(r['total_tax']))
-            returns += _q3(abs(Decimal(r['amount'])) - rtax)
-            returns_tax += _q3(rtax)
-    return {'gross': _q3(gross), 'returns': _q3(returns), 'net': _q3(gross - returns),
-            'tax': _q3(tax - returns_tax)}
+            returns += _q3(abs(Decimal(r['amount'])))
+    return {'gross': _q3(gross), 'returns': _q3(returns), 'net': _q3(gross - returns)}
 
 
 class EngineCase(SyncCase):
@@ -184,7 +180,6 @@ class EngineCase(SyncCase):
               coalesce(sum(case when s.status='completed' then {salesnet.NET_SALE} end),0) gross,
               coalesce(sum(case when s.status='returned'  then {salesnet.NET_SALE} end),0) returns,
               coalesce(sum({salesnet.SIGN} * {salesnet.NET_SALE}),0) net,
-              coalesce(sum({salesnet.SIGN} * s.tax),0) tax,
               {salesnet.GROUP_PROFIT} profit,
               count(*) filter (where {salesnet.COUNTED}) counted
             from sales s cross join lateral {salesnet.SALE_MONEY} where s.org_id=$1""", self.org)
@@ -192,16 +187,15 @@ class EngineCase(SyncCase):
 
 
 class TheStoresBooksAndIdraksAgree(EngineCase):
-    async def test_gross_net_returns_and_tax_all_match_the_source(self):
+    async def test_gross_net_and_returns_all_match_the_source(self):
         want, got = expected(), await self.money()
         self.assertEqual(got['gross'], want['gross'], 'gross revenue')
         self.assertEqual(got['returns'], want['returns'], 'returns')
         self.assertEqual(got['net'], want['net'], 'net revenue')
-        self.assertEqual(got['tax'], want['tax'], 'tax, net of returns')
 
     async def test_the_figures_are_the_ones_production_was_reconciled_against(self):
-        self.assertEqual(expected(), {'gross': Decimal('181.876'), 'returns': Decimal('22.220'),
-                                      'net': Decimal('159.656'), 'tax': Decimal('27.100')})
+        self.assertEqual(expected(), {'gross': Decimal('210.976'), 'returns': Decimal('24.220'),
+                                      'net': Decimal('186.756')})
 
     async def test_every_order_the_store_never_took_money_for_is_absent(self):
         booked = {r['invoice_number'] for r in await self.pool.fetch(
@@ -224,36 +218,36 @@ class TheStoresBooksAndIdraksAgree(EngineCase):
 class ARefundSubtracts(EngineCase):
     async def test_a_refund_with_lines_is_subtracted_not_added(self):
         row = await self.pool.fetchrow(
-            "select subtotal, tax, total, status from sales where org_id=$1 and invoice_number='21-R37'",
+            "select subtotal, total, status from sales where org_id=$1 and invoice_number='21-R37'",
             self.org)
         self.assertEqual(row['status'], 'returned')
-        self.assertEqual((row['subtotal'], row['tax'], row['total']),
-                         (Decimal('12.500'), Decimal('2.000'), Decimal('14.500')))
+        self.assertEqual((row['subtotal'], row['total']),
+                         (Decimal('12.500'), Decimal('14.500')))
         contribution = await self.pool.fetchval(
             f"""select {salesnet.SIGN} * {salesnet.NET_SALE} from sales s
                  where s.org_id=$1 and s.invoice_number='21-R37'""", self.org)
-        self.assertEqual(contribution, Decimal('-12.500'))
+        self.assertEqual(contribution, Decimal('-14.500'))
 
     async def test_a_fully_refunded_order_is_a_sale_and_a_refund_netting_to_the_source(self):
         rows = {r['invoice_number']: r for r in await self.pool.fetch(
-            """select invoice_number, status, subtotal, tax, total from sales
+            """select invoice_number, status, subtotal, total from sales
                 where org_id=$1 and invoice_number in ('32','32-R33')""", self.org)}
         self.assertEqual(rows['32']['status'], 'completed')
-        self.assertEqual((rows['32']['subtotal'], rows['32']['tax']),
-                         (Decimal('4.500'), Decimal('0.720')))
+        self.assertEqual((rows['32']['subtotal'], rows['32']['total']),
+                         (Decimal('4.500'), Decimal('5.220')))
         self.assertEqual(rows['32-R33']['status'], 'returned')
         self.assertEqual(rows['32-R33']['subtotal'], Decimal('5.220'))
         net = await self.pool.fetchval(
             f"""select coalesce(sum({salesnet.SIGN} * {salesnet.NET_SALE}),0) from sales s
                  where s.org_id=$1 and s.invoice_number in ('32','32-R33')""", self.org)
-        self.assertEqual(net, Decimal('-0.720'))
+        self.assertEqual(net, Decimal('0.000'))
 
     async def test_an_amount_only_refund_subtracts_its_amount_and_nothing_else(self):
         sale = await self.pool.fetchrow(
-            """select id, subtotal, discount, tax, total, sold_at from sales
+            """select id, subtotal, discount, total, sold_at from sales
                 where org_id=$1 and invoice_number='23-R35'""", self.org)
-        self.assertEqual((sale['subtotal'], sale['discount'], sale['tax'], sale['total']),
-                         (Decimal('4.500'), Decimal('0.000'), Decimal('0.000'), Decimal('4.500')))
+        self.assertEqual((sale['subtotal'], sale['discount'], sale['total']),
+                         (Decimal('4.500'), Decimal('0.000'), Decimal('4.500')))
         self.assertEqual(sale['sold_at'].isoformat(), '2026-12-22T13:23:36+00:00')
         self.assertEqual(await self.pool.fetchval(
             'select count(*) from sale_items where sale_id=$1', sale['id']), 0)

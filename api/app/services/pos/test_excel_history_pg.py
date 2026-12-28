@@ -29,9 +29,9 @@ class ExcelHistoryCase(ConnectPostgresCase):
                returning id""", self.org)
         self.excel_sale = uuid.uuid4()
         await self.pool.execute(
-            """insert into sales(id,org_id,branch_id,invoice_number,sold_at,subtotal,discount,tax,total,
+            """insert into sales(id,org_id,branch_id,invoice_number,sold_at,subtotal,discount,total,
                                  payment_method,status)
-               values($1,$2,$3,'2-1008',$4,100,10,5,95,'cash','completed')""",
+               values($1,$2,$3,'2-1008',$4,100,10,95,'cash','completed')""",
             self.excel_sale, self.org, self.branch, SOLD_AT)
         await self.pool.execute(
             """insert into sale_items(id,org_id,sale_id,product_id,quantity,unit_price,unit_cost,discount,line_total)
@@ -61,7 +61,7 @@ class ExcelHistoryCase(ConnectPostgresCase):
 
     async def excel_row(self) -> dict:
         return dict(await self.pool.fetchrow(
-            """select invoice_number, subtotal, discount, tax, total, status, pos_connection_id, sold_at
+            """select invoice_number, subtotal, discount, total, status, pos_connection_id, sold_at
                from sales where id=$1""", self.excel_sale))
 
     async def excel_items(self) -> list[dict]:

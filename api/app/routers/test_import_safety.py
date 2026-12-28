@@ -31,21 +31,23 @@ class Answering(FakeConn):
     async def fetchrow(self, sql, *args):
         if "for update nowait" in sql:
             return {"imported_at": None, "reverted_at": None} if self._locked else None
-        if "u.content_hash = $2" in sql:
-            return self._twin
         return None
 
     async def fetch(self, sql, *args):
+        if "u.content_hash = $2" in sql:
+            return [self._twin] if self._twin else []
         if "from sales where org_id" in sql and "invoice_number = any" in sql:
-            return [{"invoice_number": i, "d": d, "branch_id": b} for i, d, b in self._sales]
+            return [{"invoice_number": i, "d": d, "branch_id": b, "status": "completed", "subtotal": Decimal(paid),
+                     "total": Decimal(paid), "connected": False} for i, d, b, paid in self._sales]
         if "from customers" in sql and "phone is not null" in sql:
             return self._customers
         return []
 
-    async def execute(self, sql, *args):
-        if "pg_advisory_xact_lock" in sql:
+    async def fetchval(self, sql, *args):
+        if "advisory_xact_lock" in sql:
             self.advisory.append(args[0])
-        return await super().execute(sql, *args)
+            return True
+        return await super().fetchval(sql, *args)
 
 
 async def run_import(conn, rows=ROWS, headers=H, fields=F, entity="sales", changes=(), content=True):
@@ -112,7 +114,6 @@ class BeforeTheMigration(unittest.IsolatedAsyncioTestCase):
         conn = Answering()
         res = await run_import(conn, content=False)
         self.assertEqual(res["imported"]["sales"], 2)
-        self.assertEqual(conn.advisory, [])
 
     def test_the_run_is_read_through_to_jsonb_so_one_statement_fits_both_schemas(self):
         import inspect
@@ -122,22 +123,27 @@ class BeforeTheMigration(unittest.IsolatedAsyncioTestCase):
 
 class TheSameFileTwice(unittest.IsolatedAsyncioTestCase):
 
-    async def test_a_file_already_imported_is_refused_and_writes_nothing(self):
-        twin = {"file_name": "sales-january.xlsx", "imported_at": dt.datetime(2026, 2, 1)}
+    async def test_a_list_already_imported_adds_nothing_and_is_not_an_error(self):
+        headers, fields = ["Item", "Price"], {"Item": "product", "Price": "unit_price"}
+        twin = {"file_name": "items.xlsx", "imported_at": dt.datetime(2026, 2, 1), "mapping": mapping_of(fields, "products")}
         conn = Answering(twin=twin)
-        with self.assertRaises(HTTPException) as cm:
-            await run_import(conn)
-        self.assertEqual(cm.exception.status_code, 409)
-        self.assertEqual(cm.exception.detail["code"], "duplicate_file")
-        self.assertIn("sales-january.xlsx", cm.exception.detail["en"])
+        res = await run_import(conn, rows=[["Rice", "2.500"]], headers=headers, fields=fields, entity="products")
+        self.assertEqual((res["ok"], res["imported"]["already_imported"], res["skipped"]["count"]), (True, 1, 0))
+        self.assertEqual(res["imported"]["same_as"], {"file_name": "items.xlsx", "imported_at": "2026-02-01"})
         self.assertEqual(conn.copies, {})
 
-    async def test_the_check_is_serialised_per_organization_and_content(self):
+    async def test_the_same_list_with_a_column_read_differently_is_read(self):
+        headers, fields = ["Item", "Price"], {"Item": "product", "Price": "unit_price"}
+        twin = {"file_name": "items.xlsx", "imported_at": dt.datetime(2026, 2, 1), "mapping": mapping_of({"Item": "product", "Price": "cost"}, "products")}
+        conn = Answering(twin=twin)
+        res = await run_import(conn, rows=[["Rice", "2.500"]], headers=headers, fields=fields, entity="products")
+        self.assertNotIn("same_as", res["imported"])
+        self.assertEqual(res["imported"]["products_created"], 1)
+
+    async def test_one_import_at_a_time_for_each_business(self):
         conn = Answering()
         await run_import(conn)
-        self.assertEqual(len(conn.advisory), 1)
-        self.assertTrue(conn.advisory[0].startswith(f"{CTX.org_id}:"))
-        self.assertIn(uploads.content_hash(H, ROWS), conn.advisory[0])
+        self.assertEqual(conn.advisory, [f"{CTX.org_id}:imports"])
 
     async def test_a_second_request_mid_import_is_refused_without_writing(self):
         class Busy(Answering):
@@ -166,18 +172,26 @@ class PartialOverlap(unittest.IsolatedAsyncioTestCase):
     async def _apply(self, sales):
         return await run_import(Answering(sales=sales), rows=self.R1, headers=self.H1, fields=self.F1)
 
-    async def test_an_invoice_already_in_the_data_is_skipped_with_its_reason(self):
-        res = await self._apply([("1", dt.date(2026, 1, 5), None)])
-        self.assertEqual(res["imported"]["sales"], 1)
-        self.assertEqual(res["imported"]["already_imported"], 1)
-        self.assertIn("already in your data", res["skipped"]["sample"][0]["reason"])
+    async def test_an_invoice_already_in_the_data_is_passed_over_quietly(self):
+        res = await self._apply([("1", dt.date(2026, 1, 5), None, "2.500")])
+        self.assertEqual((res["imported"]["sales"], res["imported"]["already_imported"], res["skipped"]["count"]), (1, 1, 0))
+
+    async def test_an_invoice_with_another_amount_is_left_as_it_was_and_named(self):
+        res = await self._apply([("1", dt.date(2026, 1, 5), None, "9.000")])
+        self.assertEqual((res["imported"]["sales"], res["imported"]["changed_invoices"], res["skipped"]["count"]), (1, 1, 1))
+        self.assertIn("9.000", res["skipped"]["sample"][0]["reason"])
+        self.assertIn("2.500", res["skipped"]["sample"][0]["reason_ar"])
+
+    async def test_a_file_with_no_branch_knows_an_invoice_saved_under_one(self):
+        res = await self._apply([("1", dt.date(2026, 1, 5), uuid.uuid4(), "2.500")])
+        self.assertEqual((res["imported"]["sales"], res["imported"]["already_imported"]), (1, 1))
 
     async def test_the_same_number_on_another_day_still_imports(self):
-        res = await self._apply([("1", dt.date(2025, 12, 5), None)])
+        res = await self._apply([("1", dt.date(2025, 12, 5), None, "2.500")])
         self.assertEqual(res["imported"]["sales"], 2)
 
     async def test_the_same_number_at_another_branch_still_imports(self):
-        res = await self._apply([("1", dt.date(2026, 1, 5), uuid.uuid4())])
+        res = await self._apply([("1", dt.date(2026, 1, 5), uuid.uuid4(), "7.750")])
         self.assertEqual(res["imported"]["sales"], 2)
 
 

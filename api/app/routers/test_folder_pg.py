@@ -12,7 +12,7 @@ DAY = """رقم الفاتورة,التاريخ,الصنف,الكمية,سعر �
 502,2026-05-01,بندورة,4,0.65,2.60,فيزا
 """
 SEEN = {"number": "A-77", "date": "2026-05-02", "time": "14:30", "returned": False, "payment": "cash", "customer_name": None, "customer_phone": None, "cashier": "Lina",
-        "items": [{"name": "بندورة", "code": None, "quantity": 2, "price": 1.16, "discount": None}], "discount": None, "tax": 0.32, "tax_included": True, "total": 2.32}
+        "items": [{"name": "بندورة", "code": None, "quantity": 2, "price": 1.16, "discount": None}], "discount": None, "added": 0.32, "total": 2.32}
 
 
 class Folder(Members):
@@ -76,10 +76,10 @@ class Tables(Folder):
         s = (await self.sales())["INV-9"]
         self.assertEqual((s["total"], s["sold_at"]), (D("8.950"), dt.datetime(2026, 5, 1, 18, tzinfo=dt.timezone.utc)))
 
-    async def test_tax_already_in_the_price_is_not_added_again(self):
+    async def test_an_amount_already_in_the_price_is_not_added_again(self):
         await self.send(self.file("t.csv", "invoice,date,item,qty,price,tax,total\n1,2026-05-01,Honey,1,11.6,1.6,11.6\n2,2026-05-01,Honey,2,11.6,3.2,23.2\n"))
         s = await self.sales()
-        self.assertEqual((s["1"]["total"], s["1"]["tax"], s["2"]["total"]), (D("11.600"), D("1.600"), D("23.200")))
+        self.assertEqual((s["1"]["total"], s["2"]["total"]), (D("11.600"), D("23.200")))
 
     async def test_an_invoice_that_cannot_be_read_is_named_and_the_rest_is_saved(self):
         out = await self.send(self.file("day.csv", DAY + "505,2090-05-01,بندورة,1,0.65,0.65,كاش\n"))
@@ -113,7 +113,7 @@ class Documents(Folder):
         with self.seeing(SEEN):
             self.assertEqual((await self.send(self.file("77.pdf", self.PDF)))[0]["status"], "read")
         s = (await self.sales())["A-77"]
-        self.assertEqual((s["total"], s["tax"], s["sold_at"], await self.stock()), (D("2.320"), D("0.320"), dt.datetime(2026, 5, 2, 11, 30, tzinfo=dt.timezone.utc), 8))
+        self.assertEqual((s["total"], s["sold_at"], await self.stock()), (D("2.320"), dt.datetime(2026, 5, 2, 11, 30, tzinfo=dt.timezone.utc), 8))
         with self.seeing({**SEEN, "number": "A-78", "total": 9}):
             out = await self.send(self.file("78.pdf", self.PDF))
         self.assertEqual((out[0]["status"], out[0]["problems"][0]["number"]), ("problem", "A-78"))
@@ -208,8 +208,7 @@ class Imports(Folder):
 
     async def test_a_file_that_needs_an_answer_waits_with_a_link_and_adds_nothing(self):
         self.who = self.manager
-        rows = self.history(40)
-        upload = await self.bring("h.csv", rows + rows.splitlines()[-1] + "\n")
+        upload = await self.bring("h.csv", self.history(40) + "H41,2026-04-20,Honey,1,2000,2000,cash\n")
         self.assertEqual((await self.finish(upload))[-1], "problem")
         st = await self.shown()
         self.assertEqual((await self.sales(), st["problem_count"]), ({}, 1))
@@ -219,6 +218,35 @@ class Imports(Folder):
         self.assertEqual((await self.ask("POST", f"/data/runs/{run}/apply", self.manager)).status_code, 200)
         self.assertEqual({s["branch_id"] for s in (await self.sales()).values()}, {self.branch})
         self.assertEqual((await self.shown())["problem_count"], 0)
+
+    async def test_an_amount_that_says_it_is_in_fils_does_not_hold_the_file(self):
+        self.who = self.manager
+        upload = await self.bring("h.csv", self.history(40) + "H41,2026-04-20,Honey,1,2000 فلس,2000 فلس,cash\n")
+        self.assertEqual(await self.finish(upload), ["more", "read"])
+        self.assertEqual(((await self.sales())["H41"]["total"], len(await self.sales())), (D("2.000"), 41))
+
+    async def test_a_line_written_twice_does_not_hold_the_file(self):
+        self.who = self.manager
+        rows = self.history(40)
+        self.assertEqual(await self.finish(await self.bring("h.csv", rows + rows.splitlines()[-1] + "\n")), ["more", "read"])
+        self.assertEqual((len(await self.sales()), (await self.shown())["problem_count"]), (40, 0))
+
+    async def test_a_purchases_file_with_the_columns_of_sales_is_known_by_its_name(self):
+        self.who = self.manager
+        text = "invoice,date,item,qty,price,total\n" + "".join(f"P{n},2026-04-{n:02d},Honey,5,1,5\n" for n in range(1, 21))
+        held = lambda: self.pool.fetchval("select count(*) from purchases where org_id=$1", self.shop)
+        self.assertEqual((await self.send(self.file("4_purchases.csv", text), who=self.manager))[0]["status"], "import")
+        self.who = self.manager
+        for name in ("4_purchases.csv", "مشتريات نسخة.csv"):
+            self.assertEqual((await self.finish(await self.bring(name, text)))[-1], "read", name)
+            self.assertEqual((await held(), await self.sales()), (20, {}))
+
+    async def test_a_folder_of_repeats_ends_with_nothing_to_look_at(self):
+        self.who = self.manager
+        for name, first, rows in (("april.csv", 1, 30), ("april (1).csv", 1, 30), ("april-may.csv", 11, 40), ("whole year.csv", 1, 60)):
+            self.assertEqual((await self.finish(await self.bring(name, self.history(rows, first))))[-1], "read", name)
+        st = await self.shown()
+        self.assertEqual((len(await self.sales()), st["read"], st["problem_count"], st["invoices"]), (60, 4, 0, 60))
 
     async def test_an_import_cut_short_is_offered_again_and_given_up_after_three_tries(self):
         self.who = self.manager

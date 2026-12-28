@@ -3,7 +3,7 @@ import type { Role } from "@/components/app/session";
 type OrgBranch = { id: string; name: string; name_ar: string | null; city: string | null; area: string | null; opened_at: string | null };
 export type OrgFull = {
   id: string; name: string; name_ar: string | null; slug: string; industry: string; city: string | null; country: string; currency: string; locale: string;
-  plan: string; tax_number: string | null; 
+  plan: string;
   is_demo: boolean; created_at: string; monthly_rent: number | null;
   branches: OrgBranch[]; role: Role;
   usage: { uploads_30d: number; rows_30d: number; ai_calls_30d: number; members: number };
@@ -41,8 +41,8 @@ export const PLANS = [
     v: "business", en: "Business", ar: "الأعمال", price: 99,
     blurbEn: "For multi-branch shops and pharmacies with compliance needs.", blurbAr: "للمحلات متعددة الفروع والصيدليات اللي عندها متطلبات امتثال.",
     limits: { branches: 10, rows_30d: 250000, members: 25, ai_calls_30d: 10000 as number | null },
-    featuresEn: ["Up to 10 branches", "E-invoice readiness checks", "API access", "Priority support in Arabic & English"],
-    featuresAr: ["لحد 10 فروع", "فحص جاهزية الفوترة الإلكترونية", "وصول للـ API", "دعم بأولوية بالعربي والإنجليزي"],
+    featuresEn: ["Up to 10 branches", "Invoice number checks", "API access", "Priority support in Arabic & English"],
+    featuresAr: ["لحد 10 فروع", "فحص أرقام الفواتير", "وصول للـ API", "دعم بأولوية بالعربي والإنجليزي"],
   },
 ] as const;
 export type PlanKey = (typeof PLANS)[number]["v"];

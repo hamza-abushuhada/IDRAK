@@ -432,20 +432,19 @@ async def to_sale(org_id, user_id, order_id, branch_id, payment: str) -> str:
             raise Refused("Accept the order first.", "اقبل الطلب بالأول.")
         if not await c.fetchval("select 1 from branches where id=$1 and org_id=$2", branch_id, org_id):
             raise Refused("Choose the branch.", "اختار الفرع.")
-        items = await c.fetch("""select i.product_id, i.quantity, i.unit_price, p.cost, p.tax_rate from whatsapp_order_items i
+        items = await c.fetch("""select i.product_id, i.quantity, i.unit_price, p.cost from whatsapp_order_items i
                                  left join products p on p.id=i.product_id and p.org_id=i.org_id where i.order_id=$1 order by i.position""", order_id)
         if not items or any(i["product_id"] is None or i["unit_price"] is None for i in items):
             raise Refused("Every line needs a product and a price first.", "كل سطر لازمه صنف وسعر بالأول.")
         fils = Decimal("0.001")
         lines = [(i, (i["quantity"] * i["unit_price"]).quantize(fils)) for i in items]
         total = sum((v for _, v in lines), Decimal(0))
-        tax = sum((v * (i["tax_rate"] or 0) / (100 + (i["tax_rate"] or 0)) for i, v in lines), Decimal(0)).quantize(fils)
         sale = uuid.uuid4()
         now = dt.datetime.now(dt.timezone.utc)
         await c.execute(
-            """insert into sales(id,org_id,branch_id,customer_id,invoice_number,sold_at,subtotal,discount,tax,total,payment_method,status,channel)
-               values($1,$2,$3,$4,$5,$6,$7,0,$8,$7,$9,'completed','whatsapp')""",
-            sale, org_id, branch_id, o["customer_id"], f"WA-{now:%y%m%d}-{str(order_id)[:4].upper()}", now, total, tax, payment)
+            """insert into sales(id,org_id,branch_id,customer_id,invoice_number,sold_at,subtotal,discount,total,payment_method,status,channel)
+               values($1,$2,$3,$4,$5,$6,$7,0,$7,$8,'completed','whatsapp')""",
+            sale, org_id, branch_id, o["customer_id"], f"WA-{now:%y%m%d}-{str(order_id)[:4].upper()}", now, total, payment)
         await c.executemany(
             "insert into sale_items(org_id,sale_id,product_id,quantity,unit_price,unit_cost,line_total,cost_known) values($1,$2,$3,$4,$5,$6,$7,$8)",
             [(org_id, sale, i["product_id"], i["quantity"], i["unit_price"], i["cost"] or Decimal(0), v, bool(i["cost"])) for i, v in lines])

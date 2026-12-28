@@ -74,7 +74,6 @@ class OrgIn(BaseModel):
     industry: str = "minimarket"
     city: str | None = "Amman"
     locale: str = "ar"
-    tax_number: str | None = None
     branches: list[BranchIn] = []
 
 
@@ -82,8 +81,8 @@ class OrgIn(BaseModel):
 async def create_org(o: OrgIn, user: User = Depends(current_user)):
     slug = re.sub(r"[^a-z0-9]+", "-", o.name.lower()).strip("-")[:40] + "-" + secrets.token_hex(2)
     async with db.transaction() as c:
-        org_id = await c.fetchval("""insert into organizations(name,name_ar,slug,industry,city,locale,tax_number,onboarding_completed,plan)
-                                     values($1,$2,$3,$4,$5,$6,$7,true,'growth') returning id""", o.name, o.name_ar, slug, o.industry, o.city, o.locale, o.tax_number)
+        org_id = await c.fetchval("""insert into organizations(name,name_ar,slug,industry,city,locale,onboarding_completed,plan)
+                                     values($1,$2,$3,$4,$5,$6,true,'growth') returning id""", o.name, o.name_ar, slug, o.industry, o.city, o.locale)
         await c.execute("insert into memberships(org_id,user_id,role) values($1,$2,'owner')", org_id, user.id)
         for b in o.branches or [BranchIn(name="Main branch", name_ar="الفرع الرئيسي", city=o.city)]:
             await c.execute("insert into branches(org_id,name,name_ar,city,area) values($1,$2,$3,$4,$5)", org_id, b.name, b.name_ar, b.city or o.city, b.area)
@@ -125,7 +124,6 @@ class OrgPatch(BaseModel):
     name_ar: str | None = None
     industry: str | None = None
     city: str | None = None
-    tax_number: str | None = None
     locale: str | None = None
     plan: str | None = None
 

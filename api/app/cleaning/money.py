@@ -121,7 +121,7 @@ def _detect_all(cols: dict[str, list[float | None]], products: list[str | None] 
         r = ref.get(f, {}).get(k) if k else None
         return _by_ref(v, r) if r else _by_median(v, med[f])
 
-    for f in ("unit_price", "cost", "carton_price", "discount", "tax"):
+    for f in ("unit_price", "cost", "carton_price", "discount"):
         if f not in cols:
             continue
         for ri in range(n):

@@ -36,10 +36,16 @@ const IMPORT_LABELS: Record<string, [string, string]> = {
   payment_other: ["sales with no payment method", "بيعة بدون طريقة دفع"],
   cost_estimated: ["lines using the product's saved cost", "سطر انحسب بكلفة الصنف المسجّلة"],
   cost_unreadable: ["costs that couldn't be read", "كلفة ما انقرأت"],
-  already_imported: ["rows already in your data", "صف موجود عندك من قبل"],
+  already_imported: ["already in your data, not added again", "موجود عندك من قبل وما تكرر"],
+  changed_invoices: ["already in your data with a different amount", "موجود عندك بمبلغ مختلف"],
+  unnumbered: ["receipts with no number, added anyway", "فاتورة بدون رقم، وانضافت"],
   identity_conflicts: ["products to check", "صنف بدّه مراجعة"],
   customer_conflicts: ["customers to check", "زبون بدّه مراجعة"],
 };
+
+const ADDS = ["sales", "purchases", "customers", "customers_updated", "products_created", "products_updated", "stock_levels"];
+const nothingNew = (imported?: Record<string, unknown>, returns = 0) =>
+  !!imported?.already_imported && !returns && !imported.changed_invoices && ADDS.every((k) => !imported[k]);
 
 export default function RunPage() {
   const { id } = useParams<{ id: string }>();
@@ -52,7 +58,7 @@ export default function RunPage() {
   const [tab, setTab] = useState<"fixes" | "merges" | "grid" | "review">("fixes");
   const [busy, setBusy] = useState<string | null>(null);
   const [askUndo, setAskUndo] = useState(false);
-  const [result, setResult] = useState<{ imported: Record<string, number | string[]>; learned_rules: number; skipped?: { count: number; sample: { row: number | null; reason: string; reason_ar: string; data: Record<string, string> }[] }; branches_created?: string[]; tax?: { receipts: number; value: number; unread: number; unread_sample: string[]; missing?: number; missing_sample?: string[] }; returns?: { lines: number; invoices: number; value: number; imported?: boolean } } | null>(null);
+  const [result, setResult] = useState<{ imported: Record<string, number | string[]>; learned_rules: number; skipped?: { count: number; sample: { row: number | null; reason: string; reason_ar: string; data: Record<string, string> }[] }; branches_created?: string[]; returns?: { lines: number; invoices: number; value: number; imported?: boolean } } | null>(null);
   const r = run.data;
   const refresh = () => qc.invalidateQueries({ predicate: (q) => String(q.queryKey[1] || "").includes(`/data/runs/${id}`) });
 
@@ -72,14 +78,20 @@ export default function RunPage() {
   async function apply() {
     setBusy("apply");
     try {
-      const res = await api<{ imported: Record<string, number | string[]>; learned_rules: number; skipped?: { count: number; sample: { row: number | null; reason: string; reason_ar: string; data: Record<string, string> }[] } }>(`/data/runs/${id}/apply`, { method: "POST" });
+      const res = await api<{ imported: Record<string, number | string[]>; learned_rules: number; skipped?: { count: number; sample: { row: number | null; reason: string; reason_ar: string; data: Record<string, string> }[] }; returns?: { lines: number; invoices: number; value: number } }>(`/data/runs/${id}/apply`, { method: "POST" });
       setResult(res);
       refresh();
       qc.invalidateQueries();
       const sk = res.skipped?.count || 0;
+      const again = Number(res.imported.already_imported) || 0;
+      if (!sk && nothingNew(res.imported, res.returns?.invoices)) {
+        toast(tx("Nothing new in this file", "ما في إشي جديد بهالملف"), tx("Everything in it was already in your data, so nothing was added twice.", "كل اللي فيه موجود عندك من قبل، فما انضاف إشي مرتين."), "info");
+        return;
+      }
       toast(tx("Clean data imported", "تم استيراد البيانات النظيفة"),
         sk ? tx(`${sk} rows were left out. Download the list to fix them`,
                 `انتخطّى ${sk} صفّ — نزّل القائمة وصلحها وارفعها مرة ثانية`)
+           : again ? tx(`The new part was added. ${again.toLocaleString()} were already in and were not repeated`, `انضاف الجديد، و${again.toLocaleString()} كانوا موجودين من قبل وما تكرروا`)
            : tx(`Idrak learned ${res.learned_rules} new rules`, `إدراك تعلّم ${res.learned_rules} قاعدة جديدة`));
     } catch (e) {
       toast(tx("Import failed", "فشل الاستيراد"), (e as Error).message, "error");
@@ -108,6 +120,7 @@ export default function RunPage() {
   const fixes = r?.stats.issues.filter((i) => i.kind === "fix") || [];
   const flags = r?.stats.issues.filter((i) => i.kind === "flag") || [];
   const imported = !!r?.imported_at && !r?.reverted_at;
+  const repeat = imported && nothingNew(result?.imported ?? r?.stats.import, result?.returns?.invoices ?? r?.stats.returns?.invoices);
   const added = ["sales", "customers", "products_created", "purchases"].flatMap((k) => {
     const n = Number(r?.stats.import?.[k]) || 0;
     return n ? [`${n.toLocaleString()} ${tx(IMPORT_LABELS[k][0], IMPORT_LABELS[k][1])}`] : [];
@@ -184,7 +197,7 @@ export default function RunPage() {
         </div>
         {(result || (imported && r?.stats.import)) && (
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-line bg-olive-soft/60 px-6 py-3 text-[13.5px] text-olive">
-            <span className="font-medium"><Check size={15} className="me-1 inline" />{tx("Imported into your workspace", "انضافت لمساحة شغلك")}</span>
+            <span className="font-medium"><Check size={15} className="me-1 inline" />{repeat ? tx("Read, nothing new in it", "انقرأ، وما فيه إشي جديد") : tx("Imported into your workspace", "انضافت لمساحة شغلك")}</span>
             {Object.entries(result?.imported || r?.stats.import || {}).map(([k, v]) => {
               const n = Array.isArray(v) ? v.length : typeof v === "number" ? v : 0;
               if (!n) return null;
@@ -231,40 +244,12 @@ export default function RunPage() {
             </div>
           );
         })()}
-        {(() => {
-          const tax = result?.tax ?? r?.stats.tax;
-          if (!imported || !tax || !(tax.receipts || tax.unread || tax.missing)) return null;
-          const warn = Boolean(tax.unread || tax.missing);
-          return (
-            <div className={`border-t px-6 py-3 text-[13.5px] text-ink ${warn ? "border-saffron/40 bg-saffron/10" : "border-sky/30 bg-sky/10"}`}>
-              <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
-                {warn ? <AlertTriangle size={15} className="mt-0.5 text-saffron" /> : <Check size={15} className="mt-0.5 text-sky" />}
-                <div className="min-w-0">
-                  {tax.receipts > 0 && (
-                    <p className="font-medium">
-                      {tx(`Sales tax read on ${tax.receipts} receipts (${tax.value.toFixed(3)} JD). It is kept out of your sales and profit.`,
-                          `انقرأت ضريبة المبيعات بـ ${tax.receipts} فاتورة (${tax.value.toFixed(3)} د.أ). ما بتنحسب من مبيعاتك ولا من ربحك.`)}
-                    </p>
-                  )}
-                  {tax.unread > 0 && (
-                    <p className="font-medium">
-                      {tx(`On ${tax.unread} receipts we couldn't tell whether the tax is inside the price, so it was left out and their sales may read too high:`,
-                          `بـ ${tax.unread} فاتورة ما قدرنا نعرف إذا الضريبة جوّا السعر، فما انحسبت وممكن مبيعاتهم تطلع أعلى من الواقع:`)}{" "}
-                      <bdi className="num font-normal">{tax.unread_sample.join(", ")}</bdi>
-                    </p>
-                  )}
-                  {(tax.missing ?? 0) > 0 && (
-                    <p className="font-medium">
-                      {tx(`${tax.missing} receipts have no tax we can read in the file, so they were counted as having no tax. If they were taxed, their sales read too high:`,
-                          `${tax.missing} فاتورة ما إلها ضريبة مقروءة بالملف، فانحسبت بدون ضريبة. إذا كان عليها ضريبة، مبيعاتها طالعة أعلى من الواقع:`)}{" "}
-                      <bdi className="num font-normal">{(tax.missing_sample ?? []).join(", ")}</bdi>
-                    </p>
-                  )}
-                </div>
-              </div>
-            </div>
-          );
-        })()}
+        {repeat && (
+          <p className="border-t border-sky/30 bg-sky/10 px-6 py-3 text-[13.5px] text-ink">
+            <Check size={15} className="me-1.5 inline text-sky" />
+            {tx("Everything in this file was already in your data, so nothing was added twice.", "كل اللي بهالملف موجود عندك من قبل، فما انضاف إشي مرتين.")}
+          </p>
+        )}
         {(() => {
           const created = result?.branches_created ?? r?.stats.branches_created ?? [];
           if (!created.length || !imported) return null;
@@ -373,8 +358,6 @@ export default function RunPage() {
                   ? tx("Each one will be added as a new branch. If it's a spelling mistake, correct it in the before/after grid.", "كل واحد رح ينضاف كفرع جديد. إذا كان غلط إملائي، صلّحه من جدول قبل/بعد.")
                   : f.key === "unknown_product"
                   ? tx("Each one will be added as a new product. If it's a spelling mistake, correct it in the before/after grid.", "كل واحد رح ينضاف كصنف جديد. إذا كان غلط إملائي، صلّحه من جدول قبل/بعد.")
-                  : f.key === "missing_tax"
-                  ? tx("Left empty, they count as having no tax. Type the tax in the before/after grid, or 0 if there was none.", "إذا ضلّت فاضية بتنحسب بلا ضريبة. اكتب الضريبة بجدول قبل/بعد، أو 0 إذا ما كان في.")
                   : tx("Idrak won't guess these. Fix them in the before/after grid or at the source.", "إدراك ما بيخمّن هدول. صلّحهم من جدول قبل/بعد أو من المصدر.")}</p>
                 <div className="mt-3 flex flex-wrap gap-1.5">{f.examples.map((e, k) => <span key={k} className="rounded bg-saffron-soft px-1.5 py-0.5 font-mono text-[12px] text-[#8a5d0e]">{e.column}: {e.before || "∅"}</span>)}</div>
               </Card>
