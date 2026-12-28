@@ -28,6 +28,7 @@ class Job:
     stats: dict
     taxed: dict = field(default_factory=no_tax)
     returns: dict = field(default_factory=no_returns)
+    branch: Any = None
 
     def count(self, key: str) -> None:
         self.stats[key] = self.stats.get(key, 0) + 1

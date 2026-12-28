@@ -13,7 +13,8 @@ from .. import columns
 from .values import whole
 
 log = logging.getLogger(__name__)
-HIDDEN_KEYS = {ENTITY_KEY, SEC.SECTOR_KEY}
+FOLDER_BRANCH = "__folder_branch__"
+HIDDEN_KEYS = {ENTITY_KEY, SEC.SECTOR_KEY, FOLDER_BRANCH}
 _HASH_COLUMN: tuple[bool, float] | None = None
 _HASH_RECHECK = 60.0
 

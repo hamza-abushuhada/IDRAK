@@ -1,4 +1,5 @@
 import { base64, kindOf, shrink } from "@/components/attachments/attach";
+import { MAX_FILE_MB } from "@/lib/upload";
 
 type Permission = { mode: "read" };
 export type Folder = FileSystemDirectoryHandle & {
@@ -8,13 +9,14 @@ export type Folder = FileSystemDirectoryHandle & {
 };
 type Picker = { showDirectoryPicker?: (o: { id: string; mode: "read" }) => Promise<Folder> };
 
-export type Found = { name: string; size: number; modified: number; file: File };
+export type Found = { name: string; size: number; modified: number; file: File; large: boolean };
 export type Contents = { invoices: Found[]; databases: string[]; tooLarge: string[] };
 
 export const READ: Permission = { mode: "read" };
 export const MOST_BYTES = 2.9 * 1024 * 1024;
 const DEEPEST = 5;
 const READABLE = /\.(xlsx|xlsm|xls|csv|tsv|txt|xml|json|html?|pdf|jpe?g|png|webp)$/i;
+const TABLE = /\.(xlsx|xlsm|xls|csv|tsv|txt)$/i;
 const DATABASE = /\.(mdb|accdb|db|sqlite3?|mdf|bak|fdb|gdb|dbf)$/i;
 const HIDDEN = /^(\.|~\$|desktop\.ini$|thumbs\.db$)/i;
 
@@ -43,8 +45,9 @@ export async function look(folder: Folder, signal?: AbortSignal): Promise<Conten
       } else if (READABLE.test(name)) {
         const file = await (entry as FileSystemFileHandle).getFile().catch(() => null);
         if (!file?.size) continue;
-        if (file.size > MOST_BYTES && kindOf(file) !== "image") out.tooLarge.push(name);
-        else out.invoices.push({ name, size: file.size, modified: file.lastModified, file });
+        const large = file.size > MOST_BYTES && kindOf(file) !== "image";
+        if (large && (!TABLE.test(name) || file.size > MAX_FILE_MB * 1024 * 1024)) out.tooLarge.push(name);
+        else out.invoices.push({ name, size: file.size, modified: file.lastModified, file, large });
       }
     }
   };

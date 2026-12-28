@@ -24,6 +24,8 @@ from .incoming import Invoice
 MOST_ROWS = 20_000
 MOST_AI_ROWS = 250
 FILE_NUMBER, FILE_DATE = "__file_number__", "__file_date__"
+LISTS = ("products", "supplier_prices", "purchases", "customers")
+LIST_COLUMNS = {"phone", "stock", "supplier", "carton_price"}
 CLOSE = Decimal("0.05")
 PAYMENTS = ("cash", "card", "cliq", "wallet", "online")
 
@@ -73,6 +75,10 @@ class Unreadable(Exception):
         self.words = words
 
 
+class NotDaily(Unreadable):
+    """A table that belongs in the normal import: a long history, or not sales invoices at all."""
+
+
 class File:
     def __init__(self, name: str, data: bytes, modified: dt.datetime):
         self.name, self.data, self.modified = name, data, modified
@@ -99,13 +105,13 @@ async def read(ctx: Ctx, file: File) -> None:
     try:
         headers, rows, _ = await asyncio.to_thread(read_table, file.name, file.data, None, MOST_ROWS)
     except TooManyRows:
-        raise Unreadable(TOO_MANY) from None
+        raise NotDaily(TOO_MANY) from None
     except Exception:
         headers, rows = [], []
     if headers and rows and await _read_table(ctx, file, headers, rows):
         return
     if len(rows) > MOST_AI_ROWS:
-        raise Unreadable(UNCLEAR)
+        raise NotDaily(UNCLEAR)
     await _read_document(ctx, file)
 
 
@@ -128,12 +134,14 @@ async def _read_table(ctx: Ctx, file: File, headers: list[str], rows: list[list]
     mapping = await columns.read(ctx, headers, rows)
     fields = {h: (mapping.get(h) or {}).get("field") for h in headers}
     have = {f for f in fields.values() if f}
+    state = entity_state(headers, mapping)
     if not {"product", "quantity"} <= have or not have & {"unit_price", "total"}:
+        if state["entity"] in LISTS and not state["blocked"] and have & LIST_COLUMNS:
+            raise NotDaily(UNCLEAR)
         return False
     one = "invoice_number" not in have
-    state = entity_state(headers, mapping)
     if have & {"supplier", "carton_price", "stock"} or (not one and (state["blocked"] or state["entity"] != "sales")):
-        raise Unreadable(UNCLEAR)
+        raise NotDaily(UNCLEAR)
     if one:
         rows = _single(rows, {f: i for i, h in enumerate(headers) if (f := fields[h])})
         if rows is None:
@@ -149,7 +157,7 @@ async def _read_table(ctx: Ctx, file: File, headers: list[str], rows: list[list]
     known = await load_context(ctx.org_id)
     out = await asyncio.to_thread(engine.run, headers, rows, fields, known, entity="sales")
     if any(c["rule"] == "fils_detected" for c in out["changes"]):
-        raise Unreadable(FILS)
+        raise NotDaily(FILS)
     if out["contract"].get("violations"):
         raise Unreadable(UNCLEAR)
     changes = [{"row_index": c["row"], "column_name": c["column"], "new_value": c["new"], "rule": c["rule"], "status": "proposed",

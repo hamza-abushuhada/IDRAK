@@ -9,7 +9,10 @@ from pydantic import AwareDatetime, BaseModel, Field
 from .. import db
 from ..auth import Ctx, require
 from ..cleaning.arabic import clean_text
+from ..services.imports import apply as importing
 from ..services.pos import folder as F
+from ..services.pos import folder_import
+from . import data
 
 router = APIRouter(prefix="/integrations/folder", tags=["integrations"])
 MOST_BYTES = 3 * 1024 * 1024
@@ -29,6 +32,10 @@ class FileIn(BaseModel):
 
 class FilesIn(BaseModel):
     files: list[FileIn] = Field(min_length=1, max_length=1000)
+
+
+class ImportIn(FileIn):
+    upload_id: UUID
 
 
 class SentFileIn(FileIn):
@@ -72,7 +79,8 @@ async def state(conn: dict = Depends(watched)):
 
 @router.post("/{connection_id}/check")
 async def check(body: FilesIn, conn: dict = Depends(watched)):
-    return {"send": await F.to_send(_working(conn), [f.model_dump() for f in body.files])}
+    seen = [f.model_dump() for f in body.files]
+    return {"send": await F.to_send(_working(conn), seen), "older": await F.older(conn, seen), "unfinished": await folder_import.unfinished(conn)}
 
 
 @router.post("/{connection_id}/files")
@@ -94,3 +102,26 @@ async def files(body: SentFilesIn, conn: dict = Depends(watched), ctx: Ctx = Dep
 async def retry(conn: dict = Depends(watched)):
     await F.forget_problems(_working(conn))
     return {"ok": True}
+
+
+@router.post("/{connection_id}/all")
+async def read_everything(_: Ctx = Depends(require("manage_integrations")), conn: dict = Depends(watched)):
+    await F.read_everything(_working(conn))
+    return {"ok": True}
+
+
+@router.post("/{connection_id}/imports")
+async def begin_import(body: ImportIn, ctx: Ctx = Depends(require("clean_data")), conn: dict = Depends(watched)):
+    try:
+        await folder_import.begin(ctx, _working(conn), body.model_dump(), body.upload_id)
+    except LookupError:
+        raise HTTPException(404, "Upload not found") from None
+    return {"ok": True}
+
+
+@router.post("/{connection_id}/imports/{upload_id}")
+async def continue_import(upload_id: UUID, ctx: Ctx = Depends(require("clean_data")), conn: dict = Depends(watched)):
+    try:
+        return {"status": await folder_import.step(ctx, _working(conn), upload_id, data.clean, importing.apply_run)}
+    except LookupError:
+        raise HTTPException(404, "Upload not found") from None

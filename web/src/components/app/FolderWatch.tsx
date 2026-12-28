@@ -9,8 +9,9 @@ import { forgetFolder, savedFolders, type SavedFolder } from "@/lib/folder/saved
 import { watchFolder } from "@/lib/folder/watch";
 import { Button } from "@/components/ui";
 import { useFolders } from "./connect/useFolders";
+import { useSession } from "./session";
 
-const FRESH = /^\/(ws|insights|integrations|org)\b/;
+const FRESH = /^\/(ws|insights|integrations|org|data)\b/;
 
 async function stillLinked(folder: SavedFolder): Promise<boolean> {
   try {
@@ -23,6 +24,7 @@ async function stillLinked(folder: SavedFolder): Promise<boolean> {
 
 export default function FolderWatch({ orgId }: { orgId: string }) {
   const tx = useTx();
+  const manager = useSession().can("manager");
   const qc = useQueryClient();
   const { round, tell, again } = useFolders();
   const [asking, setAsking] = useState<SavedFolder[]>([]);
@@ -44,14 +46,14 @@ export default function FolderWatch({ orgId }: { orgId: string }) {
           tell(folder.id, { state: "allow" });
           continue;
         }
-        tell(folder.id, { state: "looking", left: 0, tooLarge: [] });
-        void navigator.locks.request(`idrak-folder-${folder.id}`, { signal }, () => watchFolder(folder, signal, (p) => tell(folder.id, p), arrived)).catch(() => {});
+        tell(folder.id, { state: "looking", left: 0, tooLarge: [], older: 0, needManager: [], refused: [] });
+        void navigator.locks.request(`idrak-folder-${folder.id}`, { signal }, () => watchFolder(folder, manager, signal, (p) => tell(folder.id, p), arrived)).catch(() => {});
       }
       if (!signal.aborted) setAsking(waiting);
     };
     void start().catch(() => {});
     return () => { stop.abort(); clearTimeout(fresh); };
-  }, [orgId, round, qc, tell]);
+  }, [orgId, round, manager, qc, tell]);
 
   async function allow() {
     for (const folder of asking) await folder.handle.requestPermission(READ).catch(() => {});
