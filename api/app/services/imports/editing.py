@@ -54,7 +54,7 @@ def _after_edit(stats: dict, row: int, column: str, old: str, before: list[dict]
 
 async def edit_cell(run_id: str, row: int, column: str, value: str, remember: bool, ctx: Ctx):
     r = await db.fetchrow("""select r.upload_id, r.imported_at, r.reverted_at, r.stats->>'entity' entity, r.stats->>'sector' sector,
-                                    u.columns, u.mapping
+                                    u.columns, u.mapping, u.created_at
                              from cleaning_runs r join uploads u on u.id=r.upload_id where r.id=$1 and r.org_id=$2""", run_id, ctx.org_id)
     if not r:
         raise HTTPException(404)
@@ -67,7 +67,7 @@ async def edit_cell(run_id: str, row: int, column: str, value: str, remember: bo
     old = d["raw_rows"][row][ci]
     old = "" if old is None else str(old)
     fields = {h: ((r["mapping"] or {}).get(h) or {}).get("field") for h in r["columns"]}
-    known = await load_context(ctx.org_id)
+    known = await load_context(ctx.org_id, r["created_at"])
 
     async def row_flags():
         cells = ["" if v is None else str(v) for v in d["raw_rows"][row]]
@@ -85,7 +85,7 @@ async def edit_cell(run_id: str, row: int, column: str, value: str, remember: bo
     kind = kind_of(field)
     if remember and kind in engine.CATEGORICAL and old:
         await db.execute("""insert into cleaning_rules(org_id,column_kind,match_value,replace_value,created_by) values($1,$2,$3,$4,$5)
-                            on conflict (org_id,column_kind,match_value) do update set replace_value=excluded.replace_value""", ctx.org_id, kind, old, value, ctx.user.id)
+                            on conflict (org_id,column_kind,match_value) do update set replace_value=excluded.replace_value, created_at=now()""", ctx.org_id, kind, old, value, ctx.user.id)
         learned = True
         also = rowcount(await db.execute("""update cleaning_changes set new_value=$3, rule='memory', status='approved'
                                              where run_id=$1 and column_name=$2 and old_value=$4 and row_index<>$5""",

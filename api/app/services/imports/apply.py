@@ -169,7 +169,10 @@ async def _learn(c, run: dict, changes: list[dict], ctx: Ctx) -> int:
                if kind(column) and old and new and match_key(old) != match_key(new)]
     if learned:
         await c.executemany("""insert into cleaning_rules(org_id,column_kind,match_value,replace_value,created_by) values($1,$2,$3,$4,$5)
-                               on conflict (org_id,column_kind,match_value) do update set times_applied = cleaning_rules.times_applied + 1""", learned)
+                               on conflict (org_id,column_kind,match_value) do update set times_applied = cleaning_rules.times_applied + 1,
+                                   replace_value = case when excluded.column_kind = 'branch' and not exists (
+                                       select 1 from branches b where b.org_id = excluded.org_id and cleaning_rules.replace_value in (b.name, b.name_ar))
+                                     then excluded.replace_value else cleaning_rules.replace_value end""", learned)
     used = {(kind(ch["column_name"]), match_key(ch["old_value"])) for ch in changes
             if ch["rule"] == "memory" and ch["status"] != "rejected" and ch["old_value"]}
     if used:

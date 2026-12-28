@@ -106,6 +106,7 @@ class Context:
     branches: list[dict] = field(default_factory=list)
     employees: list[dict] = field(default_factory=list)
     rules: dict = field(default_factory=dict)
+    just_taught: set = field(default_factory=set)  # rules made since this file arrived
 
 
 def _s(v) -> str:
@@ -558,9 +559,12 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
                                       "others": sorted(o for o in clashing if o != v and match_key(o) == match_key(v))[:5]})
             unknown: set[str] = set()
             new_branches: set[str] = set()
+            # A remembered name for a branch that is gone must not bring the branch back.
+            places = {place_key(k) for b in ctx.branches for k in b["keys"]} | {place_key(v) for v in counts} if kind == "branch" else set()
             for v in counts:
                 mk = match_key(v)
-                if (kind, mk) in ctx.rules:
+                if (kind, mk) in ctx.rules and (kind != "branch" or not ctx.rules[(kind, mk)] or (kind, mk) in ctx.just_taught
+                                                or place_key(ctx.rules[(kind, mk)]) in places):
                     mapping_v[v] = (ctx.rules[(kind, mk)], "memory", 1.0)
                     continue
                 if kind == "payment":
