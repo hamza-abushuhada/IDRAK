@@ -83,3 +83,42 @@ Every decision lists: problem, options, objections, decision, reason, expected g
 | One pass for the dashboard's money figures | Default 30 days: 380 to 140 ms. One year: 3,886 to 1,874 ms | Do. The Critic withdrew its objection |
 | Drawing each PDF once | The library's own page-count placeholder would shift the Arabic line | Rejected. Keep two passes, in a thread. One-page reports need only one pass |
 | Reading 25 rows out of a huge stored file | Unpacking the stored value probably costs the most | Try. Drop it if there is no gain |
+
+## Phase 3: reading (API and database)
+
+**Problem.** The first load of a long period is slow: dashboard for one year 3,783 ms, forecast 1,746 ms, customers report 1,044 ms, branches 437 to 490 ms on every open.
+
+| Item | Options | The Critic's objections | Decision and reason | Expected gain | Risk | Rollback |
+|---|---|---|---|---|---|---|
+| A1. Each sale line looks up its receipt's total one by one | (a) keep, (b) window over the receipt, (c) store the total | A filter on the lines at that level changes the total. Joining products there is slow with stale statistics | (b), over all lines of a receipt, grouped before products are joined. Reads of one product or one customer keep today's query. (c) needs a migration | Categories 3,032 to 1,408 ms, forecast query 2,195 to 929 ms (prototype) | Medium: every money figure passes here | Revert the commit |
+| A2. The dashboard reads the same lines three times for money and twice for products | (a) run together (today), (b) one pass each | Voids belong to the headline only. Counts must stay whole numbers. Lists must keep their order | (b) for both | 30 days 380 to 140 ms, one year 3,886 to 1,874 ms (prototype) | Medium | Revert the commit |
+| A3. Branches are worked out on every open | (a) keep, (b) the existing cache | Every write must be noticed by the cache on all servers | (b), once every write path is shown to be noticed | About 450 ms to a few ms on repeat opens | Low | Revert the commit |
+| A5. Text search index | (a) add, (b) leave | Needs a migration and slows writes | Not done. Listed for approval | Not measured | Medium | Not applicable |
+| A6. Reading 25 rows out of a stored file | (a) keep, (b) cut in the database | Unpacking may cost the most | Try, drop without a gain | Unknown | Low | Revert the commit |
+| A7. A PDF blocks everyone while it is drawn | (a) keep, (b) draw in a thread | Sharing fonts between threads is unsafe | (b), fonts loaded for each PDF. A one-page report is drawn once | Others stop waiting | Low | Revert the commit |
+| A8. Indexes | (a) all, (b) one at a time with numbers | Each one slows importing | (b), as a migration that waits for approval | To be measured | Low | The migration's own rollback |
+
+## Phase 4: uploads
+
+**Problem.** A 96 MB file takes 17.2 s, memory goes from 144 to 857 MB, and other people wait up to 2.5 s.
+
+| Item | Options | The Critic's objections | Decision and reason | Risk | Rollback |
+|---|---|---|---|---|---|
+| U1. Reading and checking the file blocks everyone | (a) keep, (b) work in a thread, one large file at a time | Several large files together could fill the memory | (b) with the limit | Low | Revert the commit |
+| U2. Read the file in pieces | (a) now, (b) later | Changes how bad files are reported | Later, only if U1 leaves memory a problem | High | Not applicable |
+| U3. Send the file in resumable pieces | (a) build, (b) leave | Large files already go straight to storage with a signed link and show progress | Not done, no evidence it is needed | High | Not applicable |
+
+## Phase 5: processing files
+
+**Problem.** The nine files take 149 s to import. For the 2026 file: cleaning 11.7 s, of which 10.8 s freezes the server, and importing 36.3 s, of which 16.7 s is one kind of update.
+
+| Item | Options | The Critic's objections | Decision and reason | Risk | Rollback |
+|---|---|---|---|---|---|
+| P1. Sale attributes are written, then updated | (a) keep, (b) middle table, (c) inside COPY | COPY refuses JSON with today's setting. The setting is shared by the whole API | (c), in two commits: the setting, then the import | Medium | Revert either commit |
+| P3. Cleaning and matching freeze the server | (a) a queue service, (b) worker threads | (a) is new infrastructure. Threads share memory, so large files need a limit | (b) with the limit | Medium | Revert the commit |
+| P4. Reading numbers in cells is slow | (a) keep, (b) a short way for plain text numbers | Odd inputs must give the same answer | (b), compared with the old function on many inputs | Low | Revert the commit |
+| P5. Every product name is compared with every other | (a) keep, (b) group equal names first | Names with several barcodes must stay in their groups | (b), tested with 5,000 names | Medium | Revert the commit |
+| P2. Customers are written one by one | (a) keep, (b) in bulk, customers only | The same customer twice in one file. Today's date must come from the database | (b), products left alone | Medium | Revert the commit |
+| P6. A waiting import holds a database connection | (a) keep, (b) let go between tries | The file may have been imported meanwhile | (b), checked again on each try, same messages | Medium | Revert the commit |
+
+**Order.** P1, P3, U1, then A1. After those, measure again before the rest.
