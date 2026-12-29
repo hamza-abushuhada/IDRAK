@@ -122,3 +122,69 @@ Every decision lists: problem, options, objections, decision, reason, expected g
 | P6. A waiting import holds a database connection | (a) keep, (b) let go between tries | The file may have been imported meanwhile | (b), checked again on each try, same messages | Medium | Revert the commit |
 
 **Order.** P1, P3, U1, then A1. After those, measure again before the rest.
+
+## What the measurements showed after building
+
+Old and new code were run in turns on the same computer, because it was slower than on the day of the baseline.
+
+| Item | Before | After | Kept |
+|---|---:|---:|---|
+| A1, A2. Dashboard, 30 days, first load | 457 ms | 115 ms | yes |
+| Dashboard, one year | 3,649 ms | 715 ms | yes |
+| Forecast | 1,624 ms | 493 ms | yes |
+| Branches | 432 ms | 298 ms | yes |
+| Business overview report | 707 ms | 391 ms | yes |
+| Profitability report | 445 ms | 279 ms | yes |
+| A6. 25 rows of a stored file | 480 to 509 ms | 110 to 200 ms | yes |
+| A7. Others' worst wait while a PDF is drawn | 1,415 ms | 87 to 193 ms | yes |
+| U1. Others' worst wait, one 100 MB file | 2,274 ms | 235 ms | yes |
+| U1. Others' worst wait, ten 2 MB files | 804 ms | 821 ms | no gain there |
+| P1. All nine files | 149 s | 104.6 s | yes |
+| P3. Others' worst wait while a 21 MB file is cleaned | 10,298 ms | 659 ms | yes. The file itself takes about 7 % longer |
+| P4, P5. A file with 5,000 products and codes | 211 s | 5.3 s | yes |
+| P6. Others' worst wait while six files queue | 4,163 ms | 71 ms | yes |
+| P2. Import step of 5,000 customers | 4.4 s | 1.05 s | yes |
+
+With statistics that never saw the shop, branches (371 to 448 ms) and business overview (647 to 685 ms) got no faster. The dashboard (2,736 to 631 ms) and the forecast (1,604 to 1,080 ms) did.
+
+**Changed after measuring**
+
+| Item | First decision | Now | Why |
+|---|---|---|---|
+| A3. Cache for branches | Do, if every write is noticed | Not done | Another server could show the old branch for up to 2 s, just after someone edits it. A1 already made the page faster |
+| A8. Indexes | One at a time, as a migration | None proposed | `sale_items(product_id)`: no gain for product pages, undo, clearing or deleting, and money leaks goes from 556 to 609 ms up to 1,354 to 1,407 ms. Text search on invoice numbers and names: no gain with today's search, which looks in three tables at once (438 and 471 ms against 405 and 472 ms). Not tried: indexes on `sales(upload_id)` and `sales(employee_id)`, and one on `sale_items(sale_id)` that also holds the line total |
+| W1. Preload of Fraunces | Stop it | Kept | No clear gain on `/ar` in two rounds of five runs, and `/en` on a desktop moves while loading (0 to 0.032). Only the unused softness setting went: 118 to 67 KB |
+| W5. Home page animation | Trace, then decide | Done | Only a wide screen with motion allowed downloads it. Six scroll positions in two languages show no differing pixel |
+
+## Phase 6: delivery and the server
+
+**Problem.** The API takes over 5 s to start here, much of it loading the PDF and Excel libraries. One heavy page can take all 4 database connections, so everybody else on that server waits.
+
+**Already handled by Vercel.** HTTP/2 and 3, compression, keep-alive, and long caching of scripts and fonts. Region and preflight caching were checked in phase 0.
+
+| Item | Options | The Critic's objections | Answer with evidence | Decision |
+|---|---|---|---|---|
+| D1. PDF and Excel libraries | (a) load at start, (b) load when a file needs them | The prototype never called its new function, so every export would fail. Some callers read files on the main thread, so the first Excel file would make others wait | Both true. Rewritten, each kind loads only its own library, and every caller now works in a thread. Start 5.4 to 3.3 s, memory 104 to 70 MB. The first CSV or PDF on a server takes 0.3 to 0.8 s longer, and others wait no more than before (122 and 194 ms against 66 and 183) | (b) |
+| D2. Leave one connection free | (a) nothing, (b) limit each group of reads, (c) limit each single read, (d) also two per page, (e) a bigger pool | (b) misses reports and can block itself for ever when groups are nested | True, so (c): a place is held for one read only, and dashboards, insights and reports all count. Tested with groups inside groups. The sign-in check and pages ready in the cache don't queue. (d) made every dashboard opened alone 40 % slower (240 to 340 ms). (e) can't be tried safely here | (c) |
+| D3. Open the connection to the API early | (a) one line in the app pages, (b) leave | The best of the delivery ideas, but unproven | Can't be measured on one computer | Not now. Try it on a preview first |
+| D4. Longer caching of logos and samples | (a) add, (b) leave | Old files could stay after a change, to save 113 KB that few people load | Agreed | Not done |
+| D5. API under the website's address | (a) proxy, (b) leave | Long imports, uploads and the assistant would pass through one more step | Agreed | Not done |
+
+**D2 in numbers** (old is the code before this change, live is `7319242`)
+
+| Case | Live | Old | New |
+|---|---:|---:|---:|
+| Others' worst wait, three yearly dashboards | 4,305 ms | 2,064 ms | 91 ms |
+| Others' worst wait, a yearly sales report | 1,650 ms | 1,466 ms | 15 ms |
+| One yearly dashboard alone | 4,055 ms | 1,754 to 1,807 ms | 1,693 to 1,739 ms |
+| A month's dashboard alone | 494 ms | 235 to 240 ms | 230 to 240 ms |
+| A month's dashboard opened during a yearly one | 2,483 ms | 1,185 to 1,193 ms | 1,703 to 1,721 ms |
+| A month's dashboard opened during three yearly ones | 7,617 ms | 3,239 to 3,294 ms | 4,580 to 4,697 ms |
+
+**The price.** Heavy pages opened at the same moment take about 40 % longer than without the limit, still faster than the live code. Accepted, because everything else stays quick.
+
+**Risk.** Low to medium. **Rollback.** Revert the commit of the item. No data is involved.
+
+**Not measured.** Cold starts on Vercel itself. The 2 s saved here come from a Windows computer.
+
+**An error found on the way.** The first timing of "a month's dashboard" asked for an invalid date and only timed the sign-in check. It was thrown away and measured again.
