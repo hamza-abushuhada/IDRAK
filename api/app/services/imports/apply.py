@@ -2,6 +2,7 @@ import asyncio
 import datetime as dt
 import uuid
 from collections import defaultdict
+from contextlib import asynccontextmanager
 
 import asyncpg
 from fastapi import HTTPException
@@ -28,6 +29,7 @@ MOST_LEARNED = 150
 MOST_SKIPPED = 500
 SAMPLE = 20
 WAIT_FOR_ANOTHER = 45
+TRY_EVERY = 0.3
 UNDO_KEYS = ("old_costs", "old_prices", "purchase_ids", "old_stock", "old_reorder", "old_batches", "batches_written")
 PRIVATE_STATS = (*UNDO_KEYS, "aliases_added")
 WHY_HELD = {
@@ -126,7 +128,8 @@ def _blocked_rows(run: dict, changes: list[dict], fields: dict) -> dict[int, tup
     return blocked
 
 
-async def _lock(c, run: dict, run_id: str, org_id: str) -> None:
+async def _lock(c, run_id: str, org_id: str) -> bool:
+    """False while another file of this business is being imported."""
     try:
         locked = await c.fetchrow("select imported_at, reverted_at from cleaning_runs where id=$1 and org_id=$2 for update nowait",
                                   run_id, org_id)
@@ -136,10 +139,20 @@ async def _lock(c, run: dict, run_id: str, org_id: str) -> None:
                                   "ar": "هالملف عم ينستورد هلأ. استنى لحد ما يخلص وبعدين حدّث الصفحة."}) from None
     if locked and locked["imported_at"] and not locked["reverted_at"]:
         raise HTTPException(409, IMPORTED)
-    for _ in range(WAIT_FOR_ANOTHER):
-        if await c.fetchval("select pg_try_advisory_xact_lock(hashtextextended($1, 0))", f"{org_id}:imports") is not False:
-            return
-        await asyncio.sleep(1)
+    return await c.fetchval("select pg_try_advisory_xact_lock(hashtextextended($1, 0))", f"{org_id}:imports") is not False
+
+
+@asynccontextmanager
+async def _our_turn(run_id: str, org_id: str):
+    """The transaction an import writes in. Between tries it lets go of the connection, so files waiting
+    in a line don't keep every page waiting too; the run is read again each time."""
+    for tried in range(round(WAIT_FOR_ANOTHER / TRY_EVERY)):
+        if tried:
+            await asyncio.sleep(TRY_EVERY)
+        async with db.transaction() as c:
+            if await _lock(c, run_id, org_id):
+                yield c
+                return
     raise HTTPException(409, {"code": "import_running",
                               "en": "Another file is being imported. Wait for it to finish, then try again.",
                               "ar": "في ملف ثاني عم ينستورد هلأ. استنى لحد ما يخلص وجرّب مرة ثانية."})
@@ -229,8 +242,7 @@ async def apply_run(run_id: str, ctx: Ctx) -> dict:
     score_after, held_back, sheet = await heavy.run(len(raw_rows) > heavy.LARGE_ROWS, _prepare, run, headers, raw_rows, changes)
     stats = {"sales": 0, "lines": 0, "customers": 0, "products_created": 0, "products_updated": 0,
              "products_no_cost": 0, "not_applied": held_back}
-    async with db.transaction() as c:
-        await _lock(c, run, run_id, ctx.org_id)
+    async with _our_turn(run_id, ctx.org_id) as c:
         records = Records(c, ctx.org_id, upload_id, stats, sheet.usual_costs, entity in DEFERRED)
         await records.load()
         job = Job(c, ctx.org_id, upload_id, entity, sheet, records, stats, branch=uuid.UUID(str(run["folder_branch"])) if run.get("folder_branch") else None)
