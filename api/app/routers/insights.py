@@ -6,14 +6,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from .. import db
-from ..auth import Ctx, require
+from ..auth import Ctx, many_reads, require
 from ..services import alerts as alerts_service
 from ..services import cashier, email, whatsapp
 from ..services import insights as I
 from ..services import salesnet as N
 from ..services.alerts import evaluate as _evaluate
 
-router = APIRouter(tags=["insights"])
+router = APIRouter(tags=["insights"], dependencies=[Depends(many_reads)])
 
 _TIED_UP = ("dead_stock", "expiring")
 _NOT_MONTHLY = _TIED_UP + ("shrinkage",)

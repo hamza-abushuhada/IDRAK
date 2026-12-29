@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 import html
 
 from .. import db
-from ..auth import Ctx, User, require
+from ..auth import Ctx, User, many_reads, require
 from ..config import settings
 from ..services import email
 from ..services import insights as I
@@ -20,7 +20,7 @@ from ..services import reports as R
 from ..services.reports.document import fmt_value, pick
 from .whatsapp import public_base
 
-router = APIRouter(prefix="/reports", tags=["reports"])
+router = APIRouter(prefix="/reports", tags=["reports"], dependencies=[Depends(many_reads)])
 public_router = APIRouter(prefix="/public", tags=["public"])
 
 

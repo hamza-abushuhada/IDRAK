@@ -1,5 +1,6 @@
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
+from contextvars import ContextVar
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -83,18 +84,37 @@ def rows(rs: list[asyncpg.Record]) -> list[dict]:
     return [{k: _jsonable(v) for k, v in r.items()} for r in rs]
 
 
+_many_reads: ContextVar[bool] = ContextVar("many_reads", default=False)
+_room: tuple[Any, asyncio.Semaphore] | None = None
+
+
+def many_reads() -> None:
+    """For pages that read many things at once: their reads leave one connection for everybody else.
+    A place is held for one query only, never while waiting for another, so they can't block each other."""
+    _many_reads.set(True)
+
+
+def _place():
+    global _room
+    if not _many_reads.get():
+        return nullcontext()
+    if _room is None or _room[0] is not pool():
+        _room = (pool(), asyncio.Semaphore(max(1, pool().get_max_size() - 1)))
+    return _room[1]
+
+
 async def fetch(sql: str, *args) -> list[dict]:
-    async with pool().acquire() as c:
+    async with _place(), pool().acquire() as c:
         return rows(await c.fetch(sql, *args))
 
 
 async def fetchrow(sql: str, *args) -> dict | None:
-    async with pool().acquire() as c:
+    async with _place(), pool().acquire() as c:
         return row(await c.fetchrow(sql, *args))
 
 
 async def fetchval(sql: str, *args):
-    async with pool().acquire() as c:
+    async with _place(), pool().acquire() as c:
         return _jsonable(await c.fetchval(sql, *args))
 
 
@@ -163,9 +183,13 @@ async def data_version(org_id):
     seen = _versions.get(org_id)
     if seen and _time.monotonic() - seen[0] < _VERSION_FOR:
         return seen[1]
-    v = await fetchval(
-        """select greatest((select created_at from audit_log where org_id=$1 order by created_at desc limit 1),
-                           (select max(updated_at) from pos_connections where org_id=$1))""", org_id)
+    marked = _many_reads.set(False)  # a page that is ready in the cache doesn't queue
+    try:
+        v = await fetchval(
+            """select greatest((select created_at from audit_log where org_id=$1 order by created_at desc limit 1),
+                               (select max(updated_at) from pos_connections where org_id=$1))""", org_id)
+    finally:
+        _many_reads.reset(marked)
     if seen and seen[1] != v:
         for k in [k for k in _cache if org_id in k]:
             _cache.pop(k, None)
