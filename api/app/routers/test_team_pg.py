@@ -213,10 +213,16 @@ class Team(Members):
     async def test_an_owner_clears_the_shop_only_by_typing_its_name(self):
         await self.pool.execute("update organizations set name='Lyan  Shop', name_ar='محل ليان' where id=$1", self.org)
         await self.pool.execute("insert into customers(org_id,full_name) values($1,'Kept')", self.org)
-        left = lambda: self.pool.fetchval("select count(*) from customers where org_id=$1", self.org)
+        await self.pool.execute("""with s as (insert into suppliers(org_id,name) values($1,'Mill') returning id),
+                                        p as (insert into purchases(org_id,supplier_id,po_number) select $1,id,'PO-1' from s returning id)
+                                   insert into purchase_items(org_id,purchase_id,quantity,unit_cost,line_total) select $1,id,1,2,2 from p""", self.org)
+        left = lambda: self.pool.fetchval("""select (select count(*) from customers where org_id=$1) + (select count(*) from suppliers where org_id=$1)
+            + (select count(*) from purchases where org_id=$1) + (select count(*) from purchase_items where org_id=$1)""", self.org)
         before = await left()
         for kw in ({}, {"json": {}}, {"json": {"shop_name": " "}}, {"json": {"shop_name": "Other shop"}}):
-            self.assertEqual((await self.ask("POST", "/data/clear-all", **kw)).status_code, 422, kw)
+            r = await self.ask("POST", "/data/clear-all", **kw)
+            self.assertEqual(r.status_code, 422, kw)
+            self.assertEqual("Refresh" in r.json()["detail"]["en"], "Other" not in str(kw), kw)
         self.assertEqual(await left(), before)
         self.assertEqual((await self.ask("POST", "/data/clear-all", json={"shop_name": " lyan shop "})).status_code, 200)
         self.assertEqual(await left(), 0)

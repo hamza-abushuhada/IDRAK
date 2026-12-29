@@ -161,8 +161,8 @@ function DangerCard({ org, owner }: { org: OrgFull; owner: boolean }) {
   if (!owner) return null;
   return (
     <Section title={tx("Start over", "ابدأ من جديد")}
-      subtitle={tx("Wipes the sales, customers, products, staff and branches brought in by your files, and keeps your account, team and settings. Use it after testing with sample files.",
-                  "يمسح المبيعات والزبائن والأصناف والموظفين والفروع اللي إجت من ملفاتك، وبينحفظ حسابك وفريقك وإعداداتك. استخدمه بعد ما تجرّب بملفات تجريبية.")}>
+      subtitle={tx("Wipes the sales, purchases, suppliers, customers, products, staff and branches brought in by your files, and keeps your account, team and settings. Use it after testing with sample files.",
+                  "يمسح المبيعات والمشتريات والموردين والزبائن والأصناف والموظفين والفروع اللي إجت من ملفاتك، وبينحفظ حسابك وفريقك وإعداداتك. استخدمه بعد ما تجرّب بملفات تجريبية.")}>
       <Button variant="danger" size="sm" onClick={() => { setTyped(""); setAsking(true); }}>{tx("Clear all data", "امسح كل الداتا")}</Button>
       <Modal open={asking} onOpenChange={(o) => { if (!clear.isPending) setAsking(o); }} title={tx("Clear all data?", "بدك تمسح كل الداتا؟")}
         footer={
@@ -177,7 +177,7 @@ function DangerCard({ org, owner }: { org: OrgFull; owner: boolean }) {
           clear.mutate({ shop_name: typed }, { onSuccess: () => { setAsking(false); toast(tx("Workspace cleared", "انمسحت الداتا")); refresh(); } });
         }}>
           <p className="text-[14px] leading-relaxed text-ink-2">
-            {tx("This deletes ALL your sales, customers, products, staff and branches. It cannot be undone.", "هاد بيحذف كل المبيعات والزبائن والأصناف والموظفين والفروع. ما بينتراجع عنه.")}
+            {tx("This deletes ALL your sales, purchases, suppliers, customers, products, staff and branches, your WhatsApp orders and messages, your chats with the assistant, and the names Idrak learned from your files. It cannot be undone. A system that is still connected will keep sending its new sales: disconnect it first if you don't want them.", "هاد بيحذف كل المبيعات والمشتريات والموردين والزبائن والأصناف والموظفين والفروع، وطلبات ورسائل واتساب، ومحادثاتك مع المساعد، والأسماء اللي تعلّمها إدراك من ملفاتك. ما بينتراجع عنه. إذا في نظام لسا مربوط، بيضل يبعث مبيعاته الجديدة: افصله قبل إذا ما بدك ياها.")}
           </p>
           <Field label={tx(`To confirm, type: ${shown}`, `للتأكيد، اكتب: ${shown}`)}>
             <Input value={typed} onChange={(e) => setTyped(e.target.value)} aria-label={tx("Business name", "اسم المحل")} autoComplete="off" autoFocus />

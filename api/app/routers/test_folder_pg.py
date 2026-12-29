@@ -306,3 +306,28 @@ class WhoMay(Folder):
         self.assertEqual(await self.connect(), self.link)
         self.assertEqual((await self.send(self.file("copy.csv", DAY)))[0]["new"], 0)
         self.assertEqual(len(await self.sales()), 2)
+
+    async def test_a_shop_that_was_cleared_reads_the_same_files_again(self):
+        day = self.file("day.csv", DAY)
+        seen = {"files": [{k: day[k] for k in ("name", "size", "modified")}]}
+        asked = lambda: self.ask("POST", f"/integrations/folder/{self.link}/check", self.cashier, json=seen)
+        await self.send(day)
+        self.assertEqual((await asked()).json()["send"], [])
+        await self.pool.execute("delete from sales where org_id=$1", self.shop)
+        await self.pool.execute("delete from products where org_id=$1", self.shop)
+        await self.ask("POST", f"/integrations/connections/{self.link}/remove")
+        self.assertEqual(await self.connect(read_from="2026-06-01T00:00:00Z"), self.link)
+        self.assertEqual((await asked()).json()["send"], [])
+        await self.ask("POST", f"/integrations/connections/{self.link}/remove")
+        self.assertEqual(await self.connect(), self.link)
+        self.assertEqual((await asked()).json()["send"], ["day.csv"])
+        self.assertEqual((await self.send(day))[0]["new"], 2)
+
+    async def test_the_clear_button_leaves_nothing_that_stops_the_folder(self):
+        await self.send(self.file("day.csv", DAY))
+        name = await self.pool.fetchval("select name from organizations where id=$1", self.shop)
+        r = await self.ask("POST", "/data/clear-all", json={"shop_name": name})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(await self.sales(), {})
+        again = (await self.send(self.file("day2.csv", DAY)))[0]
+        self.assertEqual((again["new"], again["problems"]), (2, []))

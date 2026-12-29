@@ -441,7 +441,7 @@ class StreamFailureTests(ReceiptCase):
         result = await self.apply(self.receipt(payments=[pay("WORLDPAY", 17.52)],
                                                updated_at="2020-06-24T08:35:47.047Z"))
 
-        self.assertEqual(result["failed"], 1)
+        self.assertEqual((result["failed"], result["skipped"]), (0, 1), "it is the same invoice, already here")
         self.assertEqual(await self.payments_of(), [], "no tender was written over Excel's sale")
         self.assertEqual(await self.pool.fetchval(
             "select count(*) from sales where org_id=$1", self.org), 1)

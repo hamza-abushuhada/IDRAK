@@ -28,6 +28,62 @@ class Store(Members):
         return await self.pool.fetchrow("select * from sales where org_id=$1 and invoice_number=$2", self.org, number)
 
 
+KEPT = {"memberships", "branches", "audit_log", "pos_connections", "store_api_keys", "pos_sync_jobs", "pos_jobs", "alert_rules", "folder_files",
+        "pos_wc_credentials", "pos_wc_intents"}
+
+
+class TheSameInvoice(Store):
+    """One invoice is one sale, wherever it came from first, and a delete leaves no trace of it."""
+
+    async def from_a_file(self, branch=None, at="2026-05-01 10:00+03", total="7.800"):
+        upload = await self.pool.fetchval("insert into uploads(org_id,file_name,status) values($1,'may.csv','imported') returning id", self.shop)
+        await self.pool.execute("""insert into sales(org_id,branch_id,invoice_number,sold_at,subtotal,total,status,upload_id)
+                                   values($1,$2,'1001',$3::text::timestamptz,$4,$4,'completed',$5)""", self.shop, branch or self.branch, at, D(total), upload)
+        return str(upload)
+
+    async def many(self):
+        return await self.pool.fetchval("select count(*) from sales where org_id=$1", self.org)
+
+    async def test_what_a_file_brought_is_not_added_by_a_connected_system(self):
+        await self.from_a_file()
+        for _ in range(2):
+            r = (await self.send("orders", ORDER)).json()
+            self.assertEqual((r["ok"], r["new"], await self.many(), await self.stock()), (True, 0, 1, 10), r)
+        r = (await self.send("orders", {"orders": [{**ORDER, "id": "1002"}, {**ORDER, "id": "x", "number": "1001", "created_at": "2026-05-02T10:00:00+03:00"}]})).json()
+        self.assertEqual((r["new"], await self.many()), (2, 3), r)
+
+    async def test_the_minute_tells_when_the_branch_is_named_differently(self):
+        other = await self.pool.fetchval("insert into branches(org_id,name) values($1,'Second') returning id", self.shop)
+        await self.from_a_file(other)
+        self.assertEqual(((await self.send("orders", ORDER)).json()["new"], await self.many()), (0, 1))
+        await self.pool.execute("update sales set sold_at=sold_at + interval '2 hours' where org_id=$1", self.shop)
+        self.assertEqual((await self.send("orders", {**ORDER, "id": "again", "number": "1001"})).json()["new"], 1)
+
+    async def test_a_deleted_file_lets_the_system_send_its_invoice(self):
+        upload = await self.from_a_file()
+        await self.send("orders", ORDER)
+        r = await self.ask("DELETE", f"/data/uploads/{upload}")
+        self.assertEqual((r.status_code, await self.many()), (200, 0), r.text)
+        self.assertEqual(((await self.send("orders", ORDER)).json()["new"], await self.many()), (1, 1))
+
+    async def test_clearing_leaves_nothing_behind(self):
+        await self.from_a_file()
+        await self.send("orders", {**ORDER, "id": "1002"})
+        await self.pool.execute("insert into cleaning_rules(org_id,column_kind,match_value,replace_value) values($1,'branch','Aqaba','Gone')", self.shop)
+        await self.pool.execute("insert into chat_sessions(org_id,user_id,title) values($1,$2,'May')", self.shop, self.owner.id)
+        name = await self.pool.fetchval("select name from organizations where id=$1", self.shop)
+        r = await self.ask("POST", "/data/clear-all", json={"shop_name": name})
+        self.assertEqual(r.status_code, 200, r.text)
+        left = set()
+        for t in await self.pool.fetch("""select c.table_name t from information_schema.columns c join information_schema.tables k using (table_schema, table_name)
+                                          where c.table_schema='public' and c.column_name='org_id' and k.table_type='BASE TABLE'"""):
+            if await self.pool.fetchval(f'select exists(select 1 from "{t["t"]}" where org_id=$1)', self.shop):
+                left.add(t["t"])
+        self.assertLessEqual(left, KEPT)
+        r = (await self.send("orders", {"orders": [ORDER, {**ORDER, "id": "1002"}]})).json()
+        self.assertEqual((r["new"], r["problems"], await self.many()), (2, [], 2))
+
+
 class Orders(Store):
     async def test_an_order_becomes_a_sale_once(self):
         first = await self.send("orders", ORDER)
