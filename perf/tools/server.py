@@ -54,6 +54,43 @@ class Counted(asyncpg.Connection):
                 c["copy_ms"] += (time.perf_counter() - t) * 1000
 
 
+class Timed(asyncpg.pool.Pool):
+    """How long a request waited for a free connection."""
+    async def _acquire(self, timeout):
+        t = time.perf_counter()
+        try:
+            return await super()._acquire(timeout)
+        finally:
+            c = cost.get()
+            if c is not None:
+                c["wait_ms"] += (time.perf_counter() - t) * 1000
+
+
+def as_on_the_transaction_pooler(url, **kw):
+    return plain_pool(url, connection_class=Counted, **{**kw, "statement_cache_size": 0})
+
+
+asyncpg.pool.Pool = Timed
+db._init_conn, asyncpg.create_pool
+
+
+async def init(conn):
+    await first_init(conn)
+    conn.add_query_logger(noted)
+
+
+class Counted(asyncpg.Connection):
+    """COPY is not told to query loggers."""
+    async def copy_records_to_table(self, name, **kw):
+        t = time.perf_counter()
+        try:
+            return await super().copy_records_to_table(name, **kw)
+        finally:
+            c = cost.get()
+            if c is not None:
+                c["copy_ms"] += (time.perf_counter() - t) * 1000
+
+
 def as_on_the_transaction_pooler(url, **kw):
     made = plain_pool(url, connection_class=Counted, **{**kw, "statement_cache_size": 0})
     inner = made._acquire
