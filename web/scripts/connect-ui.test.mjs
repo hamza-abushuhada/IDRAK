@@ -521,3 +521,20 @@ test('a long file in the cashier folder is imported by itself, and nothing in th
   assert.match(panel, /f\.link && canManage/);
   assert.doesNotMatch(panel, /3 MB|3 ميغا/);
 });
+
+test('clearing a shop needs its name typed, and a plan is not switched from the page', () => {
+  const settings = code(read('app/[locale]/app/settings/page.tsx'));
+  const danger = settings.slice(settings.indexOf('function DangerCard'), settings.indexOf('function BranchesCard'));
+  assert.match(danger, /if \(!matches \|\| clear\.isPending\) return;/);
+  assert.match(danger, /clear\.mutate\(\{ shop_name: typed \}/);
+  assert.match(danger, /disabled=\{!matches\}/);
+  const billing = code(read('app/[locale]/app/settings/billing/page.tsx'));
+  assert.doesNotMatch(billing, /useApiMutation|PATCH/);
+  assert.match(billing, /href=\{`\/\$\{locale\}\/contact`\}/);
+});
+
+test('every page is sent with its content rules', () => {
+  const config = readFileSync(new URL('../next.config.ts', import.meta.url), 'utf8');
+  assert.match(config, /"Content-Security-Policy", value: "frame-ancestors 'none'; object-src 'none'; base-uri 'self'"/);
+  assert.match(config, /Content-Security-Policy-Report-Only/);
+});

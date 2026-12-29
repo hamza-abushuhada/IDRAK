@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from dataclasses import dataclass
 from functools import lru_cache
 from uuid import UUID
@@ -7,6 +9,8 @@ from fastapi import Depends, Header, HTTPException, Request
 
 from . import db
 from .config import settings
+
+log = logging.getLogger(__name__)
 
 ROLE_RANK = {"cashier": 1, "accountant": 2, "manager": 3, "owner": 4}
 
@@ -32,24 +36,26 @@ PERMISSIONS = {
 
 @lru_cache
 def _jwks_client() -> jwt.PyJWKClient:
-    return jwt.PyJWKClient(f"{settings.supabase_url}/auth/v1/.well-known/jwks.json")
+    return jwt.PyJWKClient(f"{settings.supabase_url}/auth/v1/.well-known/jwks.json", timeout=5)
 
 
 _REQUIRED_CLAIMS = {"require": ["exp", "sub", "aud"]}
 
 
-def decode_token(token: str) -> dict:
+async def decode_token(token: str) -> dict:
     try:
         secret = settings.supabase_jwt_secret
         if secret:
             return jwt.decode(token, secret, algorithms=["HS256"],
                               audience="authenticated", options=_REQUIRED_CLAIMS)
-        signing_key = _jwks_client().get_signing_key_from_jwt(token)
+        # In a thread: now and then this fetches the keys, and everyone else would wait for it.
+        signing_key = await asyncio.to_thread(_jwks_client().get_signing_key_from_jwt, token)
         return jwt.decode(token, signing_key.key,
                           algorithms=[signing_key.algorithm_name or "ES256"],
                           audience="authenticated", options=_REQUIRED_CLAIMS)
     except jwt.PyJWTError as e:
-        raise HTTPException(401, f"Invalid session: {e}") from e
+        log.info("Session refused: %s", e)
+        raise HTTPException(401, {"en": "Your session has ended. Sign in again.", "ar": "انتهت جلستك. سجّل دخولك مرة ثانية."}) from e
 
 
 @dataclass
@@ -84,7 +90,7 @@ class Ctx:
 async def current_user(request: Request, authorization: str | None = Header(default=None)) -> User:
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(401, "Not signed in")
-    claims = decode_token(authorization.split(" ", 1)[1])
+    claims = await decode_token(authorization.split(" ", 1)[1])
     uid = claims["sub"]
     email = claims.get("email", "")
     meta = claims.get("user_metadata") or {}

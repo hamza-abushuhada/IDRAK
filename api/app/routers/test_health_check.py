@@ -42,6 +42,15 @@ class HealthCheck(unittest.TestCase):
         self.assertEqual(self.send("broken.xlsx", b"PK\x03\x04 not a workbook").status_code, 422)
         self.assertEqual(self.send("empty.csv", b"").status_code, 422)
         self.assertEqual(self.send("big.csv", b"x" * (2 * 1024 * 1024 + 1)).status_code, 413)
+        self.assertEqual(self.send("huge.csv", b"x" * (3 * 1024 * 1024)).status_code, 413)
+        self.assertEqual(self.web.post("/public/health-check").status_code, 422)
+        self.assertEqual(self.web.post("/public/health-check", data={"file": "not a file"}).status_code, 422)
+
+    def test_the_answer_never_repeats_an_internal_error(self):
+        with mock.patch.object(public, "read_table", side_effect=RuntimeError("secret path")), self.assertLogs(public.log, "INFO"):
+            r = self.send("a.csv", b"a,b\n1,2\n")
+        self.assertEqual(r.status_code, 422)
+        self.assertNotIn("secret path", r.text)
 
 
 if __name__ == "__main__":

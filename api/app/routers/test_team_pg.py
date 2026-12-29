@@ -5,10 +5,12 @@ import uuid
 from unittest.mock import AsyncMock, patch
 
 import httpx
+from fastapi.routing import iter_route_contexts
 
+from app import db, limits
 from app.auth import PERMISSIONS, ROLE_RANK, User, current_user
 from app.main import app
-from app.routers import me
+from app.routers import me, reports
 from app.services.test_money_truth_pg import MoneyCase
 
 
@@ -206,7 +208,60 @@ class Team(Members):
             for method, path, body in (("POST", "/team/invite", {"email": "x@example.org", "role": "owner"}),
                                        ("PATCH", "/org", {"name": "Mine now"}), ("POST", "/org/branches", {"name": "B"})):
                 self.assertEqual((await self.ask(method, path, who, json=body)).status_code, 403, (role, path))
-            self.assertEqual((await self.ask("POST", "/data/clear-all", who)).status_code, 403 if role != "manager" else 200, role)
+            self.assertEqual((await self.ask("POST", "/data/clear-all", who, json={"shop_name": "Shop"})).status_code, 403, role)
+
+    async def test_an_owner_clears_the_shop_only_by_typing_its_name(self):
+        await self.pool.execute("update organizations set name='Lyan  Shop', name_ar='محل ليان' where id=$1", self.org)
+        await self.pool.execute("insert into customers(org_id,full_name) values($1,'Kept')", self.org)
+        left = lambda: self.pool.fetchval("select count(*) from customers where org_id=$1", self.org)
+        before = await left()
+        for kw in ({}, {"json": {}}, {"json": {"shop_name": " "}}, {"json": {"shop_name": "Other shop"}}):
+            self.assertEqual((await self.ask("POST", "/data/clear-all", **kw)).status_code, 422, kw)
+        self.assertEqual(await left(), before)
+        self.assertEqual((await self.ask("POST", "/data/clear-all", json={"shop_name": " lyan shop "})).status_code, 200)
+        self.assertEqual(await left(), 0)
+        self.assertEqual((await self.ask("POST", "/data/clear-all", json={"shop_name": "محل ليان"})).status_code, 200)
+
+    async def test_an_owner_cannot_move_the_shop_to_another_plan_and_support_can(self):
+        plan = lambda: self.pool.fetchval("select plan from organizations where id=$1", self.org)
+        before = await plan()
+        for body in ({"plan": "business"}, {"plan": "business", "city": "Irbid"}):
+            self.assertEqual((await self.ask("PATCH", "/org", json=body)).status_code, 403)
+        self.assertEqual(await plan(), before)
+        self.assertEqual((await self.ask("PATCH", "/org", json={"city": "Irbid"})).status_code, 200)
+        self.assertEqual((await self.ask("PATCH", "/org", replace(self.owner, is_super_admin=True), json={"plan": "business"})).status_code, 200)
+        self.assertEqual(await plan(), "business")
+
+    async def test_every_server_counts_the_same_visitor(self):
+        with patch.object(limits, "_no_table_since", None):
+            waits = [await limits._wait_everywhere("/public/waitlist", "1.2.3.4", 5, 300) for _ in range(6)]
+            other = await limits._wait_everywhere("/public/waitlist", "1.2.3.5", 5, 300)
+        if any(waits[:5]):
+            self.skipTest("a five-minute window ended during the test")
+        self.assertTrue(0 < waits[5] <= 300, waits)
+        self.assertEqual(other, 0)
+        self.assertEqual(await self.pool.fetchval("select count(*) from public_hits where bucket like '%1.2.3%'"), 0)
+
+    async def test_a_shared_report_is_drawn_once_until_the_shop_changes(self):
+        token = (await self.ask("POST", "/reports/share/sales_performance", json={"channel": "whatsapp", "locale": "en"})).json()["text"].rsplit("/", 1)[1]
+        drawn = AsyncMock(return_value=(b"%PDF-1", "application/pdf", "r.pdf", None, None))
+        with patch.object(reports, "_file", drawn), patch.object(db, "_VERSION_FOR", 0):
+            for _ in range(3):
+                r = await self.ask("GET", f"/public/report/{token}")
+                self.assertEqual((r.status_code, r.content), (200, b"%PDF-1"))
+            self.assertEqual(drawn.await_count, 1)
+            await self.pool.execute("insert into audit_log(org_id,action) values($1,'data.changed')", self.org)
+            await self.ask("GET", f"/public/report/{token}")
+            self.assertEqual(drawn.await_count, 2)
+            await self.pool.execute("delete from memberships where org_id=$1 and user_id=$2", self.org, uuid.UUID(self.owner.id))
+            self.assertEqual((await self.ask("GET", f"/public/report/{token}")).status_code, 404)
+
+    async def test_the_weekly_email_shows_the_shops_name_as_text(self):
+        await self.pool.execute("update organizations set name='<a href=x>Shop</a>', name_ar=null where id=$1", self.org)
+        with patch.object(reports.email, "send", self.mail):
+            self.assertEqual((await self.ask("POST", "/reports/digest?locale=en")).status_code, 200)
+        self.assertIn("&lt;a href=x&gt;Shop", self.mail.await_args.args[2])
+        self.assertNotIn("<a href=x>", self.mail.await_args.args[2])
 
     async def test_a_member_of_one_business_cannot_see_another(self):
         cashier = await self.person("cashier@example.org", self.shop, "cashier")
@@ -234,7 +289,7 @@ class Team(Members):
         outside = ("/public/", "/integrations/webhooks/", "/integrations/store/notify", "/integrations/loyverse/webhook",
                    "/integrations/woocommerce/", "/integrations/lab/", "/whatsapp/webhook/", "/v1/")
         cashier, tried = await self.member("cashier"), 0
-        for route in app.routes:
+        for route in iter_route_contexts(app.routes):
             for method in sorted(getattr(route, "methods", None) or ()):
                 path = route.path
                 if method not in ("POST", "PUT", "PATCH", "DELETE") or path in own or path.startswith(outside):

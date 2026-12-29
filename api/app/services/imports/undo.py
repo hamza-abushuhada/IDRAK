@@ -132,7 +132,15 @@ async def undo_run(run_id: str, ctx: Ctx):
             "kept": kept}
 
 
-async def clear_all_data(ctx: Ctx):
+def _same_name(a: str, b: str | None) -> bool:
+    a, b = (" ".join((x or "").split()).casefold() for x in (a, b))
+    return bool(a) and a == b
+
+
+async def clear_all_data(ctx: Ctx, shop_name: str):
+    org = await db.fetchrow("select name, name_ar from organizations where id=$1", ctx.org_id)
+    if not any(_same_name(shop_name, org[k]) for k in ("name", "name_ar")):
+        raise HTTPException(422, {"en": "Type the name of your business exactly as it's shown.", "ar": "اكتب اسم محلّك زي ما هو ظاهر بالضبط."})
     async with db.transaction() as c:
         n_sales = await c.execute("delete from sales where org_id=$1", ctx.org_id)
         n_cust = await c.execute("delete from customers where org_id=$1", ctx.org_id)

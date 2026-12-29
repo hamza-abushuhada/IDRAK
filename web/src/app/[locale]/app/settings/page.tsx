@@ -10,6 +10,7 @@ import { date } from "@/lib/format";
 import { ErrorBox, PageHeader, Section, useName } from "@/components/app/kit";
 import { useSession } from "@/components/app/session";
 import { Button, Field, Input, Select, Skeleton, Tabs } from "@/components/ui";
+import { Modal } from "@/components/ui/Modal";
 import { toast } from "@/components/ui/toast";
 import SettingsNav from "@/components/workspace/SettingsNav";
 import { OwnerNote } from "@/components/workspace/common";
@@ -53,7 +54,7 @@ function BusinessSettings() {
           <div className="min-w-0 space-y-5 lg:col-span-2 xl:col-span-1">
             <LanguageCard />
             <BranchesCard org={org} owner={owner} />
-            <DangerCard owner={owner} />
+            <DangerCard org={org} owner={owner} />
           </div>
         </div>
       )}
@@ -143,10 +144,17 @@ function LanguageCard() {
   );
 }
 
-function DangerCard({ owner }: { owner: boolean }) {
+const plain = (s: string | null) => (s || "").trim().replace(/\s+/g, " ").toLowerCase();
+
+function DangerCard({ org, owner }: { org: OrgFull; owner: boolean }) {
   const tx = useTx();
+  const name = useName();
+  const [asking, setAsking] = useState(false);
+  const [typed, setTyped] = useState("");
+  const shown = name(org.name, org.name_ar);
+  const matches = !!plain(typed) && [plain(org.name), plain(org.name_ar)].includes(plain(typed));
   const { refresh } = useSession();
-  const clear = useApiMutation<Record<string, never>>("POST", "/data/clear-all", {
+  const clear = useApiMutation<{ shop_name: string }>("POST", "/data/clear-all", {
     invalidate: ["/org", "/data/uploads", "/ws", "/insights"],
     errorTitle: tx("Couldn't clear the data", "ما قدرنا نمسح الداتا"),
   });
@@ -155,14 +163,27 @@ function DangerCard({ owner }: { owner: boolean }) {
     <Section title={tx("Start over", "ابدأ من جديد")}
       subtitle={tx("Wipes the sales, customers, products, staff and branches brought in by your files, and keeps your account, team and settings. Use it after testing with sample files.",
                   "يمسح المبيعات والزبائن والأصناف والموظفين والفروع اللي إجت من ملفاتك، وبينحفظ حسابك وفريقك وإعداداتك. استخدمه بعد ما تجرّب بملفات تجريبية.")}>
-      <Button variant="danger" size="sm" loading={clear.isPending}
-        onClick={() => {
-          if (!window.confirm(tx("Delete ALL your sales, customers, products, staff and branches? This cannot be undone.",
-                                 "بدك تحذف كل المبيعات والزبائن والأصناف والموظفين والفروع؟ ما بينتراجع عنه."))) return;
-          clear.mutate({}, { onSuccess: () => { toast(tx("Workspace cleared", "انمسحت الداتا")); refresh(); } });
+      <Button variant="danger" size="sm" onClick={() => { setTyped(""); setAsking(true); }}>{tx("Clear all data", "امسح كل الداتا")}</Button>
+      <Modal open={asking} onOpenChange={(o) => { if (!clear.isPending) setAsking(o); }} title={tx("Clear all data?", "بدك تمسح كل الداتا؟")}
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" size="sm" disabled={clear.isPending} onClick={() => setAsking(false)}>{tx("Keep it", "خلّيها")}</Button>
+            <Button variant="danger" size="sm" type="submit" form="clear-all-data" loading={clear.isPending} disabled={!matches}>{tx("Delete everything", "احذف كل إشي")}</Button>
+          </div>
+        }>
+        <form id="clear-all-data" className="space-y-4" onSubmit={(e) => {
+          e.preventDefault();
+          if (!matches || clear.isPending) return;
+          clear.mutate({ shop_name: typed }, { onSuccess: () => { setAsking(false); toast(tx("Workspace cleared", "انمسحت الداتا")); refresh(); } });
         }}>
-        {tx("Clear all data", "امسح كل الداتا")}
-      </Button>
+          <p className="text-[14px] leading-relaxed text-ink-2">
+            {tx("This deletes ALL your sales, customers, products, staff and branches. It cannot be undone.", "هاد بيحذف كل المبيعات والزبائن والأصناف والموظفين والفروع. ما بينتراجع عنه.")}
+          </p>
+          <Field label={tx(`To confirm, type: ${shown}`, `للتأكيد، اكتب: ${shown}`)}>
+            <Input value={typed} onChange={(e) => setTyped(e.target.value)} aria-label={tx("Business name", "اسم المحل")} autoComplete="off" autoFocus />
+          </Field>
+        </form>
+      </Modal>
     </Section>
   );
 }
