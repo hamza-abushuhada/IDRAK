@@ -72,3 +72,14 @@ Every decision lists: problem, options, objections, decision, reason, expected g
 | W6. Import settings | No evidence. Next.js already does it for the icons | Don't | | |
 
 **Rollback.** Revert the commit of the item. No data is involved.
+
+### Round 2, on the points that were still open
+
+| Point | Evidence shown | Final decision |
+|---|---|---|
+| Writing sale attributes (phase 5) | Same file, three rounds: a middle table then insert 5.45, 5.43, 3.81 s; inside COPY 2.97, 2.86, 3.83 s; today 9.88 s. Same data each time | Inside COPY. The JSON setting it needs is its own commit |
+| Today's update after COPY can hang | When the statistics say "empty table" the plan compares 98,287 lines with 147,355 rows one by one. Seen running past 170 s | Raises its priority: a first large import can fail |
+| Window instead of a lookup per line (phase 3) | Joining products after the window is slow with stale statistics (4.4 s against 1.6); grouping first is fast (0.4 s) | Do, group before joining. The forecast of a single product keeps today's query |
+| One pass for the dashboard's money figures | Default 30 days: 380 to 140 ms. One year: 3,886 to 1,874 ms | Do. The Critic withdrew its objection |
+| Drawing each PDF once | The library's own page-count placeholder would shift the Arabic line | Rejected. Keep two passes, in a thread. One-page reports need only one pass |
+| Reading 25 rows out of a huge stored file | Unpacking the stored value probably costs the most | Try. Drop it if there is no gain |

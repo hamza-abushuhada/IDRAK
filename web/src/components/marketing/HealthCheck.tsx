@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { Check, FileSpreadsheet, RotateCcw, Upload } from "lucide-react";
-import { publicApi, ApiError } from "@/lib/api";
+import { publicApi, ApiError } from "@/lib/http";
 import { Button, Spinner } from "@/components/ui";
 import { useCopy } from "./use-copy";
 import { lh } from "./copy";

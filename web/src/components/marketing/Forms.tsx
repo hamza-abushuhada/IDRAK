@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import Link from "next/link";
-import { publicApi } from "@/lib/api";
+import { publicApi } from "@/lib/http";
 import { Button, Input, Select, Textarea } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import { useCopy } from "./use-copy";

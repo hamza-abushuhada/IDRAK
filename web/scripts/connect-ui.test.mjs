@@ -413,7 +413,7 @@ test('only the invited address is offered Accept, and registering from an invita
 });
 
 test('every request is held to its tab, and a changed account, business or role is not shown old figures', () => {
-  const api = code(read('lib/api.ts')), session = code(read('components/app/session.tsx'));
+  const api = code(read('lib/api.ts') + read('lib/http.ts')), session = code(read('components/app/session.tsx'));
   const order = ['getOrgId()', 'auth.getSession()', 'throw new ApiError(0, "network")', 'if (!stillOurs(', 'h.set("Authorization"'].map((x) => api.indexOf(x, api.indexOf('async function headers')));
   assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), order.join());
   assert.match(api, /if \(res\.status === 403\) wasDenied\(\)/);

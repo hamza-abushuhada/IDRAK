@@ -1,7 +1,7 @@
 "use client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
-import { ApiError } from "@/lib/api";
+import { ApiError } from "@/lib/http";
 import { I18nProvider } from "@/i18n";
 import type { Locale } from "@/i18n/config";
 import { Toaster } from "@/components/ui/toast";
