@@ -1,6 +1,7 @@
 import asyncio
 import datetime as dt
 import hashlib
+import json
 import re
 import secrets
 from typing import Annotated, Literal
@@ -48,7 +49,7 @@ async def send_digest(locale: str = "ar", ctx: Ctx = Depends(require("view_finan
                                 f"<div style='font-size:20px;font-weight:700;font-family:IBM Plex Mono,monospace'>{val}</div><div style='font-size:12px;color:{'#6B7A3A' if (d or 0) >= 0 else '#B3412E'}'>{arrow(d)}</div></td>")
     leaks_html = "".join(f"<li style='margin-bottom:8px'><b>{html.escape(l['title_ar'] if ar else l['title'])}</b></li>" for l in s["leaks"][:3])
     top = "".join(f"<li>{html.escape(p['name_ar'] if ar and p['name_ar'] else p['name'])} — {p['revenue']:,.0f} {'د.أ' if ar else 'JD'}</li>" for p in s["dashboard"]["top_products"][:5])
-    body = (f"<p>{'هاد ملخص أسبوعك في' if ar else 'Here is your week at'} <b>{org_name}</b>.</p>"
+    body = (f"<p>{'هاد ملخص أسبوعك في' if ar else 'Here is your week at'} <b>{html.escape(org_name)}</b>.</p>"
             f"<table width='100%' cellspacing='6'><tr>{kpi('المبيعات' if ar else 'Revenue', f'{k['revenue']:,.0f}', dlt['revenue'])}"
             f"{kpi('الربح الإجمالي' if ar else 'Gross profit', f'{k['profit']:,.0f}', dlt['profit'])}{kpi('متوسط السلة' if ar else 'Avg basket', f'{k['basket']:.3f}', dlt['basket'])}</tr></table>"
             f"<h3 style='margin:22px 0 8px'>{'وين عم تخسر' if ar else 'Where you are losing money'}</h3><ul style='padding-inline-start:18px'>{leaks_html}</ul>"
@@ -254,6 +255,15 @@ def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+@db.cached(600, most=20)
+async def _shared_pdf(org_id: str, user_id: str, email_address: str, role: str, report_id: str, locale: str, asked: str):
+    """Anyone with the link can open it again and again: drawn once, then once more only if the shop's data changed."""
+    p = json.loads(asked)
+    p["start"], p["end"] = dt.date.fromisoformat(p["start"]), dt.date.fromisoformat(p["end"])
+    body, media, name, _, _ = await _file(report_id, "pdf", Ctx(User(user_id, email_address, None, False), org_id, role), locale, **p)
+    return bytes(body), media, name
+
+
 @public_router.get("/report/{token}")
 async def shared(token: str):
     row = await db.fetchrow("""select s.*, m.role, u.email from report_shares s join memberships m on m.org_id=s.org_id and m.user_id=s.user_id
@@ -265,8 +275,7 @@ async def shared(token: str):
                             "<h1 style='font-size:22px'>الرابط انتهى أو ما عاد شغّال</h1><p>This link has expired. Ask for a new one.</p>", status_code=404)
     p = dict(row["params"])
     locale = p.pop("locale", "ar")
-    p["start"], p["end"] = dt.date.fromisoformat(p["start"]), dt.date.fromisoformat(p["end"])
-    body, media, name, _, _ = await _file(row["report_id"], "pdf", ctx, locale, **p)
+    body, media, name = await _shared_pdf(ctx.org_id, ctx.user.id, ctx.user.email, ctx.role, row["report_id"], locale, json.dumps(p, sort_keys=True))
     return _download(body, media, name, "inline")
 
 

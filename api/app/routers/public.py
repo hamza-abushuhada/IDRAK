@@ -1,17 +1,25 @@
 import asyncio
 import html
+import logging
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from starlette.datastructures import UploadFile
+
 from .. import db
+from ..body import read_body
 from ..cleaning import engine
 from ..cleaning.fields import auto_map
-from ..cleaning.io import read_table
+from ..cleaning.io import TooLarge, read_table
 from ..config import settings
 from ..services import email
 
 router = APIRouter(prefix="/public", tags=["public"])
+log = logging.getLogger(__name__)
+
+CHECK_BYTES = 2 * 1024 * 1024
+CHECK_TOO_BIG = {"en": "File too large (max 2MB)", "ar": "الملف كبير. الحد 2 ميغا."}
 
 
 class Waitlist(BaseModel):
@@ -62,14 +70,26 @@ async def contact(c: Contact):
 
 
 @router.post("/health-check")
-async def health_check(file: UploadFile = File(...)):
-    data = await file.read()
-    if len(data) > 2 * 1024 * 1024:
-        raise HTTPException(413, "File too large (max 2MB)")
+async def health_check(request: Request):
+    raw = await read_body(request, CHECK_BYTES + 16 * 1024, CHECK_TOO_BIG)  # the form around the file adds a little
+
+    async def again():
+        return {"type": "http.request", "body": raw, "more_body": False}
+
+    async with Request(request.scope, again).form(max_files=1, max_fields=10) as form:
+        file = form.get("file")
+        if not isinstance(file, UploadFile):
+            raise HTTPException(422, {"en": "Choose a file first.", "ar": "اختار ملف أول."})
+        data = await file.read()
+    if len(data) > CHECK_BYTES:
+        raise HTTPException(413, CHECK_TOO_BIG)
     try:
         headers, rows, _ = await asyncio.to_thread(read_table, file.filename or "file.csv", data, max_rows=1000, cut=True)
+    except TooLarge as e:
+        raise HTTPException(413, CHECK_TOO_BIG) from e
     except Exception as e:
-        raise HTTPException(422, f"Could not read this file: {e}") from e
+        log.info("Health check couldn't read a file", exc_info=e)
+        raise HTTPException(422, {"en": "We couldn't read this file. Try a CSV or Excel file.", "ar": "ما قدرنا نقرأ الملف. جرّب ملف CSV أو Excel."}) from e
     if not headers or not rows:
         raise HTTPException(422, "The file looks empty")
     rows = rows[:1000]

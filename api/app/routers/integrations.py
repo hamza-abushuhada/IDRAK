@@ -4,10 +4,12 @@ from pydantic import BaseModel
 import datetime as dt
 import hashlib
 import json
+import logging
 import os
 
 from .. import db
 from ..auth import Ctx, is_support, require
+from ..body import read_body
 from ..services import alerts, orders
 from ..services.pos import jobs, pipeline, registry
 from ..services.pos import pairing
@@ -17,6 +19,9 @@ from ..services.pos import loyverse_oauth, woocommerce_auth, woocommerce_webhook
 from ..services.pos import store_api, store_key
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
+log = logging.getLogger(__name__)
+
+WEBHOOK_BYTES = 5_000_000
 
 
 async def _allow_internal_tools(ctx: Ctx) -> None:
@@ -829,7 +834,7 @@ async def webhook(provider_code: str, conn_id: str, request: Request, background
         raise HTTPException(404, "Unknown connection")
     if conn["status"] == "disconnected":
         raise HTTPException(409, "Connection is disconnected")
-    body = await request.body()
+    body = await read_body(request, WEBHOOK_BYTES)
     try:
         result = await pipeline.run_webhook(conn["org_id"], None, dict(conn), dict(request.headers), body)
     except pipeline.WebhookRejected as exc:
@@ -837,7 +842,8 @@ async def webhook(provider_code: str, conn_id: str, request: Request, background
     except NotImplementedError as exc:
         raise HTTPException(501, "Webhook verification not implemented for this connector") from exc
     except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+        log.warning("A %s notification for %s couldn't be read", provider_code, conn_id, exc_info=exc)
+        raise HTTPException(400, "The notification couldn't be read") from exc
     return result
 
 

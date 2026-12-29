@@ -3,6 +3,8 @@ import re
 import uuid
 from unittest.mock import patch
 
+from fastapi.routing import iter_route_contexts
+
 from app import db
 from app.auth import ROLE_RANK
 from app.main import app
@@ -167,7 +169,7 @@ class WhatACashierIsRefused(CashierCase):
             "/data/fields", "/invitations/{token}", "/health", "/", "/openapi.json", "/docs", "/redoc",
             "/docs/oauth2-redirect"}
         tried = set()
-        for route in app.routes:
+        for route in iter_route_contexts(app.routes):
             path = getattr(route, "path", "")
             if "GET" not in (getattr(route, "methods", None) or ()) or path in open_to_all or path.startswith(("/public/", "/integrations/", "/internal/", "/cron/")):
                 continue

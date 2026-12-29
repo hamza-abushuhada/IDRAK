@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
@@ -12,6 +13,7 @@ from ..services import assistant as A
 from ..services import attachments, cashier
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
+log = logging.getLogger(__name__)
 
 
 class FileIn(BaseModel):
@@ -62,8 +64,9 @@ async def chat(body: ChatIn, ctx: Ctx = Depends(org_ctx)):
     async def worker():
         try:
             await A.chat(ctx.org_id, ctx.user, ctx.role, body.message[:4000], body.session_id, body.locale, body.page, emit, files)
-        except Exception as e:
-            await q.put({"type": "error", "text": str(e)[:300]})
+        except Exception:
+            log.exception("The assistant stopped")
+            await q.put({"type": "error", "text": "صار خطأ عنا. جرّب مرة ثانية." if (body.locale or "ar") == "ar" else "Something went wrong on our side. Try again."})
             await q.put({"type": "done"})
         finally:
             await _ai.budget_release(ctx.org_id)

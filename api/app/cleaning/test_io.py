@@ -1,6 +1,8 @@
 import gzip
 import io
 import unittest
+import zipfile
+from unittest import mock
 
 from openpyxl import Workbook
 
@@ -41,6 +43,16 @@ class ByContent(unittest.TestCase):
     def test_gzip_bomb_is_refused(self):
         with self.assertRaises(reader.TooLarge):
             reader.gunzip(gzip.compress(b"a" * 2_000_000), limit=1_000_000)
+
+    def test_a_small_excel_file_that_unpacks_to_a_huge_one_is_refused_before_it_is_opened(self):
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("xl/worksheets/sheet1.xml", b"0" * 3_000_000)
+        self.assertLess(len(packed.getvalue()), 10_000)
+        with mock.patch.object(reader.check_unpacked, "__defaults__", (1_000_000,)), \
+                mock.patch("openpyxl.load_workbook") as opened, self.assertRaises(reader.TooLarge):
+            reader.read_table("a.xlsx", packed.getvalue())
+        opened.assert_not_called()
 
     def test_excel_unicode_text_export(self):
         text = "الصنف\tالكمية\nزنجر\t2\nبطاطا\t1\n"

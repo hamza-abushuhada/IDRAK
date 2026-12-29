@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from .. import db, paging
 from ..cleaning.arabic import match_key, place_key
 from ..services.branches import is_real, linked_stores, move_links, move_stock
-from ..auth import Ctx, User, current_user, org_ctx, require
+from ..auth import Ctx, User, current_user, is_support, org_ctx, require
 from ..config import settings
 from ..services import avatars, cashier, email
 
@@ -130,6 +130,8 @@ class OrgPatch(BaseModel):
 
 @router.patch("/org")
 async def patch_org(p: OrgPatch, ctx: Ctx = Depends(require("manage_org"))):
+    if p.plan is not None and not is_support(ctx.user):
+        raise HTTPException(403, {"en": "Contact us to change your plan.", "ar": "راسلنا لنغيّرلك الباقة."})
     data = {k: v for k, v in p.model_dump().items() if v is not None}
     if not data:
         return {"ok": True}

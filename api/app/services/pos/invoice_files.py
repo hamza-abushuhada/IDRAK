@@ -15,7 +15,7 @@ from ...cleaning import paid as paid_reader
 from ...cleaning.arabic import PAYMENT_LOOKUP, clean_text, match_key
 from ...cleaning.context import load_context
 from ...cleaning.fields import entity_state
-from ...cleaning.io import TooManyRows, read_table
+from ...cleaning.io import TooLarge, TooManyRows, read_table
 from ...cleaning.parsers import parse_date
 from ...cleaning.result import blocks, materialize
 from .. import ai, attachments, columns
@@ -105,7 +105,7 @@ def _identity(number: str, day: str, branch: str | None = None) -> str:
 async def read(ctx: Ctx, file: File) -> None:
     try:
         headers, rows, _ = await asyncio.to_thread(read_table, file.name, file.data, None, MOST_ROWS)
-    except TooManyRows:
+    except (TooManyRows, TooLarge):
         raise NotDaily(TOO_MANY) from None
     except Exception:
         headers, rows = [], []

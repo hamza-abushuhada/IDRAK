@@ -3,28 +3,22 @@ import { useState } from "react";
 import clsx from "clsx";
 import { Check, Info } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
-import { useApiMutation, useApiQuery } from "@/lib/useApi";
+import { useApiQuery } from "@/lib/useApi";
 import { jd, num } from "@/lib/format";
 import { ErrorBox, PageHeader, Section } from "@/components/app/kit";
 import { useSession } from "@/components/app/session";
 import { Badge, Button, Card, ProgressBar, Skeleton, Tabs } from "@/components/ui";
-import { toast } from "@/components/ui/toast";
 import SettingsNav from "@/components/workspace/SettingsNav";
 import { RoleNote } from "@/components/workspace/common";
-import { PLANS, type OrgFull, type PlanKey } from "@/components/workspace/org";
+import { PLANS, type OrgFull } from "@/components/workspace/org";
 
 export default function BillingPage() {
   const tx = useTx();
   const locale = useLocale();
-  const { can, refresh } = useSession();
+  const { can } = useSession();
   const owner = can("owner");
   const [cycle, setCycle] = useState<"monthly" | "yearly">("monthly");
   const { data: org, error, refetch } = useApiQuery<OrgFull>("/org");
-  const change = useApiMutation<{ plan: PlanKey }>("PATCH", "/org", {
-    invalidate: ["/org"], errorTitle: tx("Couldn't change the plan", "ما قدرنا نغيّر الباقة"),
-    onSuccess: (_r, b) => { const p = PLANS.find((x) => x.v === b.plan)!; toast(tx(`You're on ${p.en} now`, `صرت على باقة ${p.ar}`)); refresh(); },
-  });
-
   const current = PLANS.find((p) => p.v === org?.plan) || PLANS[1];
   const price = (m: number) => (cycle === "yearly" ? m * 10 : m);
 
@@ -107,11 +101,9 @@ export default function BillingPage() {
                   <ul className="mt-4 flex-1 space-y-1.5 text-[13px] text-ink-2">
                     {(tx.isAr ? p.featuresAr : p.featuresEn).map((f) => <li key={f} className="flex gap-2"><Check size={14} className="mt-0.5 shrink-0 text-olive" />{f}</li>)}
                   </ul>
-                  <Button className="mt-5 w-full" variant={isCurrent ? "secondary" : "primary"} disabled={isCurrent || !owner}
-                    loading={change.isPending && change.variables?.plan === p.v}
-                    onClick={() => { if (window.confirm(tx(`Switch to ${p.en}?`, `بدك تحوّل لباقة ${p.ar}؟`))) change.mutate({ plan: p.v }); }}>
-                    {isCurrent ? tx("Your plan", "باقتك") : p.price > current.price ? tx("Upgrade", "رقّي الباقة") : tx("Switch plan", "غيّر الباقة")}
-                  </Button>
+                  {isCurrent || !owner
+                    ? <Button className="mt-5 w-full" variant="secondary" disabled>{isCurrent ? tx("Your plan", "باقتك") : p.price > current.price ? tx("Upgrade", "رقّي الباقة") : tx("Switch plan", "غيّر الباقة")}</Button>
+                    : <Button className="mt-5 w-full" href={`/${locale}/contact`}>{tx("Contact us to switch", "راسلنا لتغيّرها")}</Button>}
                 </Card>
               );
             })}
@@ -120,7 +112,7 @@ export default function BillingPage() {
           <div className="mt-4 space-y-2">
             <p className="flex items-start gap-2 rounded-lg bg-paper-2 px-3 py-2.5 text-[13px] text-ink-2">
               <Info size={15} className="mt-0.5 shrink-0 text-sky" />
-              {tx("Payments are coming soon — in this demo the plan switches instantly and nothing is charged.", "الدفع قريباً — بهالنسخة التجريبية الباقة بتتغيّر فوراً وبدون أي دفع.")}
+              {tx("Paying inside Idrak is coming soon. Until then, contact us and we'll change your plan.", "الدفع من جوّا إدراك قريباً. لهداك الوقت راسلنا وبنغيّرلك الباقة.")}
             </p>
             {!owner && <RoleNote>{tx("Only the owner can change the plan.", "بس المالك بيقدر يغيّر الباقة.")}</RoleNote>}
           </div>

@@ -1,7 +1,5 @@
 from contextlib import asynccontextmanager
-from collections import defaultdict, deque
 import os
-import time
 import logging
 
 from asyncpg import DataError, UndefinedTableError, UndefinedColumnError, InvalidColumnReferenceError
@@ -10,7 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from . import db
+from . import db, limits
 from .config import settings
 from .routers import admin, assistant, data, folder, insights, integrations, me, public, reports, store_api, whatsapp, workspace
 
@@ -61,7 +59,12 @@ async def lifespan(app: FastAPI):
     await db.close_pool()
 
 
-app = FastAPI(title="Idrak API", version="1.0.0", lifespan=lifespan)
+def docs_pages(hosted: bool) -> dict:
+    """The list of every address of the API is for whoever runs it on their own computer."""
+    return {"openapi_url": None, "docs_url": None, "redoc_url": None} if hosted else {}
+
+
+app = FastAPI(title="Idrak API", version="1.0.0", lifespan=lifespan, **docs_pages(db.SERVERLESS))
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins,
                    allow_credentials=True, allow_methods=["*"], allow_headers=["*"],
                    max_age=86400)
@@ -103,54 +106,7 @@ async def took_too_long(request: Request, exc: Exception):
 
 app.add_exception_handler(TimeoutError, took_too_long)
 
-_public_rate_limits = {
-    "/public/contact": (10, 60),
-    "/public/waitlist": (5, 300),
-    "/public/health-check": (3, 600),
-}
-_public_requests: dict[tuple[str, str], deque[float]] = defaultdict(deque)
-
-
-_TRUSTED_PROXIES = frozenset(
-    p.strip() for p in os.getenv("TRUSTED_PROXY_IPS", "").split(",") if p.strip())
-
-
-def _client_ip(request: Request) -> str:
-    peer = (request.client.host if request.client else "unknown")
-    if peer in _TRUSTED_PROXIES:
-        forwarded = request.headers.get("x-forwarded-for")
-        if forwarded:
-            return forwarded.split(",")[-1].strip()[:64]
-    return peer[:64]
-
-
-@app.middleware("http")
-async def rate_limit_public(request: Request, call_next):
-    limit_config = _public_rate_limits.get(request.url.path)
-    if limit_config and request.method.upper() == "POST":
-        limit, window = limit_config
-        now = time.monotonic()
-        key = (request.url.path, _client_ip(request))
-        timestamps = _public_requests[key]
-        while timestamps and now - timestamps[0] >= window:
-            timestamps.popleft()
-        if len(timestamps) >= limit:
-            retry_after = max(1, int(window - (now - timestamps[0])))
-            return JSONResponse(
-                status_code=429,
-                content={"detail": "Too many requests. Please try again later."},
-                headers={"Retry-After": str(retry_after)},
-            )
-        timestamps.append(now)
-        if len(_public_requests) > 10000:
-            stale_before = now - 600
-            for request_key in list(_public_requests):
-                entries = _public_requests[request_key]
-                while entries and now - entries[0] >= 600:
-                    entries.popleft()
-                if not entries or entries[0] < stale_before:
-                    _public_requests.pop(request_key, None)
-    return await call_next(request)
+app.middleware("http")(limits.limit_public_forms)
 
 
 @app.middleware("http")

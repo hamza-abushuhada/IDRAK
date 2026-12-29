@@ -200,7 +200,8 @@ async def data_version(org_id):
     return v
 
 
-def cached(ttl: float):
+def cached(ttl: float, most: int | None = None):
+    """`most`: how many answers of this function to keep, for the ones that are large."""
     import functools
 
     def deco(fn):
@@ -215,7 +216,12 @@ def cached(ttl: float):
             if work is None:
                 async def run():
                     try:
-                        return cache_set(key, await fn(*args, **kwargs))
+                        value = cache_set(key, await fn(*args, **kwargs))
+                        if most:
+                            kept = sorted((k for k in _cache if k[0] == fn.__name__), key=lambda k: _cache[k][0])
+                            for k in kept[:-most]:
+                                _cache.pop(k, None)
+                        return value
                     finally:
                         _working.pop(key, None)
                 work = _working[key] = asyncio.create_task(run())

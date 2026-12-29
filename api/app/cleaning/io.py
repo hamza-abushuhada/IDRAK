@@ -2,6 +2,7 @@ import csv
 import datetime as dt
 import io
 import re
+import zipfile
 import zlib
 
 
@@ -31,6 +32,14 @@ def gunzip(data: bytes, limit: int = MAX_BYTES) -> bytes:
     return out + d.flush()
 
 
+def check_unpacked(data: bytes, limit: int = MAX_BYTES) -> None:
+    """An Excel file is a zip: a few kilobytes can hold gigabytes. The sizes are listed inside it, and
+    reading never goes past the listed size, so adding them up is enough."""
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        if sum(i.file_size for i in z.infolist()) > limit:
+            raise TooLarge(f"The file is larger than {limit // (1024 * 1024)} MB once unpacked")
+
+
 def file_format(filename: str, data: bytes) -> str:
     if data[:4] == _ZIP:
         return "xlsx"
@@ -45,6 +54,7 @@ def read_table(filename: str, data: bytes, sheet: str | None = None,
         data = gunzip(data)
     fmt = file_format(filename, data)
     if fmt == "xlsx":
+        check_unpacked(data)
         from openpyxl import load_workbook  # slow to load, so only when an Excel file arrives
 
         wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)

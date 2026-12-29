@@ -6,6 +6,7 @@ from unittest import mock
 
 import asyncpg
 from fastapi import Depends, FastAPI
+from fastapi.routing import iter_route_contexts
 from fastapi.testclient import TestClient
 
 from app import db
@@ -102,6 +103,6 @@ class WhereItApplies(unittest.TestCase):
 
     def test_insights_and_reports_are_marked_and_nothing_else(self):
         from app.main import app
-        marked = {r.path.split("/")[1] for r in app.routes if any(d.call is many_reads for d in getattr(getattr(r, "dependant", None), "dependencies", []))}
+        marked = {r.path.split("/")[1] for r in iter_route_contexts(app.routes) if any(d.call is many_reads for d in getattr(getattr(r, "dependant", None), "dependencies", []))}
         self.assertLessEqual({"insights", "reports"}, marked)
         self.assertFalse(marked & {"me", "ws", "data", "org", "public"})

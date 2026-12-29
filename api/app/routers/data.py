@@ -5,7 +5,7 @@ import uuid
 from collections import defaultdict
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .. import db, heavy, paging
 from ..auth import Ctx, require
@@ -362,9 +362,13 @@ async def undo_run(run_id: str, ctx: Ctx = Depends(require("clean_data"))):
     return await undo.undo_run(run_id, ctx)
 
 
+class ClearIn(BaseModel):
+    shop_name: str = Field(default="", max_length=300)
+
+
 @router.post("/clear-all")
-async def clear_all_data(ctx: Ctx = Depends(require("upload_data"))):
-    return await undo.clear_all_data(ctx)
+async def clear_all_data(body: ClearIn = ClearIn(), ctx: Ctx = Depends(require("manage_org"))):
+    return await undo.clear_all_data(ctx, body.shop_name)
 
 
 @router.delete("/uploads/{upload_id}")

@@ -3,16 +3,16 @@ name = "idrak-api"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "fastapi==0.115.6",
+    "fastapi==0.170.3",
     "uvicorn[standard]==0.32.1",
     "asyncpg==0.30.0",
-    "python-dotenv==1.0.1",
-    "PyJWT[crypto]==2.10.1",
+    "python-dotenv==1.2.5",
+    "PyJWT[crypto]==2.15.1",
     "cryptography==50.0.2",
     "httpx==0.28.1",
-    "python-multipart==0.0.20",
+    "python-multipart==0.0.37",
     "openpyxl==3.1.5",
-    "fpdf2==2.8.5",
+    "fpdf2==2.9.0",
     "uharfbuzz==0.57.0",
     "rapidfuzz==3.11.0",
     "hijridate==2.5.0",
