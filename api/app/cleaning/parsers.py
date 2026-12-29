@@ -4,6 +4,7 @@ import re
 from .arabic import CITY_LOOKUP, PAYMENT_LOOKUP, clean_text, fold_arabic, is_null, match_key, to_western_digits
 
 NUM_RE = re.compile(r"^-?\d+(\.\d+)?$")
+_PLAIN = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
 ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}(:\d{2})?)?$")
 E164 = re.compile(r"^\+962\d{8,9}$")
 EMAIL = re.compile(r"^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$")
@@ -31,6 +32,8 @@ def parse_number(v):
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         return float(v), None
     raw = str(v)
+    if _PLAIN.fullmatch(raw):  # nearly every cell; the steps below would leave it as it is
+        return float(raw), None
     s = clean_text(raw)
     if not s or is_null(s):
         return None, ("null_token" if s else None)

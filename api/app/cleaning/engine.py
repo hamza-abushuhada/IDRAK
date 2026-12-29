@@ -6,6 +6,7 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from itertools import chain
 
 from rapidfuzz import fuzz, process
 
@@ -541,15 +542,17 @@ def run(headers: list[str], rows: list[list], mapping: dict[str, str | None], ct
                         if kind in ("product", "person", "branch", "area", "category", "company") else {})
             if ident:
                 clashing = set()
+                by_key, by_name = defaultdict(list), defaultdict(list)
+                for v in ident:
+                    by_key[match_key(v)].append(v)
+                    by_name[fallback.get(v, (v,))[0]].append(v)
                 for v, mine in ident.items():
                     if any(len(mine.get(k, ())) > 1 for k in ("barcode", "sku")):
                         clashing.add(v)
                         continue
-                    for other, theirs in ident.items():
-                        if other != v and identities_clash(mine, theirs) and (
-                                match_key(v) == match_key(other) or fallback.get(v, (v,))[0] == fallback.get(other, (other,))[0]):
-                            clashing.add(v)
-                            break
+                    if any(other != v and identities_clash(mine, ident[other])
+                           for other in chain(by_key[match_key(v)], by_name[fallback.get(v, (v,))[0]])):
+                        clashing.add(v)
                 for ri in range(n):
                     if ri not in blank and raw[ri][ci] in clashing:
                         flags.append(Flag(ri, h, raw[ri][ci], "identity_conflict"))
