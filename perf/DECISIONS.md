@@ -189,3 +189,91 @@ With statistics that never saw the shop, branches (371 to 448 ms) and business o
 ## The final check: live code and new code side by side
 
 This computer changes speed by a factor of two while it is in use, so timings from different minutes can't be compared. For the last check both servers ran at once and were asked in turns, request by request (`tools/pair.py`). That is how the three slower reports above were found.
+
+**Every page**, live version and new version in alternating groups, medians of five Lighthouse runs, simulated slow 4G on phones. The blocking time (TBT) moved both ways from group to group and is not used.
+
+| Page | LCP ms | | Downloaded KB | | Layout shift |
+|---|---:|---:|---:|---:|---:|
+| `/ar` | 1490 → 1221 | -18% | 881 → 783 | -11% | 0.000 → 0.000 |
+| `/en` | 1347 → 1210 | -10% | 835 → 737 | -12% | 0.000 → 0.000 |
+| `/ar/login` | 5644 → 5311 | -6% | 825 → 742 | -10% | 0.005 → 0.005 |
+| `/ar/pricing` | 1067 → 1072 | +0% | 832 → 734 | -12% | 0.000 → 0.000 |
+| `/ar/app` | 1062 → 1060 | +0% | 976 → 711 | -27% | 0.000 → 0.000 |
+| `/ar/app/dashboard` | 7300 → 7377 | +1% | 957 → 906 | -5% | 0.078 → 0.014 |
+| `/ar/app/sales` | 6431 → 6207 | -3% | 753 → 701 | -7% | 0.013 → 0.013 |
+| `/ar/app/products` | 6578 → 6428 | -2% | 764 → 712 | -7% | 0.009 → 0.009 |
+| `/ar/health-check` | 1060 → 1068 | +1% | 829 → 731 | -12% | 0.001 → 0.001 |
+| `/ar/app/customers` | 6391 → 6499 | +2% | 747 → 695 | -7% | 0.012 → 0.012 |
+| `/ar/app/insights` | 6488 → 6490 | +0% | 759 → 708 | -7% | 0.603 → 0.016 |
+| `/ar/app/reports` | 6482 → 6346 | -2% | 732 → 680 | -7% | 0.000 → 0.000 |
+| `/ar/app/data` | 6684 → 6373 | -5% | 757 → 705 | -7% | 0.000 → 0.000 |
+| `/ar/app/suppliers` | 6459 → 6317 | -2% | 730 → 678 | -7% | 0.000 → 0.000 |
+| `/ar/app/reorder` | 7110 → 6957 | -2% | 841 → 789 | -6% | 0.000 → 0.000 |
+| `/ar/app/settings` | 6360 → 6212 | -2% | 768 → 716 | -7% | 0.000 → 0.000 |
+| `/ar` (desktop) | 433 → 389 | -10% | 901 → 855 | -5% | 0.000 → 0.000 |
+| `/ar/app/dashboard` (desktop) | 1495 → 1523 | +2% | 1177 → 1082 | -8% | 0.029 → 0.012 |
+| `/ar/app/sales` (desktop) | 1304 → 1287 | -1% | 1174 → 865 | -26% | 0.007 → 0.007 |
+| `/ar/app/insights` (desktop) | 1319 → 1233 | -7% | 1166 → 858 | -26% | 0.555 → 0.002 |
+
+Pages behind the sign-in download less, but the largest text still appears at about the same moment on a slow phone. It waits for the scripts, then for the sign-in check, then for the data. Shortening that chain is the largest thing left for the web.
+
+**Every read of the API**, first load, asked in turns with the live code. "Same" means a difference inside the noise.
+
+| Endpoint | Before ms | After ms | Change |
+|---|---:|---:|---:|
+| `/me` | 5 | 4 | same |
+| `/org` | 7 | 5 | same |
+| `/team` | 5 | 5 | same |
+| `/notifications` | 5 | 5 | same |
+| `/audit` | 6 | 6 | same |
+| `/goals` | 6 | 6 | same |
+| `/alerts` | 5 | 5 | same |
+| `/compliance` | 143 | 129 | -5% |
+| `/insights/dashboard?days=30` | 240 | 128 | -50% |
+| `/insights/dashboard?start=2025-12-28&end=2026-12-27` | 1679 | 711 | -58% |
+| `/insights/leaks` | 214 | 217 | same |
+| `/insights/forecast` | 642 | 479 | -27% |
+| `/insights/reorder` | 83 | 83 | same |
+| `/insights/customers` | 161 | 157 | same |
+| `/ws/sales?limit=25` | 12 | 13 | same |
+| `/ws/sales?q=SWF-2024&limit=25` | 173 | 171 | same |
+| `/ws/sales?offset=100000&limit=25` | 435 | 442 | same |
+| `/ws/products?limit=25` | 134 | 134 | same |
+| `/ws/customers?limit=25` | 161 | 160 | same |
+| `/ws/suppliers` | 9 | 9 | same |
+| `/ws/employees` | 49 | 50 | same |
+| `/ws/branches` | 185 | 146 | -23% |
+| `/ws/purchases` | 25 | 24 | same |
+| `/ws/sales/{id}` | 6 | 7 | same |
+| `/ws/products/{id}` | 105 | 97 | same |
+| `/ws/customers/{id}` | 159 | 161 | same |
+| `/ws/suppliers/{id}` | 7 | 8 | same |
+| `/data/uploads/{id}` | 112 | 108 | same |
+| `/data/runs/{id}` | 11 | 11 | same |
+| `/data/runs/{id}/grid` | 202 | 110 | -45% |
+| `/data/runs/{id}/grid?offset=500` | 194 | 108 | -44% |
+| `/data/uploads` | 6 | 6 | same |
+| `/data/rules` | 5 | 5 | same |
+| `/integrations/connections` | 5 | 5 | same |
+| `/whatsapp/orders` | 9 | 7 | same |
+| `/assistant/sessions` | 4 | 4 | same |
+| `/reports/catalog` | 6 | 5 | same |
+| `/reports/view/business_overview` | 414 | 328 | -9% |
+| `/reports/view/sales_performance` | 245 | 187 | -23% |
+| `/reports/view/profitability` | 252 | 175 | -29% |
+| `/reports/view/inventory` | 195 | 195 | same |
+| `/reports/view/customers` | 472 | 471 | same |
+| `/reports/view/branch_performance` | 64 | 63 | same |
+| `/reports/view/employee_performance` | 59 | 60 | same |
+| `/reports/view/suppliers` | 14 | 15 | same |
+| `/reports/view/money_leaks` | 227 | 233 | same |
+| `/reports/view/sales_channels` | 105 | 112 | same |
+| `/reports/export/sales_performance.pdf` | 1906 | 1729 | -8% |
+| `/reports/export/sales_performance.xlsx` | 507 | 470 | -7% |
+| `/reports/export/inventory.csv` | 227 | 222 | same |
+
+**Import, last run.** All nine files: live code 103.0 s, new code 77.3 s, in the same half hour. The data is identical to the fingerprint of every table. Importing everything a second time adds no sale, line, customer or product.
+
+**Answers.** 225 stored answers of the live code, compared field by field: 0 different.
+
+**Tests.** 1,758 run, 11 skipped, 0 failed. `tsc`, `eslint`, 51 interface tests and `next build` pass.
