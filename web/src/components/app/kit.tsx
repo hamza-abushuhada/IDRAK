@@ -50,8 +50,14 @@ export function Stat({ label, value, delta, hint, id, inverse, tone }: { label: 
   );
 }
 
-export function StatSkeleton() {
-  return <Card className="px-5 py-4"><Skeleton className="h-3 w-20" /><Skeleton className="mt-3 h-7 w-28" /></Card>;
+/** `hint`: the lines of small print the loaded card will have, so the page below doesn't slide when it arrives. */
+export function StatSkeleton({ hint = 0 }: { hint?: number }) {
+  return (
+    <Card className="px-5 py-4">
+      <Skeleton className="h-3 w-20" /><Skeleton className="mt-3 h-7 w-28" />
+      {Array.from({ length: hint }).map((_, i) => <Skeleton key={i} className={clsx("mt-1.5 h-3", i ? "w-20" : "w-32 max-w-full")} />)}
+    </Card>
+  );
 }
 
 export function Section({ title, subtitle, action, children, id, className, bodyClass }: { title: React.ReactNode; subtitle?: React.ReactNode; action?: React.ReactNode; children: React.ReactNode; id?: string; className?: string; bodyClass?: string }) {
