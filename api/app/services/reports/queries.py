@@ -43,20 +43,18 @@ async def products(org_id: str, start: dt.date, end: dt.date, branch_id: str | N
            "margin": "margin asc nulls last", "name": "name asc"}[order]
     bf, ba = _bf(branch_id, 4)
     n = 4 + len(ba)
+    where = f"s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}"
     return await db.fetch(f"""
         select p.id, p.name, p.name_ar, c.name category, c.name_ar category_ar,
                t.qty, t.revenue, t.cogs, t.profit, t.margin, t.below_cost_lines
-        from (select si.product_id,
-                     sum(si.quantity*{N.SIGN}) qty,
-                     sum({N.NET_LINE}*{N.SIGN}) revenue,
-                     sum(si.unit_cost*si.quantity*{N.SIGN}) filter (where {N.KNOWN_COST}) cogs,
-                     sum({N.LINE_PROFIT}*{N.SIGN}) profit,
-                     {N.LINE_MARGIN} margin,
-                     count(*) filter (where {N.SOLD_BELOW_COST} and s.status='completed') below_cost_lines
-              from sale_items si
-              join sales s on s.id=si.sale_id
-              cross join lateral {N.SALE_GROSS} lg
-              where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
+        from (select l.product_id,
+                     {N.LINES_QTY} qty,
+                     {N.LINES_REVENUE} revenue,
+                     {N.LINES_COST} cogs,
+                     {N.LINES_PROFIT} profit,
+                     {N.LINES_MARGIN} margin,
+                     count(*) filter (where l.below and l.status='completed') below_cost_lines
+              from {N.sold_lines(where, f", {N.SOLD_BELOW_COST} below")}
               group by 1) t
         join products p on p.id=t.product_id
         left join categories c on c.id=p.category_id
@@ -74,17 +72,20 @@ async def products_count(org_id: str, start: dt.date, end: dt.date, branch_id: s
 
 async def categories(org_id: str, start: dt.date, end: dt.date, branch_id: str | None = None) -> list[dict]:
     bf, ba = _bf(branch_id, 4)
+    where = f"s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}"
     return await db.fetch(f"""
+        with t as materialized (
+              select l.product_id, {N.LINES_QTY} qty, {N.LINES_REVENUE} revenue, {N.LINES_COST} cogs,
+                     {N.LINES_PROFIT} profit, {N.LINES_COSTED} costed
+              from {N.sold_lines(where)} group by 1)
         select coalesce(c.name,'(uncategorised)') name, c.name_ar,
-               sum(si.quantity*{N.SIGN}) qty,
-               sum({N.NET_LINE}*{N.SIGN}) revenue,
-               sum(si.unit_cost*si.quantity*{N.SIGN}) filter (where {N.KNOWN_COST}) cogs,
-               sum({N.LINE_PROFIT}*{N.SIGN}) profit,
-               {N.LINE_MARGIN} margin
-        from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id
+               sum(t.qty) qty,
+               sum(t.revenue) revenue,
+               sum(t.cogs) cogs,
+               sum(t.profit) profit,
+               case when sum(t.costed) > 0 then 100*sum(t.profit)/sum(t.costed) end margin
+        from t join products p on p.id=t.product_id
         left join categories c on c.id=p.category_id
-        cross join lateral {N.SALE_GROSS} lg
-        where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
         group by 1,2
         union all
         select 'Refunds without a product', 'مرتجعات بمبلغ بلا صنف', null, sum({N.NET_SALE}*{N.SIGN}), null, null, null

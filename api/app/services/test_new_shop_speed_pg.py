@@ -9,8 +9,8 @@ from app.services.reports import builders as B
 from app.services.reports import filters as F
 from app.services.test_money_truth_pg import MoneyCase
 
-SALES = 10_000
-LONGEST_QUERY = 3
+SALES = 50_000
+LONGEST_QUERY = 10
 
 
 class AShopImportedAMinuteAgo(MoneyCase):
@@ -49,6 +49,7 @@ class AShopImportedAMinuteAgo(MoneyCase):
         pages = {
             "money leaks": lambda: I.leaks(org),
             "dashboard": lambda: I.dashboard(org, 90, None, None, None),
+            "dashboard, a year": lambda: I.dashboard(org, 365, None, None, None),
             "forecast": lambda: I.forecast(org),
             "customers": lambda: I.rfm(org),
             "reorder": lambda: I.reorder(org, 14, None),

@@ -55,12 +55,14 @@ def differ(a, b, at="") -> list[str]:
     if type(a) is not type(b) and not (isinstance(a, (int, float)) and isinstance(b, (int, float))):
         return [f"{at}: {str(a)[:60]} -> {str(b)[:60]}"]
     if isinstance(a, dict):
-        extra = [f"{at}: keys {sorted(set(a) ^ set(b))}"] if list(a) != list(b) else []
-        return extra + [x for k in a if k in b for x in differ(a[k], b[k], f"{at}.{k}")]
+        extra = [f"{at}: keys {sorted(set(a) ^ set(b))}"] if set(a) != set(b) else []
+        return extra + [x for k in a if k in b and k != "generated_at" for x in differ(a[k], b[k], f"{at}.{k}")]
     if isinstance(a, list):
         if len(a) != len(b):
             return [f"{at}: {len(a)} rows -> {len(b)}"]
         return [x for i, (p, q) in enumerate(zip(a, b)) for x in differ(p, q, f"{at}[{i}]")]
+    if isinstance(a, str) and "\n" in a and len(a.splitlines()) == len(b.splitlines()):  # a CSV file: show the lines, leave out when it was made
+        return [f"{at} line {i}: {p[:80]} -> {q[:80]}" for i, (p, q) in enumerate(zip(a.splitlines(), b.splitlines())) if p != q and not p.startswith("Generated")]
     return [] if a == b else [f"{at}: {str(a)[:60]} -> {str(b)[:60]}"]
 
 

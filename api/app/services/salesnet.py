@@ -68,6 +68,28 @@ LINE_MARGIN = f"""(case when sum({LINE_COSTED}*{SIGN}) > 0
   then 100*sum({LINE_PROFIT}*{SIGN})/sum({LINE_COSTED}*{SIGN}) end)"""
 
 
+def sold_lines(where: str, extra: str = "") -> str:
+    """Every line of the chosen sales with its share of what was paid, read in one pass. For whole-shop figures.
+    `where` may only choose sales: leaving a line out would change what the others are shares of. Filter by product
+    or join products after grouping, not here."""
+    return f"""(select si.product_id, s.sold_at, s.branch_id, s.status, si.quantity, si.unit_cost, {KNOWN_COST} known, {SIGN} sg,
+      (si.line_total * {NET_SALE} / nullif(sum(si.line_total) over (partition by si.sale_id),0)) net{extra}
+      from sales s join sale_items si on si.sale_id=s.id where {where}) l"""
+
+
+LINES_QTY = "sum(l.quantity*l.sg)"
+
+LINES_REVENUE = "sum(l.net*l.sg)"
+
+LINES_COST = "sum(l.unit_cost*l.quantity*l.sg) filter (where l.known)"
+
+LINES_PROFIT = "sum((case when l.known then l.net - l.unit_cost*l.quantity end)*l.sg)"
+
+LINES_COSTED = "sum((case when l.known then l.net end)*l.sg)"
+
+LINES_MARGIN = f"(case when {LINES_COSTED} > 0 then 100*{LINES_PROFIT}/{LINES_COSTED} end)"
+
+
 def margin_pct(profit, costed_revenue):
     if profit is None or not costed_revenue or costed_revenue <= 0:
         return None
