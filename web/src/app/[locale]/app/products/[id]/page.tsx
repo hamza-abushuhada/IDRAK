@@ -5,7 +5,8 @@ import type { EChartsCoreOption } from "echarts/core";
 import { useLocale, useTx } from "@/i18n";
 import { useApiMutation, useApiQuery } from "@/lib/useApi";
 import { date, num } from "@/lib/format";
-import Chart, { axisStyle, PALETTE } from "@/components/app/Chart";
+import Chart, { warmChart } from "@/components/app/Chart";
+import { axisStyle, PALETTE } from "@/components/app/chart-style";
 import { ErrorBox, LinkCell, Money, N, PageHeader, Section, Stat, useName } from "@/components/app/kit";
 import { useSession } from "@/components/app/session";
 import { Badge, Button, Empty, Input, Label, ProgressBar } from "@/components/ui";
@@ -14,6 +15,8 @@ import { BackLink, DetailSkeleton, RoleNote, useHref } from "@/components/worksp
 import { daysUntil, listMargin } from "@/components/workspace/products";
 import type { ForecastBasis } from "@/components/insights/types";
 import { forecastGap } from "@/components/insights/common";
+
+warmChart();
 
 type Product = {
   sold30: number; revenue30: number; profit30: number | null; margin30: number | null; cost_known: boolean;

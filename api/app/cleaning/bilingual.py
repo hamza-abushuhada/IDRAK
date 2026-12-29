@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 from .arabic import UNIT_MAP, clean_text, is_arabic, match_key, skeleton
 
@@ -31,10 +32,12 @@ def _skel(word: str) -> str:
     return skeleton(word).replace("j", "g").replace(" ", "")
 
 
+@lru_cache(maxsize=50_000)
 def _en_words(name: str) -> list[str]:
     return [w for w in match_key(name).split() if w not in STOP and not _QTY.match(w)]
 
 
+@lru_cache(maxsize=50_000)
 def _ar_forms(name: str) -> tuple[set[str], set[str]]:
     words = set()
     for w in match_key(name).split():
@@ -47,6 +50,7 @@ def _ar_forms(name: str) -> tuple[set[str], set[str]]:
     return words, {s for w in words if len(s := _skel(w)) >= 2}
 
 
+@lru_cache(maxsize=50_000)
 def _litres(name: str) -> set[float]:
     s = clean_text(name).lower()
     for pat, rep in UNIT_MAP:

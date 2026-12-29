@@ -6,12 +6,15 @@ import type { EChartsCoreOption } from "echarts/core";
 import { useLocale, useTx } from "@/i18n";
 import { useApiMutation, useApiQuery } from "@/lib/useApi";
 import { date } from "@/lib/format";
-import Chart, { axisStyle, PALETTE } from "@/components/app/Chart";
+import Chart, { warmChart } from "@/components/app/Chart";
+import { axisStyle, PALETTE } from "@/components/app/chart-style";
 import { Delta, ErrorBox, Money, N, Section, useName } from "@/components/app/kit";
 import { useSession } from "@/components/app/session";
 import { Button, Card, Empty, Select, Skeleton } from "@/components/ui";
 import { toast } from "@/components/ui/toast";
 import { useQueryParams } from "@/components/workspace/common";
+
+warmChart();
 
 type Branch = {
   id: string; name: string; name_ar: string | null; city: string | null; area: string | null; revenue30: number; tx30: number; prev30: number; disc30: number;

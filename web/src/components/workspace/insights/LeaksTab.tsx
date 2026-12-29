@@ -65,10 +65,10 @@ export default function LeaksTab() {
                 return <LeakCard key={`${l.kind}-${i}`} l={l} id={id} defaultOpen={false} />;
               })}
           </div>
-          <p className="mt-6 text-[12px] text-ink-3">
+          {d && <p className="mt-6 text-[12px] text-ink-3">
             {tx("Monthly figures are estimates from the last 60–90 days of sales, purchases and stock counts. Tied-up amounts are stock value at cost.",
               "الأرقام الشهرية تقديرية من آخر 60–90 يوم مبيعات ومشتريات وجرد. المبالغ العالقة هي قيمة البضاعة بسعر التكلفة.")}
-          </p>
+          </p>}
         </>
       )}
     </div>
@@ -78,7 +78,21 @@ export default function LeaksTab() {
 function Total({ d }: { d?: Leaks }) {
   const tx = useTx();
   const locale = useLocale();
-  if (!d) return <Card className="p-6"><Skeleton className="h-4 w-48" /><Skeleton className="mt-4 h-10 w-80 max-w-full" /></Card>;
+  // Same shape as the loaded card, so the list under it doesn't slide down when the numbers arrive.
+  if (!d) return (
+    <Card className="overflow-hidden">
+      <div className="grid gap-0 md:grid-cols-[1.4fr_1fr]">
+        <div className="border-b border-line/70 p-6 md:border-b-0 md:border-e">
+          <Skeleton className="h-4 w-48" /><Skeleton className="mt-3 h-11 w-80 max-w-full" />
+          <Skeleton className="mt-4 h-4 w-full" /><Skeleton className="mt-2 h-4 w-2/3" />
+        </div>
+        <div className="p-6">
+          <Skeleton className="mb-4 h-4 w-48" />
+          <div className="space-y-3">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-7 w-full" />)}</div>
+        </div>
+      </div>
+    </Card>
+  );
   const monthly = d.items.filter((i) => !ONE_OFF.includes(i.kind));
   const byKind = Object.entries(monthly.reduce<Record<string, number>>((a, i) => ({ ...a, [i.kind]: (a[i.kind] || 0) + (i.amount_jod || 0) }), {})).sort((a, b) => b[1] - a[1]);
   return (

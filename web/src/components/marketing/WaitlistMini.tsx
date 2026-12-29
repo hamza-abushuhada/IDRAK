@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { publicApi } from "@/lib/api";
+import { publicApi } from "@/lib/http";
 import { Spinner } from "@/components/ui";
 import { useCopy } from "./use-copy";
 import { Arrow } from "./primitives";

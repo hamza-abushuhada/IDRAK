@@ -1,3 +1,4 @@
+import asyncio
 import datetime as dt
 import hashlib
 import re
@@ -11,16 +12,15 @@ from pydantic import BaseModel, Field
 import html
 
 from .. import db
-from ..auth import Ctx, User, require
+from ..auth import Ctx, User, many_reads, require
 from ..config import settings
 from ..services import email
 from ..services import insights as I
 from ..services import reports as R
-from ..services.reports import render_pdf, render_sheets
 from ..services.reports.document import fmt_value, pick
 from .whatsapp import public_base
 
-router = APIRouter(prefix="/reports", tags=["reports"])
+router = APIRouter(prefix="/reports", tags=["reports"], dependencies=[Depends(many_reads)])
 public_router = APIRouter(prefix="/public", tags=["public"])
 
 
@@ -149,20 +149,27 @@ def _download(body, media: str, pretty: str, how: str) -> Response:
     })
 
 
+def _drawn(doc, fmt: str, locale: str) -> bytes:
+    # The PDF and Excel libraries are slow to load: only the first file on a server waits for its own.
+    if fmt == "pdf":
+        from ..services.reports import render_pdf
+        return render_pdf.to_pdf(doc, locale)
+    from ..services.reports import render_sheets
+    return (render_sheets.to_xlsx if fmt == "xlsx" else render_sheets.to_csv)(doc, locale)
+
+
+_MEDIA = {"pdf": "application/pdf", "csv": "text/csv; charset=utf-8",
+          "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
+
+
 async def _file(report_id: str, fmt: str, ctx: Ctx, locale: str, *, granularity: str, stock_view: str, **asked):
     _, f, doc = await _build(report_id, ctx, page=1, granularity=granularity, stock_view=stock_view, **asked)
     await _widen_for_export(report_id, ctx.org_id, f, doc, granularity=granularity, stock_view=stock_view)
 
-    if fmt == "pdf":
-        body, media = render_pdf.to_pdf(doc, locale), "application/pdf"
-    elif fmt == "xlsx":
-        body = render_sheets.to_xlsx(doc, locale)
-        media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    else:
-        body, media = render_sheets.to_csv(doc, locale), "text/csv; charset=utf-8"
+    body = await asyncio.to_thread(_drawn, doc, fmt, locale)
 
     stem = f"idrak-{_SAFE_NAME.sub('-', report_id)}-{f.period.start}_{f.period.end}"
-    return body, media, f"{stem}.{fmt}", f, doc
+    return body, _MEDIA[fmt], f"{stem}.{fmt}", f, doc
 
 
 SENDS_A_DAY = 50

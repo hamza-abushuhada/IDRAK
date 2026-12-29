@@ -6,11 +6,14 @@ import { useLocale, useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
 import { date, num } from "@/lib/format";
 import { ErrorBox, Money, N, Section, Stat, StatSkeleton, Table, useName } from "@/components/app/kit";
-import Chart, { INK, PALETTE, axisStyle } from "@/components/app/Chart";
+import Chart, { warmChart } from "@/components/app/Chart";
+import { INK, PALETTE, axisStyle } from "@/components/app/chart-style";
 import { ScreenFilters } from "@/components/app/ScreenFilters";
 import { Badge, Card, Empty, Skeleton } from "@/components/ui";
 import { ChartSkeleton, PageSkeleton, forecastGap, oneOf, useParamState, useSetParams } from "@/components/insights/common";
 import type { Forecast } from "@/components/insights/types";
+
+warmChart();
 
 const HORIZONS = ["30", "90", "180"] as const;
 
@@ -61,7 +64,7 @@ function ForecastScreen() {
       {q.error ? <ErrorBox error={q.error} retry={() => q.refetch()} /> : (
         <>
           <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-            {!d ? [0, 1, 2, 3].map((i) => <StatSkeleton key={i} />) : (<>
+            {!d ? [0, 1, 2, 3].map((i) => <StatSkeleton key={i} hint={2} />) : (<>
               <RamadanCard d={d} />
               <Stat label={tx("Expected next 30 days", "المتوقع بالـ 30 يوم الجاية")} value={<N v={d.next30_qty} />} hint={d.sufficient ? tx("units", "قطعة") : tx("not enough history yet", "التاريخ مش كافي لسّا")} tone="terra" />
               <Stat label={tx("Net sales next 30 days", "صافي مبيعات الـ 30 يوم الجاية")} value={<Money v={d.next30_revenue} compact />} hint={d.sufficient ? tx(`at ~${num(d.unit_price, 3)} JD / unit`, `على متوسط ${num(d.unit_price, 3)} د.أ للقطعة`) : tx("not enough history yet", "التاريخ مش كافي لسّا")} />

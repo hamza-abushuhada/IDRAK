@@ -7,11 +7,14 @@ import { ApiError } from "@/lib/api";
 import { useApiQuery } from "@/lib/useApi";
 import { usePagedRows } from "@/lib/usePaged";
 import { date, jd, num, timeAgo } from "@/lib/format";
-import Chart, { axisStyle, PALETTE } from "@/components/app/Chart";
+import Chart, { warmChart } from "@/components/app/Chart";
+import { axisStyle, PALETTE } from "@/components/app/chart-style";
 import { ErrorBox, N, PageHeader, Pager, Section, Stat, StatSkeleton, Table, useName, type Col } from "@/components/app/kit";
 import { Badge, Button, Card, Empty, Skeleton, Tabs } from "@/components/ui";
 import { useHref } from "@/components/workspace/common";
 import { INDUSTRIES, PLANS } from "@/components/workspace/org";
+
+warmChart();
 
 type Tenant = {
   id: string; name: string; name_ar: string | null; industry: string; city: string | null; plan: string; created_at: string; is_demo: boolean;

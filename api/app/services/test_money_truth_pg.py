@@ -372,7 +372,7 @@ class ProductTotalsCase(MoneyCase):
         with mock.patch.object(db, 'fetch', watch):
             await I.dashboard(str(self.org), 7)
             await Q.products(str(self.org), self.today, self.today)
-        named = [q for q in seen if q.startswith('select p.id, p.name, p.name_ar') and 'from sale_items' in q]
+        named = [q for q in seen if 'p.id, p.name, p.name_ar' in q and 'over (partition by si.sale_id)' in q]
         self.assertEqual(len(named), 2)
         for q in named:
             self.assertLess(q.index('group by 1)'), q.index('join products'))

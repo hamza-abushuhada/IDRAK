@@ -1,6 +1,7 @@
 import datetime as dt
 from collections import defaultdict
 
+from ... import heavy
 from ...cleaning.arabic import place_key
 from .. import branches as branch_upkeep
 from .job import Job
@@ -22,7 +23,9 @@ class ProductsImport:
         self._main_branch = None
 
     async def run(self) -> None:
+        turns = heavy.Turns()
         for index, row in enumerate(self.job.sheet.rows):
+            await turns.rest()
             if self.get(row, "product"):
                 await self._row(index, row)
         await self._save_minimums()

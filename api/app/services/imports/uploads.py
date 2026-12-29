@@ -1,10 +1,11 @@
 import hashlib
+import json
 import logging
 import time
 
 from fastapi import HTTPException
 
-from ... import db
+from ... import db, heavy
 from ...auth import Ctx
 from ...cleaning import sector as SEC
 from ...cleaning.fields import ENTITY_KEY, ENTITY_LABELS, FIELDS, LABELS, NEEDS, entity_state
@@ -52,9 +53,14 @@ def content_hash(headers: list[str], rows: list[list]) -> str:
     return h.hexdigest()
 
 
+def _stored(rows: list[list]) -> str:
+    """The rows as JSON text, one row at a time: a single call for a large file would hold up every other thread."""
+    return "[" + ",".join(json.dumps([v if isinstance(v, (int, float, str)) or v is None else str(v) for v in r]) for r in rows) + "]"
+
+
 async def create_upload(ctx: Ctx, filename: str, data: bytes, source: str = "upload", batch_id: str | None = None):
     try:
-        headers, rows, sheets = read_table(filename, data)
+        headers, rows, sheets = await heavy.run(len(data) > heavy.LARGE_BYTES, read_table, filename, data)
     except (TooManyRows, TooLarge) as e:
         raise too_big(e) from e
     except Exception as e:
@@ -69,6 +75,7 @@ async def create_upload(ctx: Ctx, filename: str, data: bytes, source: str = "upl
         raise HTTPException(422, {"en": f"A column can't be named {reserved}",
                                   "ar": f"ما بصير يكون اسم عمود {whole(reserved)}."})
     mapping = await columns.read(ctx, headers, rows)
+    large = len(rows) > heavy.LARGE_ROWS
     entity = entity_state(headers, mapping)["entity"]
     prior = await columns.industry(ctx.org_id)
     mapping[SEC.SECTOR_KEY] = {"detected": SEC.detect(headers, rows, prior)}
@@ -76,12 +83,12 @@ async def create_upload(ctx: Ctx, filename: str, data: bytes, source: str = "upl
     vals = "$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'mapped'"
     extra: tuple = ()
     if await uploads_have_hash():
-        cols, vals, extra = cols + ",content_hash", vals + ",$13", (content_hash(headers, rows),)
+        cols, vals, extra = cols + ",content_hash", vals + ",$13", (await heavy.run(large, content_hash, headers, rows),)
     uid = await db.fetchval(f"insert into uploads({cols}) values({vals}) returning id",
                             ctx.org_id, ctx.user.id, batch_id, filename, len(data), source, entity, sheets[0] if sheets else None, len(rows), len(headers), headers, mapping,
                             *extra)
-    safe_rows = [[v if isinstance(v, (int, float, str)) or v is None else str(v) for v in r] for r in rows]
-    await db.execute("insert into upload_data(upload_id, org_id, raw_rows) values($1,$2,$3)", uid, ctx.org_id, safe_rows)
+    await db.execute("insert into upload_data(upload_id, org_id, raw_rows) values($1,$2,$3::text::jsonb)", uid, ctx.org_id,
+                     await heavy.run(large, _stored, rows))
     await db.audit(ctx.org_id, ctx.user.id, "upload.created", "upload", str(uid), {"file": filename, "rows": len(rows)})
     return await get_upload(str(uid), ctx)
 

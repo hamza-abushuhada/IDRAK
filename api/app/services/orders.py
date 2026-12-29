@@ -177,7 +177,7 @@ async def _chosen(c, org_id, customer_id) -> dict:
 
 
 async def paste(org_id, text: str, name: str | None, phone: str | None, customer_id=None, files: list[tuple[str, bytes]] = ()) -> str:
-    read_files = [(attachments.read_one(n, data), data) for n, data in files]
+    read_files = list(zip(await asyncio.to_thread(lambda: [attachments.read_one(*f) for f in files]), [data for _, data in files]))
     async with db.transaction() as c:
         if customer_id:
             who = await _chosen(c, org_id, customer_id)

@@ -525,8 +525,10 @@ def _section(pdf: ReportPDF, s: Section) -> None:
 
 
 def to_pdf(doc: Document, locale: str = "en") -> bytes:
-    first = _render(doc, locale, 0)
-    return bytes(_render(doc, locale, first.page_no()).output())
+    pdf = _render(doc, locale, 0)
+    if pdf.page_no() > 1:  # drawn again, now that "page 1 of 5" is known
+        pdf = _render(doc, locale, pdf.page_no())
+    return bytes(pdf.output())
 
 
 def _render(doc: Document, locale: str, total_pages: int) -> ReportPDF:

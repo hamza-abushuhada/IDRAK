@@ -7,11 +7,14 @@ import { useLocale, useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
 import { usePagedQuery } from "@/lib/usePaged";
 import { date } from "@/lib/format";
-import Chart, { axisStyle, PALETTE } from "@/components/app/Chart";
+import Chart, { warmChart } from "@/components/app/Chart";
+import { axisStyle, PALETTE } from "@/components/app/chart-style";
 import { ErrorBox, Money, N, PageHeader, Pager, Section, Stat, Table, useName, type Col } from "@/components/app/kit";
 import { Badge, Empty } from "@/components/ui";
 import { BackLink, DetailSkeleton, KV, useHref } from "@/components/workspace/common";
 import { listMargin, type ProductRow } from "@/components/workspace/products";
+
+warmChart();
 
 type Purchase = { id: string; po_number: string; ordered_at: string; received_at: string | null; status: string; total: number; branch: string | null; branch_ar: string | null; emailed_at: string | null };
 type Supplier = {

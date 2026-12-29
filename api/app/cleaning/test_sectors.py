@@ -1,4 +1,3 @@
-import json
 import os
 import unittest
 import uuid
@@ -222,7 +221,7 @@ class Clothing(unittest.IsolatedAsyncioTestCase):
     async def test_sizes_and_colours_are_saved_with_the_sale_lines(self):
         blocking = [[f["row"], f["column"], f["reason"]] for f in self.p.res["flags"] if result.blocks(f, self.p.fields.get)]
         res, conn = await import_cleaned(self.p, blocking)
-        lines = [json.loads(r["attributes"]) for r in conn.copies["_idrak_attrs"] if r["kind"] == "item"]
+        lines = [r["attributes"] for r in conn.copies["sale_items"] if r["attributes"]]
         self.assertTrue(lines and all("size" in a and "color" in a for a in lines))
         self.assertEqual(set(res["imported"]["attributes"]["keys"]), {"size", "color"})
         self.assertEqual(len(lines), res["imported"]["attributes"]["lines"])
@@ -273,11 +272,10 @@ class Pharmacy(unittest.IsolatedAsyncioTestCase):
     async def test_batch_strength_insurer_and_expiry_are_saved_and_the_return_nets_out(self):
         p = self.p
         res, conn = await import_cleaned(p, [])
-        saved = conn.copies["_idrak_attrs"]
-        line = [json.loads(r["attributes"]) for r in saved if r["kind"] == "item"]
+        line = [r["attributes"] for r in conn.copies["sale_items"] if r["attributes"]]
         self.assertTrue(all({"batch_number", "strength"} <= set(a) for a in line))
         self.assertTrue(any("expiry_date" in a for a in line))
-        invoice = [json.loads(r["attributes"]) for r in saved if r["kind"] == "sale"]
+        invoice = [r["attributes"] for r in conn.copies["sales"] if r["attributes"]]
         self.assertTrue(invoice and all(set(a) == {"insurance"} for a in invoice))
         sales = conn.copies["sales"]
         gross = sum((s["total"] for s in sales if s["status"] == "completed"), Decimal("0"))

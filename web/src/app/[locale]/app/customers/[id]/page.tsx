@@ -6,10 +6,13 @@ import { useLocale, useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
 import { usePagedQuery } from "@/lib/usePaged";
 import { date, dateTime, num } from "@/lib/format";
-import Chart, { axisStyle, PALETTE } from "@/components/app/Chart";
+import Chart, { warmChart } from "@/components/app/Chart";
+import { axisStyle, PALETTE } from "@/components/app/chart-style";
 import { ErrorBox, Money, N, PageHeader, Pager, Section, Stat, Table, useName, type Col } from "@/components/app/kit";
 import { Badge, Empty } from "@/components/ui";
 import { BackLink, DetailSkeleton, KV, SEGMENT_TONE, useHref } from "@/components/workspace/common";
+
+warmChart();
 
 type Customer = {
   id: string; full_name: string; full_name_ar: string | null; phone: string | null; email: string | null; gender: string | null; city: string | null; area: string | null;

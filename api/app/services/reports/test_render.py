@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import re
 import unittest
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 from . import builders as B
@@ -269,6 +271,23 @@ class Exports(unittest.TestCase):
         for loc in LOCALES:
             blob = render_pdf.to_pdf(self.docs["business_overview"], loc)
             self.assertNotIn(b"{nb}", blob)
+
+    def test_pdfs_drawn_at_the_same_time_are_the_same_as_one_by_one(self):
+        def draw(job):
+            return re.sub(rb"/CreationDate[^\n]*|/ID[^\n]*", b"", render_pdf.to_pdf(*job))
+
+        jobs = [(doc, loc) for doc in list(self.docs.values())[:4] for loc in LOCALES]
+        with ThreadPoolExecutor(4) as pool:
+            self.assertEqual(list(pool.map(draw, jobs)), [draw(j) for j in jobs])
+
+    def test_the_last_page_knows_how_many_there_are(self):
+        for rid in ("business_overview", "sales_performance", "money_leaks"):
+            seen = []
+            real = render_pdf._render
+            with mock.patch.object(render_pdf, "_render", side_effect=lambda *a: seen.append((a[2], real(*a))) or seen[-1][1]):
+                render_pdf.to_pdf(self.docs[rid], "en")
+            pages = seen[-1][1].page_no()
+            self.assertEqual([t for t, _ in seen], [0, pages] if pages > 1 else [0])
 
     def test_every_report_produces_a_real_workbook(self):
         for rid, doc in self.docs.items():

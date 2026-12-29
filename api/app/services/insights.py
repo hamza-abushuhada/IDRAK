@@ -88,35 +88,63 @@ def _branch_filter(branch_id, idx):
     return (f" and s.branch_id = ${idx}", [branch_id]) if branch_id else ("", [])
 
 
-async def headline(org_id: str, start: dt.date, end: dt.date, branch_id: str | None = None) -> dict:
-    bf, bargs = _branch_filter(branch_id, 4)
-    r = await db.fetchrow(f"""
+def _sales_money(bf: str) -> str:
+    """One row for each sale of the period with its money worked out."""
+    return f"""
         with s as (select s.*, {N.SIGN} sg, {N.LAB_FLIP} lab_flip
                    from sales s where s.org_id=$1 and amman_date(s.sold_at) between $2 and $3 {bf}),
-             m as (select s.status, s.sg, s.customer_id, (s.status='completed' or s.lab_flip) sold,
+             m as (select amman_date(s.sold_at) d, coalesce(s.channel,'direct') channel,
+                          s.status, s.sg, s.customer_id, (s.status='completed' or s.lab_flip) sold,
                           {N.NET_SALE} net, s.shipping, s.fees, {N.COLLECTED} collected,
                           sm.units, sm.lines, sm.uncosted_lines, sm.known, sm.discount disc, sm.costed, sm.profit
-                   from s cross join lateral {N.SALE_MONEY})
-        select coalesce(sum(net) filter (where sold),0) gross_sales,
-               coalesce(sum(net) filter (where status='returned'),0) returns_value,
-               coalesce(sum(net*sg),0) revenue,
-               coalesce(sum(shipping*sg),0) shipping,
-               coalesce(sum(fees*sg),0) fees,
-               coalesce(sum(collected*sg),0) collected,
-               count(*) filter (where status='completed') tx,
-               coalesce(sum(disc) filter (where status='completed'),0) discounts,
-               count(*) filter (where status='void') voids,
-               count(*) filter (where status='returned') returns,
-               count(distinct customer_id) filter (where status='completed') customers,
-               case when bool_or(known) then sum(profit) filter (where sold) end gross_profit,
-               case when bool_or(known) then sum(profit*sg) end profit,
-               coalesce(sum(costed) filter (where sold),0) gross_costed,
-               coalesce(sum(costed*sg),0) costed_revenue,
-               coalesce(sum(units*sg),0) units,
-               coalesce(sum(uncosted_lines) filter (where sold),0) lines_without_cost,
-               coalesce(sum(lines) filter (where sold),0) cost_lines,
-               coalesce(sum(net-costed) filter (where sold),0) revenue_without_cost
-        from m""", org_id, start, end, *bargs)
+                   from s cross join lateral {N.SALE_MONEY})"""
+
+
+HEADLINE = """coalesce(sum(net) filter (where sold),0) gross_sales,
+    coalesce(sum(net) filter (where status='returned'),0) returns_value,
+    coalesce(sum(net*sg),0) revenue,
+    coalesce(sum(shipping*sg),0) shipping,
+    coalesce(sum(fees*sg),0) fees,
+    coalesce(sum(collected*sg),0) collected,
+    count(*) filter (where status='completed') tx,
+    coalesce(sum(disc) filter (where status='completed'),0) discounts,
+    count(*) filter (where status='void') voids,
+    count(*) filter (where status='returned') returns,
+    count(distinct customer_id) filter (where status='completed') customers,
+    case when bool_or(known) then sum(profit) filter (where sold) end gross_profit,
+    case when bool_or(known) then sum(profit*sg) end profit,
+    coalesce(sum(costed) filter (where sold),0) gross_costed,
+    coalesce(sum(costed*sg),0) costed_revenue,
+    coalesce(sum(units*sg),0) units,
+    coalesce(sum(uncosted_lines) filter (where sold),0) lines_without_cost,
+    coalesce(sum(lines) filter (where sold),0) cost_lines,
+    coalesce(sum(net-costed) filter (where sold),0) revenue_without_cost"""
+
+
+async def headline(org_id: str, start: dt.date, end: dt.date, branch_id: str | None = None) -> dict:
+    bf, bargs = _branch_filter(branch_id, 4)
+    return _headline(await db.fetchrow(f"{_sales_money(bf)} select {HEADLINE} from m", org_id, start, end, *bargs))
+
+
+async def _money(org_id: str, start: dt.date, end: dt.date, branch_id: str | None) -> tuple[dict, list[dict], list[dict]]:
+    """The headline, the days and the channels of one period, from a single reading of its sales."""
+    bf, bargs = _branch_filter(branch_id, 4)
+    head, *groups = await db.fetch(f"""{_sales_money(bf)}, k as materialized (select * from m)
+        select 0 part, null::date as day, null::text as channel, 0::numeric as costed, {HEADLINE} from k
+        union all
+        select part, d, channel, costed, null, null, revenue, null, null, null, tx, null, null, null, null, null, profit,
+               null, null, null, null, null, null
+        from (select 1 + grouping(d) part, d, channel, coalesce(sum(costed*sg),0) costed, sum(net*sg) revenue,
+                     count(*) filter (where status='completed') tx, case when bool_or(known) then sum(profit*sg) end profit
+              from k where status in ('completed','returned') group by grouping sets ((d), (channel))) g
+        order by part, day, revenue desc""", org_id, start, end, *bargs)
+    shown = ("revenue", "tx", "profit", "costed")
+    return (_headline({k: v for k, v in head.items() if k not in ("part", "day", "channel", "costed")}),
+            [{"d": g["day"], **{k: g[k] for k in shown}} for g in groups if g["part"] == 1],
+            [{k: g[k] for k in ("channel", "tx", "revenue", "profit", "costed")} for g in groups if g["part"] == 2])
+
+
+def _headline(r: dict) -> dict:
     r["net_sales"] = r["revenue"]
     if not r["tx"] and not r["returns"]:
         r["profit"], r["gross_profit"] = r["profit"] or 0, r["gross_profit"] or 0
@@ -146,45 +174,27 @@ async def dashboard(org_id: str, days: int = 30, branch_id: str | None = None,
     pstart, pend = start - dt.timedelta(days=span), start - dt.timedelta(days=1)
     bf, bargs = _branch_filter(branch_id, 4)
 
-    async def kpis(a, b):
-        return await headline(org_id, a, b, branch_id)
-
-
-    q_series = db.fetch(f"""
-        select amman_date(s.sold_at) d, sum({N.NET_SALE}*{N.SIGN}) revenue, count(*) filter (where s.status='completed') tx,
-               {N.GROUP_PROFIT} profit, {N.GROUP_COSTED} costed
-        from sales s cross join lateral {N.SALE_MONEY} where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
-        group by 1 order by 1""", org_id, start, end, *bargs)
-    q_top = db.fetch(f"""
-        select p.id, p.name, p.name_ar, t.qty, t.revenue, t.profit, t.margin
-        from (select si.product_id, sum(si.quantity*{N.SIGN}) qty, sum({N.NET_LINE}*{N.SIGN}) revenue,
-                     sum({N.LINE_PROFIT}*{N.SIGN}) profit, {N.LINE_MARGIN} margin
-              from sale_items si join sales s on s.id=si.sale_id
-              cross join lateral {N.SALE_GROSS} lg
-              where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
-              group by 1) t join products p on p.id=t.product_id
-        order by t.revenue desc limit 10""", org_id, start, end, *bargs)
-    q_cats = db.fetch(f"""
-        select coalesce(c.name,'Uncategorised') name, case when c.id is null then 'بلا فئة' else c.name_ar end name_ar,
-               sum({N.NET_LINE}*{N.SIGN}) revenue, sum({N.LINE_PROFIT}*{N.SIGN}) profit, {N.LINE_MARGIN} margin
-        from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id left join categories c on c.id=p.category_id
-        cross join lateral {N.SALE_GROSS} lg
-        where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
-        group by 1,2
-        union all
-        select 'Refunds without a product', 'مرتجعات بمبلغ بلا صنف', sum({N.NET_SALE}*{N.SIGN}), null, null
-        from sales s where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
-          and not exists (select 1 from sale_items si where si.sale_id=s.id) having sum({N.NET_SALE}*{N.SIGN}) <> 0
-        order by revenue desc""", org_id, start, end, *bargs)
+    q_sold = db.fetch(f"""
+        with t as materialized (
+              select l.product_id, {N.LINES_QTY} qty, {N.LINES_REVENUE} revenue, {N.LINES_PROFIT} profit, {N.LINES_COSTED} costed
+              from {N.sold_lines(f"s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}")} group by 1)
+        select * from (
+            (select 0 part, p.id, p.name, p.name_ar, t.qty, t.revenue, t.profit, case when t.costed > 0 then 100*t.profit/t.costed end margin
+             from t join products p on p.id=t.product_id order by t.revenue desc limit 10)
+            union all
+            select 1, null, coalesce(c.name,'Uncategorised'), case when c.id is null then 'بلا فئة' else c.name_ar end, null,
+                   sum(t.revenue), sum(t.profit), case when sum(t.costed) > 0 then 100*sum(t.profit)/sum(t.costed) end
+            from t join products p on p.id=t.product_id left join categories c on c.id=p.category_id group by 3,4
+            union all
+            select 1, null, 'Refunds without a product', 'مرتجعات بمبلغ بلا صنف', null, sum({N.NET_SALE}*{N.SIGN}), null, null
+            from sales s where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
+              and not exists (select 1 from sale_items si where si.sale_id=s.id) having sum({N.NET_SALE}*{N.SIGN}) <> 0) x
+        order by part, revenue desc""", org_id, start, end, *bargs)
     q_heat = db.fetch(f"""
         select extract(isodow from s.sold_at at time zone 'Asia/Amman')::int dow, extract(hour from s.sold_at at time zone 'Asia/Amman')::int h, count(*) n
         from sales s where s.org_id=$1 and s.status='completed' and amman_date(s.sold_at) between $2 and $3 {bf} group by 1,2""", org_id, start, end, *bargs)
     q_pay = db.fetch(f"""select payment_method m, count(*) filter (where s.status='completed') n, sum({N.NET_SALE}*{N.SIGN}) revenue from sales s
         where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf} group by 1 order by 2 desc""", org_id, start, end, *bargs)
-    q_channels = db.fetch(f"""select coalesce(s.channel,'direct') channel, count(*) filter (where s.status='completed') tx, sum({N.NET_SALE}*{N.SIGN}) revenue,
-            {N.GROUP_PROFIT} profit, {N.GROUP_COSTED} costed
-        from sales s cross join lateral {N.SALE_MONEY} where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {bf}
-        group by 1 order by revenue desc""", org_id, start, end, *bargs)
     q_branches = db.fetch(f"""
         select b.id, b.name, b.name_ar,
           coalesce(sum({N.NET_SALE}*{N.SIGN}) filter (where amman_date(s.sold_at) between $2 and $3),0) revenue,
@@ -201,8 +211,10 @@ async def dashboard(org_id: str, days: int = 30, branch_id: str | None = None,
           (select coalesce(sum({N.NET_SALE}*{N.SIGN}),0) from sales s where s.branch_id=g.branch_id and s.org_id=g.org_id and {N.COUNTED}
              and amman_date(s.sold_at) = amman_date(now())) today_so_far
         from goals g join branches b on b.id=g.branch_id and b.org_id=g.org_id where g.org_id=$1 and g.period_month=$2""", org_id, month, end)
-    cur, prev, series, top, cats, heat, pay, branches, goals, channels = await asyncio.gather(
-        kpis(start, end), kpis(pstart, pend), q_series, q_top, q_cats, q_heat, q_pay, q_branches, q_goals, q_channels)
+    (cur, series, channels), prev, sold, heat, pay, branches, goals = await asyncio.gather(
+        _money(org_id, start, end, branch_id), headline(org_id, pstart, pend, branch_id), q_sold, q_heat, q_pay, q_branches, q_goals)
+    top = [{k: r[k] for k in ("id", "name", "name_ar", "qty", "revenue", "profit", "margin")} for r in sold if r["part"] == 0]
+    cats = [{k: r[k] for k in ("name", "name_ar", "revenue", "profit", "margin")} for r in sold if r["part"] == 1]
     for b in branches:
         b["basket"] = b["gross_sales"] / b["tx"] if b["tx"] else 0
         b["growth"] = _growth(b["revenue"], b["prev_revenue"])
@@ -437,21 +449,31 @@ MIN_SELLING_DAYS = 7
 async def forecast(org_id: str, product_id: str | None = None, category_id: str | None = None, horizon: int = 90, branch_id: str | None = None) -> dict:
     end = await data_end(org_id)
     start = end - dt.timedelta(days=400)
-    where, args = "", [org_id, start, end]
-    if product_id:
-        where += f" and si.product_id = ${len(args) + 1}"
-        args.append(product_id)
-    if category_id:
-        where += f" and p.category_id = ${len(args) + 1}"
-        args.append(category_id)
+    where, args = f"s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3", [org_id, start, end]
     if branch_id:
-        where += f" and s.branch_id = ${len(args) + 1}"
         args.append(branch_id)
-    rows = await db.fetch(f"""
-        select amman_date(s.sold_at) d, sum(si.quantity*{N.SIGN}) q, sum({N.NET_LINE}*{N.SIGN}) rev
-        from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id
-        cross join lateral {N.SALE_GROSS} lg
-        where s.org_id=$1 and {N.COUNTED} and amman_date(s.sold_at) between $2 and $3 {where} group by 1 order by 1""", *args)
+        where += f" and s.branch_id = ${len(args)}"
+    of_category = ""
+    if category_id:
+        args.append(category_id)
+        of_category = f"p.category_id = ${len(args)}"
+    if product_id:
+        args.append(product_id)
+        rows = await db.fetch(f"""
+            select amman_date(s.sold_at) d, sum(si.quantity*{N.SIGN}) q, sum({N.NET_LINE}*{N.SIGN}) rev
+            from sale_items si join sales s on s.id=si.sale_id join products p on p.id=si.product_id
+            cross join lateral {N.SALE_GROSS} lg
+            where {where} and si.product_id = ${len(args)} {of_category and "and " + of_category} group by 1 order by 1""", *args)
+    elif category_id:
+        rows = await db.fetch(f"""
+            with t as materialized (select amman_date(l.sold_at) d, l.product_id, {N.LINES_QTY} q, {N.LINES_REVENUE} rev
+                                    from {N.sold_lines(where)} group by 1,2)
+            select t.d, sum(t.q) q, sum(t.rev) rev from t join products p on p.id=t.product_id
+            where {of_category} group by 1 order by 1""", *args)
+    else:
+        rows = await db.fetch(f"""
+            select amman_date(l.sold_at) d, {N.LINES_QTY} q, {N.LINES_REVENUE} rev
+            from {N.sold_lines(where)} where l.product_id is not null group by 1 order by 1""", *args)
     hist = {dt.date.fromisoformat(r["d"]): (r["q"], r["rev"] or 0) for r in rows}
     first = min(hist) if hist else end
     days = [first + dt.timedelta(days=i) for i in range((end - first).days + 1)]

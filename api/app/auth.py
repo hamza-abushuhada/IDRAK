@@ -117,6 +117,11 @@ async def org_ctx(user: User = Depends(current_user), x_org_id: str | None = Hea
     return Ctx(user, org_id, m["role"], m["is_demo"])
 
 
+async def many_reads(_: Ctx = Depends(org_ctx)) -> None:
+    """Marks the pages of a router, after the sign-in check so that check never queues."""
+    db.many_reads()
+
+
 DEMO_LOCKED = {"manage_team", "manage_org"}
 
 

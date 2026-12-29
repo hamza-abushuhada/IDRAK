@@ -1,12 +1,12 @@
 import datetime as dt
 import hashlib
-import json
 import re
 import uuid
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
+from ... import heavy
 from ...cleaning import paid
 from ...cleaning.arabic import PAYMENT_LOOKUP, match_key, place_key
 from ...cleaning.fields import LINE_ATTRS, SALE_ATTRS
@@ -23,8 +23,9 @@ NOT_THERE_YET = object()
 ZERO = Decimal("0")
 TOTAL, STATUS = 9, 11
 SALE_COLUMNS = ["id", "org_id", "branch_id", "employee_id", "customer_id", "invoice_number", "sold_at",
-                "subtotal", "discount", "total", "payment_method", "status", "upload_id"]
-ITEM_COLUMNS = ["id", "org_id", "sale_id", "product_id", "quantity", "unit_price", "unit_cost", "discount", "line_total"]
+                "subtotal", "discount", "total", "payment_method", "status", "upload_id", "attributes"]
+ITEM_COLUMNS = ["id", "org_id", "sale_id", "product_id", "quantity", "unit_price", "unit_cost", "discount", "line_total",
+                "attributes"]
 
 
 @dataclass
@@ -85,22 +86,23 @@ class SalesImport:
         self.org = uuid.UUID(str(job.org_id))
         self.sales: list[tuple] = []
         self.items: list[tuple] = []
-        self.attributes: list[tuple] = []
         self.new_customers: dict[uuid.UUID, list] = {}
         self.receipts: list[paid.Receipt] = []
         self.known: dict[str, list[dict]] = defaultdict(list)
 
     async def run(self) -> None:
-        receipts = self._receipts()
+        large, turns = len(self.sheet.rows) > heavy.LARGE_ROWS, heavy.Turns()
+        receipts = await heavy.run(large, self._receipts)
         await self._load_known(receipts)
         for (invoice, *_), rows in receipts.items():
+            await turns.rest()
             index, first = rows[0]
             try:
                 if not self._held_back(invoice, rows):
                     await self._receipt(invoice, rows)
             except SkippedRow as exc:
                 self.sheet.skip(exc.row_index if exc.row_index is not None else index, first, exc.reason, exc.reason_ar)
-        self._settle_paid()
+        await heavy.run(large, self._settle_paid)
         await self.records.flush()
         await self._save()
 
@@ -348,15 +350,12 @@ class SalesImport:
         sale_id = uuid.uuid4()
         self.receipts.append(paid.Receipt(lines.goods, [paid.Line(ln.value, self.sheet.money(ln.row, "total")) for ln in lines.lines], shared))
         self.sales.append((sale_id, self.org, head.branch, head.employee, head.customer, head.invoice, head.sold,
-                           lines.total, lines.discount, lines.goods, head.payment, status, self.job.upload_id))
+                           lines.total, lines.discount, lines.goods, head.payment, status, self.job.upload_id,
+                           head.attributes or None))
         for line in lines.lines:
             pid, cost = await self._product(line)
-            item_id = uuid.uuid4()
-            self.items.append((item_id, self.org, sale_id, pid, Decimal(str(line.quantity)), line.price, cost, line.discount, line.value))
-            if attributes := self.sheet.values(line.row, LINE_ATTRS):
-                self.attributes.append(("item", item_id, json.dumps(attributes, ensure_ascii=False)))
-        if head.attributes:
-            self.attributes.append(("sale", sale_id, json.dumps(head.attributes, ensure_ascii=False)))
+            self.items.append((uuid.uuid4(), self.org, sale_id, pid, Decimal(str(line.quantity)), line.price, cost, line.discount,
+                               line.value, self.sheet.values(line.row, LINE_ATTRS) or None))
 
     def _settle_paid(self) -> None:
         for at, amount in enumerate(paid.read(self.receipts)):
@@ -380,15 +379,10 @@ class SalesImport:
             return
         await c.copy_records_to_table("sales", records=self.sales, columns=SALE_COLUMNS)
         await c.copy_records_to_table("sale_items", records=self.items, columns=ITEM_COLUMNS)
-        if self.attributes:
-            await c.execute("create temp table _idrak_attrs(kind text, id uuid, attributes text) on commit drop")
-            await c.copy_records_to_table("_idrak_attrs", records=self.attributes, columns=["kind", "id", "attributes"])
-            await c.execute("update sale_items si set attributes = t.attributes::jsonb from _idrak_attrs t"
-                            " where t.kind='item' and si.id=t.id")
-            await c.execute("update sales s set attributes = t.attributes::jsonb from _idrak_attrs t"
-                            " where t.kind='sale' and s.id=t.id")
-            stats["attributes"] = {"lines": sum(1 for a in self.attributes if a[0] == "item"),
-                                   "keys": sorted({k for a in self.attributes for k in json.loads(a[2])})}
+        lines = [item[-1] for item in self.items if item[-1]]
+        keys = {k for held in (lines, (sale[-1] for sale in self.sales if sale[-1])) for a in held for k in a}
+        if keys:
+            stats["attributes"] = {"lines": len(lines), "keys": sorted(keys)}
 
 
 async def write(job: Job) -> None:

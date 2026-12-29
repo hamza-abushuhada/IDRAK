@@ -317,6 +317,13 @@ class QueriesFollowTheContract(unittest.TestCase):
     def test_the_allocation_denominator_is_the_lines_of_that_one_sale(self):
         self.assertIn("si2.sale_id=si.sale_id", N.SALE_GROSS.replace(" ", ""))
         self.assertNotIn("group by", N.SALE_GROSS)
+        self.assertIn("sum(si.line_total) over (partition by si.sale_id)", N.sold_lines("s.org_id=$1"))
+
+    def test_the_one_pass_reading_chooses_sales_and_never_lines(self):
+        for rel, src in self._sources():
+            for start in (m.end() for m in re.finditer(r"N\.sold_lines\(", src)):
+                call = src[start:start + 200].split(")}")[0]
+                self.assertNotRegex(call, r"si\.(product_id|line_total)|\bp\.", f"{rel} leaves lines out of the receipt they are shares of")
 
     def test_net_line_divides_by_the_joined_sale_total(self):
         self.assertIn("nullif(lg.g,0)", N.NET_LINE)
@@ -334,6 +341,9 @@ class AffectedQueriesRender(unittest.IsolatedAsyncioTestCase):
         if "lg.g" in sql:
             case.assertIn(f"cross join lateral {N.SALE_GROSS} lg", sql, f"NET_LINE without its denominator:\n{sql}")
             case.assertRegex(sql, r"s\.org_id=\$\d", f"the sales being shared out are not one org's:\n{sql}")
+        if "l.net" in sql:
+            case.assertIn("over (partition by si.sale_id)", sql, f"a line's share without its receipt:\n{sql}")
+            case.assertRegex(sql, r"where s\.org_id=\$\d", f"the sales being shared out are not one org's:\n{sql}")
         case.assertNotIn("si.line_total - si.unit_cost", sql)
 
     async def _capture(self, call):
@@ -364,7 +374,7 @@ class AffectedQueriesRender(unittest.IsolatedAsyncioTestCase):
             CTX.org_id, 30, None, dt.date(2026, 1, 1), dt.date(2026, 1, 31)))
         self.assertTrue(sqls, "no SQL captured")
         money = [s for s in sqls if "unit_cost" in s or "subtotal - s.discount" in s]
-        self.assertGreaterEqual(len(money), 4, "expected the KPI, trend, product, category and channel queries")
+        self.assertGreaterEqual(len(money), 3, "expected this period, the one before, and the products")
         for s in sqls:
             self._check(self, s)
 
@@ -384,6 +394,6 @@ class AffectedQueriesRender(unittest.IsolatedAsyncioTestCase):
     async def test_the_branch_margin_query_scopes_allocation_to_the_org(self):
         from app.routers import workspace
         sqls = await self._capture(lambda: workspace.branches(ctx=CTX))
-        margins = [q for q in sqls if q.startswith("select s.branch_id,") and "lg.g" in q]
+        margins = [q for q in sqls if q.startswith("select l.branch_id,") and "l.net" in q]
         self.assertEqual(len(margins), 1, "one margin query for every branch")
         self.assertIn("where s.org_id=$1", margins[0])
