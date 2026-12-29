@@ -268,12 +268,15 @@ async def get_run(run_id: str, ctx: Ctx = Depends(require("view_finance"))):
     return r
 
 
+_PAST_ANY_ROW = 2 ** 30  # Postgres picks rows by a number of at most 31 bits
+
+
 @router.get("/runs/{run_id}/grid")
 async def run_grid(run_id: str, offset: int = 0, limit: int = 100, only_changed: bool = False, ctx: Ctx = Depends(require("view_finance"))):
     r = await db.fetchrow("select r.upload_id, r.stats, u.columns from cleaning_runs r join uploads u on u.id=r.upload_id where r.id=$1 and r.org_id=$2", run_id, ctx.org_id)
     if not r:
         raise HTTPException(404)
-    offset, limit = max(0, int(offset)), max(1, min(int(limit), 200))
+    offset, limit = max(0, min(int(offset), _PAST_ANY_ROW)), max(1, min(int(limit), 200))
     if only_changed:
         asked = sorted({f["row"] for f in (r["stats"] or {}).get("flags", []) if f["reason"] != "unknown_product"})
         rows_q = "select row_index from cleaning_changes where run_id=$1 union select unnest($2::int[])"
@@ -281,12 +284,14 @@ async def run_grid(run_id: str, offset: int = 0, limit: int = 100, only_changed:
         idxs = [x["row_index"] for x in await db.fetch(
             f"select row_index from ({rows_q}) t order by 1 offset $3 limit $4", run_id, asked, offset, limit)]
     else:
-        total = await db.fetchval("select jsonb_array_length(raw_rows) from upload_data where upload_id=$1",
-                                  r["upload_id"]) or 0
-        idxs = list(range(offset, min(offset + limit, total)))
-    raw = {x["i"]: x["e"] for x in await db.fetch(
-        """select (t.ord - 1)::int i, t.e from upload_data d, jsonb_array_elements(d.raw_rows) with ordinality t(e, ord)
-           where d.upload_id=$1 and t.ord - 1 = any($2::bigint[])""", r["upload_id"], idxs)} if idxs else {}
+        idxs = range(offset, offset + limit)
+    # Postgres picks these rows out of the file itself. A row past the end is passed over.
+    kept = await db.fetchrow("""select jsonb_array_length(raw_rows) n, jsonb_path_query_array(raw_rows, $2::text::jsonpath) picked
+                                from upload_data where upload_id=$1""", r["upload_id"], f"$[{','.join(map(str, idxs))}]") if idxs else None
+    length, picked = (kept["n"], kept["picked"]) if kept else (0, [])
+    raw = dict(zip([i for i in idxs if i < length], picked))
+    if not only_changed:
+        total, idxs = length, list(raw)
     ch = await db.fetch("""select id,row_index,column_name,old_value,new_value,rule,status,confidence from cleaning_changes
                            where run_id=$1 and row_index = any($2::int[])""", run_id, idxs) if idxs else []
     by_row = defaultdict(dict)
