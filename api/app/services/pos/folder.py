@@ -8,7 +8,7 @@ from ...auth import Ctx
 from ...cleaning.arabic import match_key
 from . import folder_import, invoice_files
 from .adapter import FolderAdapter
-from .incoming import Invoice, open_connection, take_orders
+from .incoming import Invoice, forget_deleted, open_connection, take_orders
 
 PROVIDER = FolderAdapter.provider_code
 MOST_INVOICES = 150
@@ -18,8 +18,17 @@ LIVE_UPLOAD = "exists(select 1 from uploads u where u.org_id=f.org_id and u.stat
 
 async def create(org_id, user_id, folder: str, branch_id, read_from: dt.datetime | None) -> str:
     async with db.transaction() as c:
-        return await open_connection(c, org_id, user_id, PROVIDER, folder, branch_id,
-                                     {"channel": "in_store", "folder": folder, "read_from": read_from.isoformat() if read_from else None})
+        connection_id = await open_connection(c, org_id, user_id, PROVIDER, folder, branch_id,
+                                              {"channel": "in_store", "folder": folder, "read_from": read_from.isoformat() if read_from else None})
+        if not read_from:
+            await _forget_files(c, connection_id, org_id)
+    return connection_id
+
+
+async def _forget_files(c, connection_id, org_id) -> None:
+    """Every file is read again. Invoices that are still here are recognised, those cleared since come back."""
+    await c.execute(f"delete from folder_files f where f.connection_id=$1 and f.org_id=$2 and not {LIVE_UPLOAD}", connection_id, org_id)
+    await forget_deleted(c, org_id, connection_id)
 
 
 async def connection(org_id, connection_id) -> dict | None:
@@ -79,15 +88,15 @@ async def forget_problems(conn: dict) -> None:
 async def read_everything(conn: dict) -> None:
     async with db.transaction() as c:
         await c.execute("update pos_connections set config=config || '{\"read_from\": null}'::jsonb, updated_at=now() where id=$1 and org_id=$2", conn["id"], conn["org_id"])
-        await c.execute(f"delete from folder_files f where f.connection_id=$1 and f.org_id=$2 and not {LIVE_UPLOAD}", conn["id"], conn["org_id"])
+        await _forget_files(c, conn["id"], conn["org_id"])
 
 
 async def _imported_before(conn: dict, invoices: list[Invoice]) -> set[str]:
     return {r["id"] for r in await db.fetch(
-        """select w.id from unnest($2::text[], $3::text[], $4::timestamptz[]) w(id, number, at)
+        """select w.id from unnest($2::text[], $3::text[], $4::timestamptz[], $5::uuid[]) w(id, number, at, branch)
             where exists (select 1 from sales s where s.org_id=$1 and s.invoice_number=w.number and s.pos_connection_id is null
-                            and amman_date(s.sold_at)=amman_date(w.at))""",
-        conn["org_id"], [i.id for i in invoices], [i.number for i in invoices], [i.created_at for i in invoices])}
+                            and amman_date(s.sold_at)=amman_date(w.at) and (w.branch is null or s.branch_id is null or s.branch_id=w.branch))""",
+        conn["org_id"], [i.id for i in invoices], [i.number for i in invoices], [i.created_at for i in invoices], [i.branch_id for i in invoices])}
 
 
 async def _never_seen(conn: dict, invoices: list[Invoice]) -> int:
@@ -140,11 +149,11 @@ async def take(ctx: Ctx, conn: dict, sent: list[dict]) -> list[dict]:
                                        or len(file.invoices) > HISTORY and await _never_seen(conn, file.invoices) > HISTORY):
             out.append({"name": file.name, "status": "import"})
             continue
+        await _choose_branches(conn, file.invoices)
         before = await _imported_before(conn, file.invoices) if file.invoices else set()
         invoices = [i for i in file.invoices if i.id not in before]
         done = {"new": 0, "updated": 0, "left": 0, "problems": []}
         if invoices:
-            await _choose_branches(conn, invoices)
             done = await take_orders(conn, invoices, MOST_INVOICES)
         if done["left"]:
             out.append({"name": file.name, "status": "more", "new": done["new"], "left": done["left"]})

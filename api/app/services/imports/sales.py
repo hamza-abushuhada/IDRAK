@@ -136,7 +136,7 @@ class SalesImport:
             return
         for r in await self.job.c.fetch(
                 "select invoice_number, (sold_at at time zone interval '3 hours')::date d, branch_id, status, subtotal, total,"
-                " pos_connection_id is not null connected from sales where org_id=$1 and invoice_number = any($2::text[])",
+                " pos_connection_id is not null connected, sold_at from sales where org_id=$1 and invoice_number = any($2::text[])",
                 self.job.org_id, sorted({k[0] for k in receipts})):
             self.known[r["invoice_number"]].append({**r, "status": "returned" if r["status"] == "returned" else "completed"})
 
@@ -181,13 +181,15 @@ class SalesImport:
         return (abs(Decimal(stored["subtotal"]) - lines.total) <= SAME_AMOUNT
                 or abs(Decimal(stored["total"]) - lines.goods) <= SAME_AMOUNT)
 
-    def _stored(self, invoice: str, day: dt.date, branch, status: str, lines: Lines) -> dict | None:
-        """The sale already saved for this receipt. Without a branch on one side, the amount has to be the same too."""
-        there = [s for s in self.known.get(invoice, ()) if s["d"] == day and s["status"] == status]
+    def _stored(self, invoice: str, sold: dt.datetime, branch, status: str, lines: Lines) -> dict | None:
+        """The sale already saved for this receipt. Without a branch on one side, the amount has to be the same too.
+        A connected system may name the branch differently: then the minute and the amount tell."""
+        there = [s for s in self.known.get(invoice, ()) if s["d"] == sold.date() and s["status"] == status]
         here = [s for s in there if s["branch_id"] == branch]
         if here:
             return next((s for s in here if s["connected"] or self._same(s, lines)), here[0])
-        return next((s for s in there if None in (s["branch_id"], branch) and self._same(s, lines)), None)
+        return next((s for s in there if self._same(s, lines) and (
+            None in (s["branch_id"], branch) or s["connected"] and abs(s["sold_at"] - sold) <= dt.timedelta(minutes=1))), None)
 
     def _sold_at(self, invoice: str, first, index: int) -> dt.datetime:
         day = self.get(first, "date")
@@ -244,7 +246,7 @@ class SalesImport:
         parts = receipt.parts()
         new, changed = [], False
         for status, lines in parts:
-            stored = self._stored(invoice, sold.date(), branch, status, lines)
+            stored = self._stored(invoice, sold, branch, status, lines)
             if stored is None:
                 new.append((status, lines))
             elif not stored["connected"] and not self._same(stored, lines):

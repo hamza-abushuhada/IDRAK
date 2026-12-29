@@ -91,6 +91,14 @@ class ExcelOwnedSaleTests(ExcelHistoryCase):
             "select id from sales where org_id=$1 and pos_connection_id is not null", self.org)
         self.assertEqual(len(owned), 1, "the imported receipt is a row of its own, under its connection")
 
+    async def test_a_receipt_that_came_in_from_excel_is_not_counted_again(self):
+        await self.pool.execute("update sales set total=17.52 where id=$1", self.excel_sale)
+        before = await self.excel_row()
+        for _ in range(2):
+            self.assertEqual((await self.sync())["status"], "success")
+            self.assertEqual(await self.pool.fetchval("select count(*) from sales where org_id=$1", self.org), 1)
+        self.assertEqual(await self.excel_row(), before)
+
     async def test_connect_refuses_to_replace_a_sale_it_does_not_own(self):
         await self.pool.execute(
             """insert into pos_source_records(org_id,provider_code,account_ref,entity,event_type,

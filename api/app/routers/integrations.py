@@ -14,7 +14,7 @@ from ..services import alerts, orders
 from ..services.pos import jobs, pipeline, registry
 from ..services.pos import pairing
 from ..services.pos import autosync
-from ..services.pos import coverage, review
+from ..services.pos import coverage, incoming, review
 from ..services.pos import loyverse_oauth, woocommerce_auth, woocommerce_webhooks
 from ..services.pos import store_api, store_key
 
@@ -685,6 +685,7 @@ async def _deactivate(conn_id: str, org_id: str, *, remove: bool = False) -> Non
                               removed_at=case when $3 then now() else removed_at end
                            where id=$1 and org_id=$2""", conn_id, org_id, remove)
         await jobs.cancel(c, org_id, conn_id)
+        await incoming.forget_deleted(c, org_id, conn_id)
 
 
 async def _stop_at_source(conn, org_id: str) -> None:

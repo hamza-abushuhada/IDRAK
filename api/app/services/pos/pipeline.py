@@ -16,6 +16,7 @@ from . import adapter, dedup, identity, model, sync_logic, registry
 
 AMMAN = model.AMMAN
 READ_BUDGET = 45
+SAME_AMOUNT = Decimal("0.02")
 
 _DEFAULT_CHANNEL = {"demo": "in_store", "lab_pos": "in_store", "lab_web": "online"}
 
@@ -425,6 +426,12 @@ async def _persist_event(c, p: dict, ev: model.Event) -> str:
             await _retire_settled_error(c, org_id, connection_id, ev.type, ev.external_id)
         return action
     prev_internal = existing["internal_id"] if existing else None
+    if ent == "sales" and ev.type != model.EVENT_SALE_VOID:
+        same = await _same_invoice(c, p, ev)
+        if same and same == str(prev_internal or same):
+            await _upsert_source_record(c, org_id, connection_id, p["provider_code"], p["account_ref"], ev, same, chash)
+            await _retire_settled_error(c, org_id, connection_id, ev.type, ev.external_id)
+            return sync_logic.SKIP_DUPLICATE
     if prev_internal and ent == "sales":
         owner = await c.fetchval(
             "select pos_connection_id from sales where id=$1 and org_id=$2 for update", prev_internal, org_id)
@@ -473,6 +480,28 @@ async def _persist_event(c, p: dict, ev: model.Event) -> str:
     if near_match:
         await _flag_near_match(c, p, ev, near_match)
     return action
+
+
+async def _same_invoice(c, p: dict, ev: "model.Event") -> str | None:
+    """The same invoice, already here from a file or from another system: its number, day and amount agree,
+    and so does its branch or its minute."""
+    sale: model.Sale = ev.payload
+    if not sale.invoice_number:
+        return None
+    at = model._to_utc(sale.occurred_at)
+    day = at.astimezone(AMMAN).replace(hour=0, minute=0, second=0, microsecond=0)
+    there = await c.fetch(
+        """select id, branch_id, sold_at from sales
+            where org_id=$1 and invoice_number=$2 and sold_at >= $3 and sold_at < $4 and status=$5
+              and pos_connection_id is distinct from $6 and (abs(total-$7) <= $9 or abs(subtotal-$8) <= $9)""",
+        p["org_id"], sale.invoice_number, day, day + dt.timedelta(days=1),
+        "returned" if ev.type == model.EVENT_REFUND else "completed", uuid.UUID(p["connection_id"]),
+        sale.total(), sale.subtotal(), SAME_AMOUNT)
+    if not there:
+        return None
+    branch = await p["resolver"].branch(c, sale)
+    return next((str(s["id"]) for s in there
+                 if s["branch_id"] in (None, branch) or abs(s["sold_at"] - at) <= dt.timedelta(minutes=1)), None)
 
 
 async def _linked_duplicate(c, p: dict, ev: "model.Event") -> str | None:

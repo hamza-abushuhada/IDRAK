@@ -99,6 +99,17 @@ async def open_connection(c, org_id, user_id, provider: str, name: str, branch_i
         org_id, provider, secrets.token_hex(8), name, config, user_id))
 
 
+async def forget_deleted(c, org_id, connection_id) -> None:
+    """What was deleted from Idrak is no longer remembered as received, so it can come back when it is sent again."""
+    await c.execute(
+        """delete from pos_source_records r where r.connection_id=$1 and r.org_id=$2 and r.entity='sales'
+             and not exists (select 1 from sales s where s.org_id=r.org_id and s.id=nullif(r.internal_id::text,'')::uuid)""", connection_id, org_id)
+    await c.execute(
+        """delete from pos_entity_map m where m.connection_id=$1 and m.org_id=$2
+             and (m.kind='product' and not exists (select 1 from products p where p.id=m.internal_id and p.org_id=m.org_id)
+               or m.kind='customer' and not exists (select 1 from customers t where t.id=m.internal_id and t.org_id=m.org_id))""", connection_id, org_id)
+
+
 def reference(item) -> model.ProductRef:
     name = clean_text(item.name) or item.name
     return model.ProductRef(

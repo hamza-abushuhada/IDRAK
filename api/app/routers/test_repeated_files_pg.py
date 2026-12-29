@@ -68,6 +68,16 @@ class TheSameSalesAgain(Case):
         done, _ = await self.bring([["2", "2026-01-05", "Airport", "Milk", "4", "1.250", "5.000"], ["2", "2026-02-05", "Main", "Milk", "4", "1.250", "5.000"]])
         self.assertEqual((done["sales"], await self.count("sales")), (2, 5))
 
+    async def test_a_connected_system_that_names_the_branch_differently(self):
+        headers, fields = ["Invoice", "Date", "Time", *H[2:]], {**F, "Time": "sale_time"}
+        rows = lambda branch, clock: [[r[0], r[1], clock, branch, *r[3:]] for r in SALES]
+        await self.bring(rows("Main", "10:15"), headers, fields)
+        await self.many("""with p as (insert into pos_connections(org_id,provider_code,account_ref,display_name) values($1,'loyverse','t','Till') returning id)
+                              update sales set pos_connection_id=p.id from p where org_id=$1""", self.org)
+        done, _ = await self.bring(rows("Till one", "10:15"), headers, fields)
+        self.assertEqual((done["sales"], done["already_imported"]), (0, 3))
+        self.assertEqual((await self.bring(rows("Airport", "18:40"), headers, fields))[0]["sales"], 3)
+
     async def test_another_amount_is_named_and_the_first_stays(self):
         await self.bring(SALES)
         done, skipped = await self.bring(SALES[:3] + [["3", "2026-01-06", "Main", "Rice", "5", "3.000", "15.000"]])

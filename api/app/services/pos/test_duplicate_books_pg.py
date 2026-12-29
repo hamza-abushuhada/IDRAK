@@ -1,5 +1,6 @@
 import importlib.util
 from pathlib import Path
+from unittest import mock
 
 from app.services.pos import pipeline, woocommerce as woo
 from app.services.pos.test_store_identity_pg import MOVED, OTHER_UID, IdentityCase
@@ -30,8 +31,19 @@ class Repairing(IdentityCase):
             for stream in ('catalog', 'inventory'):
                 await pipeline.run_stream(str(self.org), await self.conn(cid), stream)
             row = await self.conn(cid)
+            # Two copies as they were saved before the same invoice was recognised across connections.
+            with mock.patch.object(pipeline, '_same_invoice', mock.AsyncMock(return_value=None)):
+                await pipeline.apply_events(str(self.org), row, [
+                    woo.map_order(o, branch='x', store_id=row['account_ref']) for o in self.orders])
+
+    async def test_a_store_connected_twice_is_counted_once(self):
+        await self.pool.execute('delete from sales where pos_connection_id=$1', self.second)
+        await self.pool.execute("delete from pos_source_records where connection_id=$1 and entity='sales'", self.second)
+        row = await self.conn(self.second)
+        with self.patched():
             await pipeline.apply_events(str(self.org), row, [
                 woo.map_order(o, branch='x', store_id=row['account_ref']) for o in self.orders])
+        self.assertEqual((await self.shape())['sales'], 2)
 
     async def test_one_copy_stays_and_undo_puts_everything_back(self):
         self.assertEqual((await self.shape())['sales'], 4)

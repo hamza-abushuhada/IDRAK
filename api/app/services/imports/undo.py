@@ -27,6 +27,12 @@ async def _remove_staff_and_categories(c, org_id: str, run) -> dict[str, int]:
     return {"employees_removed": rowcount(staff), "categories_removed": rowcount(cats)}
 
 
+async def _unlink_sales(c, org_id: str, upload_id) -> None:
+    """A connected system that sent the same invoices may send them again once this file is gone."""
+    await c.execute("""delete from pos_source_records r using sales s where s.upload_id=$1 and s.org_id=$2
+                          and r.org_id=$2 and r.entity='sales' and r.internal_id::text=s.id::text""", upload_id, org_id)
+
+
 async def _remove_purchases(c, org_id: str, run_stats: dict) -> int:
     ids = [i for i in (run_stats.get("purchase_ids") or []) if i]
     n = rowcount(await c.execute("delete from purchases where org_id=$1 and id = any($2::uuid[])", org_id, ids)) if ids else 0
@@ -65,6 +71,7 @@ async def undo_run(run_id: str, ctx: Ctx):
                   "المبيعات والأصناف اللي أضافها بتنشال من صفحة الملف."})
     kept: dict[str, int] = {}
     async with db.transaction() as c:
+        await _unlink_sales(c, ctx.org_id, run["upload_id"])
         n1 = await c.execute("delete from sales where upload_id=$1 and org_id=$2", run["upload_id"], ctx.org_id)
         held = await c.fetch("""select c2.id from customers c2 where c2.upload_id=$1 and c2.org_id=$2
                                 and exists (select 1 from sales s where s.customer_id=c2.id)""",
@@ -138,29 +145,44 @@ def _same_name(a: str, b: str | None) -> bool:
 
 
 async def clear_all_data(ctx: Ctx, shop_name: str):
+    if not shop_name.strip():  # a page opened before it asked for the name has no box to type it in
+        raise HTTPException(422, {"en": "This page is out of date. Refresh it, then try again. Nothing was deleted.",
+                                  "ar": "هالصفحة قديمة. اعمل refresh وجرّب مرة ثانية. ما انحذف إشي."})
     org = await db.fetchrow("select name, name_ar from organizations where id=$1", ctx.org_id)
     if not any(_same_name(shop_name, org[k]) for k in ("name", "name_ar")):
         raise HTTPException(422, {"en": "Type the name of your business exactly as it's shown.", "ar": "اكتب اسم محلّك زي ما هو ظاهر بالضبط."})
     async with db.transaction() as c:
         n_sales = await c.execute("delete from sales where org_id=$1", ctx.org_id)
+        await c.execute("delete from purchase_items where org_id=$1", ctx.org_id)
+        n_buy = await c.execute("delete from purchases where org_id=$1", ctx.org_id)
         n_cust = await c.execute("delete from customers where org_id=$1", ctx.org_id)
         n_prod = await c.execute("delete from products where org_id=$1", ctx.org_id)
+        n_supp = await c.execute("delete from suppliers where org_id=$1", ctx.org_id)
         n_emp = await c.execute("delete from employees where org_id=$1", ctx.org_id)
         n_goals = await c.execute("delete from goals where org_id=$1", ctx.org_id)
         keep = await c.fetchval("select id from branches where org_id=$1 order by created_at limit 1", ctx.org_id)
         if keep:
             await c.execute("delete from branches where org_id=$1 and id<>$2", ctx.org_id, keep)
             await c.execute("update branches set name='Main branch', name_ar='الفرع الرئيسي' where id=$1", keep)
+            await c.execute("""update pos_connections set config=jsonb_set(config, '{branch_map,main}', to_jsonb($2::text)), updated_at=now()
+                                where org_id=$1 and config->'branch_map' ? 'main'""", ctx.org_id, str(keep))
         n_cat = await c.execute("delete from categories where org_id=$1", ctx.org_id)
         n_up = await c.execute("delete from uploads where org_id=$1", ctx.org_id)
         await c.execute("delete from import_batches where org_id=$1", ctx.org_id)
+        await c.execute("delete from pos_entity_map where org_id=$1 and kind in ('product','customer')", ctx.org_id)
+        # A till that is still connected would send its last weeks again: it is forgotten when it is disconnected.
+        await c.execute("""delete from pos_source_records r where r.org_id=$1 and not (r.entity='sales' and exists (
+                               select 1 from pos_connections p where p.id=r.connection_id and p.status<>'disconnected'
+                                  and p.provider_code in ('loyverse','woocommerce')))""", ctx.org_id)
+        for memory in ("pos_sync_errors", "pos_conflicts", "cleaning_rules", "mapping_fingerprints", "insights", "chat_sessions", "whatsapp_messages"):
+            await c.execute(f"delete from {memory} where org_id=$1", ctx.org_id)
         await c.execute("delete from notifications where org_id=$1", ctx.org_id)
         await c.execute("delete from whatsapp_orders where org_id=$1", ctx.org_id)
         await c.execute("delete from report_shares where org_id=$1", ctx.org_id)
     db.cache_clear()
     counts = {"sales": rowcount(n_sales), "customers": rowcount(n_cust), "products": rowcount(n_prod),
               "employees": rowcount(n_emp), "goals": rowcount(n_goals), "categories": rowcount(n_cat),
-              "uploads": rowcount(n_up)}
+              "uploads": rowcount(n_up), "purchases": rowcount(n_buy), "suppliers": rowcount(n_supp)}
     await db.audit(ctx.org_id, ctx.user.id, "org.cleared", "organization", ctx.org_id, counts)
     return {"ok": True, "deleted": counts}
 
@@ -175,6 +197,7 @@ async def delete_upload(upload_id: str, ctx: Ctx):
         upload_id, ctx.org_id) or {"id": None, "stats": None}
     run_stats = run["stats"] or {}
     async with db.transaction() as c:
+        await _unlink_sales(c, ctx.org_id, upload_id)
         sales_n = await c.execute("delete from sales where upload_id=$1 and org_id=$2", upload_id, ctx.org_id)
         await _remove_purchases(c, ctx.org_id, run_stats)
         cust_n = await c.execute("delete from customers where upload_id=$1 and org_id=$2", upload_id, ctx.org_id)
@@ -208,6 +231,7 @@ async def delete_batch(batch_id: str, ctx: Ctx):
     totals = {"sales": 0, "customers": 0, "products": 0, "files": 0}
     for uid in ids:
         async with db.transaction() as c:
+            await _unlink_sales(c, ctx.org_id, uid)
             s = await c.execute("delete from sales where upload_id=$1 and org_id=$2", uid, ctx.org_id)
             await _remove_purchases(c, ctx.org_id, await c.fetchval(
                 "select stats from cleaning_runs where upload_id=$1 and org_id=$2 order by started_at desc limit 1",
