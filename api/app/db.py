@@ -13,8 +13,19 @@ from .config import settings
 _pool: asyncpg.Pool | None = None
 
 
+def _jsonb_out(v: Any) -> bytes:
+    return b"\x01" + json.dumps(v).encode()
+
+
+def _jsonb_in(b: bytes) -> Any:
+    if b[:1] != b"\x01":
+        raise ValueError(f"Unknown jsonb version {bytes(b[:1])!r}")
+    return json.loads(str(memoryview(b)[1:], "utf-8"))
+
+
 async def _init_conn(conn: asyncpg.Connection) -> None:
-    await conn.set_type_codec("jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
+    # Postgres's own binary form of jsonb: a version byte, then the text. COPY takes no other.
+    await conn.set_type_codec("jsonb", encoder=_jsonb_out, decoder=_jsonb_in, schema="pg_catalog", format="binary")
     await conn.set_type_codec("json", encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
 
 
