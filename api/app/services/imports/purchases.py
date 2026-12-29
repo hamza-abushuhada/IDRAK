@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
 
+from ... import heavy
 from ...cleaning.arabic import match_key, place_key
 from .job import AMMAN, Job
 from .values import SkippedRow, to_mils, whole
@@ -110,9 +111,10 @@ def _stored(known: dict, invoice: str, day: dt.date, supplier, branch, total: De
 async def write(job: Job) -> None:
     sheet, get, records, org = job.sheet, job.sheet.get, job.records, uuid.UUID(str(job.org_id))
     purchases, purchase_items, old_costs = [], [], []
-    receipts = _receipts(job)
+    turns, receipts = heavy.Turns(), await heavy.run(len(sheet.rows) > heavy.LARGE_ROWS, _receipts, job)
     known = await _known(job, {at.date() for _, day, *_ in receipts if (at := _ordered(day))})
     for (invoice, day, _supplier, _branch), rows in receipts.items():
+        await turns.rest()
         ordered = _ordered(day)
         if ordered is None:
             for index, row in rows:

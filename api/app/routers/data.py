@@ -7,7 +7,7 @@ from collections import defaultdict
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 
-from .. import db, paging
+from .. import db, heavy, paging
 from ..auth import Ctx, require
 from ..cleaning import engine
 from ..cleaning.context import load_context
@@ -73,7 +73,7 @@ async def finish_transfer(transfer_id: uuid.UUID, body: FinishIn, ctx: Ctx = Dep
     await db.execute("delete from upload_parts where transfer_id=$1 and org_id=$2", transfer_id, ctx.org_id)
     if data[:2] == bytes((0x1F, 0x8B)):
         try:
-            data = gunzip(data)
+            data = await heavy.run(len(data) > heavy.LARGE_BYTES, gunzip, data)
         except TooLarge as e:
             raise uploads.too_big(e) from e
         except Exception as e:
@@ -214,7 +214,8 @@ async def clean(upload_id: str, ctx: Ctx = Depends(require("clean_data"))):
     ctxk = await load_context(ctx.org_id, u.get("created_at"))
     prior = await columns.industry(ctx.org_id)
     sector = SEC.sector_state(headers, d["raw_rows"][:SEC.SAMPLE_ROWS], u["mapping"], prior)["sector"]
-    res = engine.run(headers, d["raw_rows"], mapping, ctxk, entity=state["entity"], sector=sector)
+    res = await heavy.run(len(d["raw_rows"]) > heavy.LARGE_ROWS, engine.run, headers, d["raw_rows"], mapping, ctxk,
+                          entity=state["entity"], sector=sector)
     memory_hits = sum(1 for c in res["changes"] if c["rule"] == "memory")
     res["flags"].sort(key=lambda f: f["reason"] == "unknown_product")
     blocking_flags = [f for f in res["flags"] if blocks(f, mapping.get)]

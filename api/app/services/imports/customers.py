@@ -1,3 +1,4 @@
+from ... import heavy
 from ...cleaning.arabic import match_key
 from .job import Job
 
@@ -7,8 +8,9 @@ async def write(job: Job) -> None:
     # Someone written with no phone is the same person when the name is the same and there is no phone either.
     no_phone = {match_key(r["full_name"]): r["id"] for r in await c.fetch(
         "select id, full_name from customers where org_id=$1 and phone is null", job.org_id) if r["full_name"]}
-    updates = []
+    updates, turns = [], heavy.Turns()
     for row in job.sheet.rows:
+        await turns.rest()
         name, phone = get(row, "customer_name"), get(row, "phone")
         if not name and not phone:
             continue

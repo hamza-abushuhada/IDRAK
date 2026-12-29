@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
+from ... import heavy
 from ...cleaning import paid
 from ...cleaning.arabic import PAYMENT_LOOKUP, match_key, place_key
 from ...cleaning.fields import LINE_ATTRS, SALE_ATTRS
@@ -90,16 +91,18 @@ class SalesImport:
         self.known: dict[str, list[dict]] = defaultdict(list)
 
     async def run(self) -> None:
-        receipts = self._receipts()
+        large, turns = len(self.sheet.rows) > heavy.LARGE_ROWS, heavy.Turns()
+        receipts = await heavy.run(large, self._receipts)
         await self._load_known(receipts)
         for (invoice, *_), rows in receipts.items():
+            await turns.rest()
             index, first = rows[0]
             try:
                 if not self._held_back(invoice, rows):
                     await self._receipt(invoice, rows)
             except SkippedRow as exc:
                 self.sheet.skip(exc.row_index if exc.row_index is not None else index, first, exc.reason, exc.reason_ar)
-        self._settle_paid()
+        await heavy.run(large, self._settle_paid)
         await self.records.flush()
         await self._save()
 

@@ -6,7 +6,7 @@ from collections import defaultdict
 import asyncpg
 from fastapi import HTTPException
 
-from ... import db
+from ... import db, heavy
 from ...auth import Ctx
 from ...cleaning import engine, safety
 from ...cleaning.arabic import PAYMENT_LOOKUP, match_key
@@ -69,6 +69,13 @@ async def _read_run(run_id: str, org_id: str) -> dict:
         raise HTTPException(409, {"en": "The file type changed after this file was cleaned. Clean it again before importing.",
                                   "ar": "نوع الملف تغيّر بعد التنظيف. نظّفه مرة ثانية قبل الاستيراد."})
     return run
+
+
+def _prepare(run: dict, headers: list[str], raw_rows: list[list], changes: list[dict]) -> tuple[dict, dict, Sheet]:
+    fields = {h: ((run["mapping"] or {}).get(h) or {}).get("field") for h in headers}
+    rows = materialize(headers, raw_rows, changes)
+    return (_score(headers, rows, fields, run["entity"]), _held_back(changes),
+            Sheet(headers, rows, run["mapping"], _kept_rows(changes, len(raw_rows)), _blocked_rows(run, changes, fields)))
 
 
 def _require_answers(changes: list[dict]) -> None:
@@ -219,11 +226,7 @@ async def apply_run(run_id: str, ctx: Ctx) -> dict:
     raw_rows = (await db.fetchrow("select raw_rows from upload_data where upload_id=$1", upload_id))["raw_rows"]
     changes = await db.fetch("select * from cleaning_changes where run_id=$1", run_id)
     _require_answers(changes)
-    fields = {h: ((run["mapping"] or {}).get(h) or {}).get("field") for h in headers}
-    rows = materialize(headers, raw_rows, changes)
-    score_after = _score(headers, rows, fields, entity)
-    held_back = _held_back(changes)
-    sheet = Sheet(headers, rows, run["mapping"], _kept_rows(changes, len(raw_rows)), _blocked_rows(run, changes, fields))
+    score_after, held_back, sheet = await heavy.run(len(raw_rows) > heavy.LARGE_ROWS, _prepare, run, headers, raw_rows, changes)
     stats = {"sales": 0, "lines": 0, "customers": 0, "products_created": 0, "products_updated": 0,
              "products_no_cost": 0, "not_applied": held_back}
     async with db.transaction() as c:
