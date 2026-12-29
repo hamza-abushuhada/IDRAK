@@ -135,7 +135,7 @@ Old and new code were run in turns on the same computer, because it was slower t
 | Branches | 432 ms | 298 ms | yes |
 | Business overview report | 707 ms | 391 ms | yes |
 | Profitability report | 445 ms | 279 ms | yes |
-| A6. 25 rows of a stored file | 480 to 509 ms | 110 to 200 ms | yes |
+| A6. 25 rows of a stored file | 438 to 509 ms | 202 to 239 ms | yes |
 | A7. Others' worst wait while a PDF is drawn | 1,415 ms | 87 to 193 ms | yes |
 | U1. Others' worst wait, one 100 MB file | 2,274 ms | 235 ms | yes |
 | U1. Others' worst wait, ten 2 MB files | 804 ms | 821 ms | no gain there |
@@ -165,26 +165,27 @@ With statistics that never saw the shop, branches (371 to 448 ms) and business o
 | Item | Options | The Critic's objections | Answer with evidence | Decision |
 |---|---|---|---|---|
 | D1. PDF and Excel libraries | (a) load at start, (b) load when a file needs them | The prototype never called its new function, so every export would fail. Some callers read files on the main thread, so the first Excel file would make others wait | Both true. Rewritten, each kind loads only its own library, and every caller now works in a thread. Start 5.4 to 3.3 s, memory 104 to 70 MB. The first CSV or PDF on a server takes 0.3 to 0.8 s longer, and others wait no more than before (122 and 194 ms against 66 and 183) | (b) |
-| D2. Leave one connection free | (a) nothing, (b) limit each group of reads, (c) limit each single read, (d) also two per page, (e) a bigger pool | (b) misses reports and can block itself for ever when groups are nested | True, so (c): a place is held for one read only, and dashboards, insights and reports all count. Tested with groups inside groups. The sign-in check and pages ready in the cache don't queue. (d) made every dashboard opened alone 40 % slower (240 to 340 ms). (e) can't be tried safely here | (c) |
+| D2. Leave one connection free | (a) nothing, (b) limit each group of reads, (c) limit each single read, (d) also two per page, (e) a fifth connection that only others may use | (b) misses reports and can block itself for ever when groups are nested | True, so (c): a place is held for one read only, and dashboards, insights and reports all count. Tested with groups inside groups. The sign-in check and pages ready in the cache don't queue. (d) made every dashboard opened alone 40 % slower (240 to 340 ms). (c) with three of four connections made three reports slower when opened alone: branch performance 1.6 times, sales channels 1.55, profitability 1.24. Found in the final check and replaced by (e) | (c) with (e): heavy pages share four, the fifth is for others |
 | D3. Open the connection to the API early | (a) one line in the app pages, (b) leave | The best of the delivery ideas, but unproven | Can't be measured on one computer | Not now. Try it on a preview first |
 | D4. Longer caching of logos and samples | (a) add, (b) leave | Old files could stay after a change, to save 113 KB that few people load | Agreed | Not done |
 | D5. API under the website's address | (a) proxy, (b) leave | Long imports, uploads and the assistant would pass through one more step | Agreed | Not done |
 
-**D2 in numbers** (old is the code before this change, live is `7319242`)
+**D2 in numbers** (live is `7319242`, old is the code just before this change)
 
 | Case | Live | Old | New |
 |---|---:|---:|---:|
-| Others' worst wait, three yearly dashboards | 4,305 ms | 2,064 ms | 91 ms |
-| Others' worst wait, a yearly sales report | 1,650 ms | 1,466 ms | 15 ms |
-| One yearly dashboard alone | 4,055 ms | 1,754 to 1,807 ms | 1,693 to 1,739 ms |
-| A month's dashboard alone | 494 ms | 235 to 240 ms | 230 to 240 ms |
-| A month's dashboard opened during a yearly one | 2,483 ms | 1,185 to 1,193 ms | 1,703 to 1,721 ms |
-| A month's dashboard opened during three yearly ones | 7,617 ms | 3,239 to 3,294 ms | 4,580 to 4,697 ms |
+| Others' worst wait, three yearly dashboards | 4,305 ms | 1,002 to 2,064 ms | 37 ms |
+| Others' worst wait, a yearly sales report | 1,650 ms | 666 to 1,466 ms | 28 ms |
+| Ten pages opened alone, asked in turns with the old code | | 1 | 0.79 to 1.10 |
 
-**The price.** Heavy pages opened at the same moment take about 40 % longer than without the limit, still faster than the live code. Accepted, because everything else stays quick.
+**The price.** Each server may hold five database connections instead of four. The fifth opens only when somebody needs it and closes after a minute without use. The number of connections the Supabase plan allows must be checked before this goes live.
 
 **Risk.** Low to medium. **Rollback.** Revert the commit of the item. No data is involved.
 
 **Not measured.** Cold starts on Vercel itself. The 2 s saved here come from a Windows computer.
 
 **An error found on the way.** The first timing of "a month's dashboard" asked for an invalid date and only timed the sign-in check. It was thrown away and measured again.
+
+## The final check: live code and new code side by side
+
+This computer changes speed by a factor of two while it is in use, so timings from different minutes can't be compared. For the last check both servers ran at once and were asked in turns, request by request (`tools/pair.py`). That is how the three slower reports above were found.

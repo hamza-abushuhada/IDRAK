@@ -47,7 +47,8 @@ async def init_pool() -> asyncpg.Pool:
         url = settings.database_url
         txn_pooler = ":6543/" in url
         _pool = await asyncpg.create_pool(
-            url, min_size=1 if SERVERLESS else 5, max_size=4 if SERVERLESS else 5,
+            # Pages that read many things at once share four of the five, see many_reads().
+            url, min_size=1 if SERVERLESS else 5, max_size=5,
             max_inactive_connection_lifetime=60 if SERVERLESS else 600,
             init=_init_conn, reset=_keep_session, command_timeout=60, **({"statement_cache_size": 0} if txn_pooler else {}),
         )
