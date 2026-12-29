@@ -6,7 +6,7 @@ from PIL import Image, ImageChops
 import common as C
 
 a, b = (C.OUT / f"shots-{n}" for n in sys.argv[1:3])
-for f in sorted(a.glob("*.png")):
+for f in sorted(f for f in a.glob("*.png") if (b / f.name).exists()):
     x, y = Image.open(f).convert("RGB"), Image.open(b / f.name).convert("RGB")
     if x.size != y.size:
         print(f"{f.name:44} size {x.size} -> {y.size}")
