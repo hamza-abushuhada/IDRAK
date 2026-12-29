@@ -7,7 +7,8 @@ import { ArrowUpRight, Check, ChevronDown, Compass, Database, Mail, X } from "lu
 import { useLocale, useTx } from "@/i18n";
 import { useRouter } from "@/lib/router";
 import { highlight } from "@/lib/highlight";
-import Chart, { PALETTE, axisStyle } from "@/components/app/Chart";
+import Chart from "@/components/app/Chart";
+import { PALETTE, axisStyle } from "@/components/app/chart-style";
 import { LogoMark } from "@/components/Logo";
 import { useAssistant, type Block, type ChartSpec, type Msg, type Spot } from "./store";
 

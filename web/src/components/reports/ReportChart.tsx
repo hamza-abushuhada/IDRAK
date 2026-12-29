@@ -3,9 +3,12 @@ import { useMemo } from "react";
 import type { EChartsCoreOption } from "echarts/core";
 import { useLocale } from "@/i18n";
 import { date, num } from "@/lib/format";
-import Chart, { PALETTE, axisStyle } from "@/components/app/Chart";
+import Chart, { warmChart } from "@/components/app/Chart";
+import { PALETTE, axisStyle } from "@/components/app/chart-style";
 import { formatValue, pick } from "./format";
 import type { Chart as ChartSpec } from "./types";
+
+warmChart();
 
 export default function ReportChart({ spec, height = 260 }: { spec: ChartSpec; height?: number }) {
   const locale = useLocale();

@@ -1,53 +1,38 @@
 "use client";
-import { useEffect, useRef } from "react";
-import * as echarts from "echarts/core";
-import { BarChart, HeatmapChart, LineChart, PieChart, ScatterChart } from "echarts/charts";
-import { DataZoomComponent, GridComponent, LegendComponent, MarkAreaComponent, MarkLineComponent, TooltipComponent, VisualMapComponent } from "echarts/components";
-import { CanvasRenderer } from "echarts/renderers";
+import { useEffect, useState, type ComponentType } from "react";
 import type { EChartsCoreOption } from "echarts/core";
+import { useTx } from "@/i18n";
 
-echarts.use([BarChart, LineChart, PieChart, HeatmapChart, ScatterChart, GridComponent, TooltipComponent, LegendComponent, VisualMapComponent,
-  MarkAreaComponent, MarkLineComponent, DataZoomComponent, CanvasRenderer]);
+/* eslint-disable-next-line @typescript-eslint/no-explicit-any */
+export type ChartProps = { option: EChartsCoreOption; height?: number | string; className?: string; onClick?: (p: any) => void };
 
-export const PALETTE = ["#C2593A", "#6B7A3A", "#D99A2B", "#4F7C8A", "#7A4B5C", "#A9462A", "#9AA66A", "#E3B866"];
-export const INK = "#2B211B";
-const INK3 = "#8A786A";
-const LINE = "#E2D6C3";
+function Unavailable({ height = 260, className }: ChartProps) {
+  const tx = useTx();
+  return (
+    <div style={{ height }} className={className}>
+      <p className="grid h-full place-items-center text-[13px] text-ink-3">{tx("The chart didn't load. Refresh the page.", "الرسم ما حمّل. حدّث الصفحة.")}</p>
+    </div>
+  );
+}
 
-const baseOption = (rtl: boolean): EChartsCoreOption => ({
-  color: PALETTE,
-  textStyle: { fontFamily: "IBM Plex Sans, IBM Plex Sans Arabic, sans-serif", color: INK },
-  grid: { left: rtl ? 12 : 8, right: rtl ? 8 : 12, top: 28, bottom: 8, containLabel: true },
-  tooltip: {
-    trigger: "axis", backgroundColor: "#FFFCF7", borderColor: LINE, borderWidth: 1, padding: [8, 12],
-    textStyle: { color: INK, fontSize: 12 }, extraCssText: "box-shadow:0 8px 24px -12px rgba(43,33,27,.25);border-radius:10px;",
-  },
-  legend: { top: 0, icon: "roundRect", itemWidth: 10, itemHeight: 10, textStyle: { color: INK3, fontSize: 12 } },
-});
+let ready: ComponentType<ChartProps> | null = null;
+const fetchCanvas = () => import("./ChartCanvas");
+const load = () => fetchCanvas().catch(fetchCanvas).then((m) => (ready = m.default), () => Unavailable);
 
-export const axisStyle = {
-  axisLine: { lineStyle: { color: LINE } }, axisTick: { show: false },
-  axisLabel: { color: INK3, fontSize: 11 }, splitLine: { lineStyle: { color: "#EFE6D8", type: "dashed" as const } },
-};
+/** The chart library is large. A page that always shows a chart calls this, so it downloads beside the page's data. */
+export function warmChart() {
+  if (typeof window !== "undefined" && !ready) void load();
+}
 
-export default function Chart({ option, height = 260, className, onClick }: { option: EChartsCoreOption; height?: number | string; className?: string; onClick?: (p: any) => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const inst = useRef<echarts.ECharts | null>(null);
+/** Not React.lazy: React holds back a Suspense reveal for up to 300 ms, and a chart that is already here should draw at once. */
+export default function Chart(props: ChartProps) {
+  const [Canvas, setCanvas] = useState<ComponentType<ChartProps> | null>(() => ready);
   useEffect(() => {
-    if (!ref.current) return;
-    inst.current = echarts.init(ref.current, undefined, { renderer: "canvas" });
-    const ro = new ResizeObserver(() => inst.current?.resize());
-    ro.observe(ref.current);
-    return () => { ro.disconnect(); inst.current?.dispose(); inst.current = null; };
-  }, []);
-  useEffect(() => {
-    const rtl = typeof document !== "undefined" && document.documentElement.dir === "rtl";
-    inst.current?.setOption({ ...baseOption(rtl), ...option }, true);
-  }, [option]);
-  useEffect(() => {
-    if (!inst.current || !onClick) return;
-    inst.current.on("click", onClick);
-    return () => { inst.current?.off("click"); };
-  }, [onClick]);
-  return <div ref={ref} style={{ height }} className={className} dir="ltr" />;
+    if (Canvas) return;
+    let here = true;
+    void load().then((c) => { if (here) setCanvas(() => c); });
+    return () => { here = false; };
+  }, [Canvas]);
+  if (Canvas) return <Canvas {...props} />;
+  return <div style={{ height: props.height ?? 260 }} className={props.className} dir="ltr" />;
 }

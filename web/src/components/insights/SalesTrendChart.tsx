@@ -3,8 +3,11 @@ import { useMemo } from "react";
 import type { EChartsCoreOption } from "echarts/core";
 import { useLocale, useTx } from "@/i18n";
 import { date, jd, num } from "@/lib/format";
-import Chart, { PALETTE, axisStyle } from "@/components/app/Chart";
+import Chart, { warmChart } from "@/components/app/Chart";
+import { PALETTE, axisStyle } from "@/components/app/chart-style";
 import type { Dashboard } from "./types";
+
+warmChart();
 
 export default function SalesTrendChart({ series, height = 280, animation = true, profit = true }: { series: Dashboard["series"]; height?: number | string; animation?: boolean; profit?: boolean }) {
   const tx = useTx();

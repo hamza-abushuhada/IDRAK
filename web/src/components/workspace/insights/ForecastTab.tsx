@@ -6,11 +6,14 @@ import { useLocale, useTx } from "@/i18n";
 import { useApiQuery } from "@/lib/useApi";
 import { date, num } from "@/lib/format";
 import { ErrorBox, Money, N, Section, Stat, StatSkeleton, Table, useName } from "@/components/app/kit";
-import Chart, { INK, PALETTE, axisStyle } from "@/components/app/Chart";
+import Chart, { warmChart } from "@/components/app/Chart";
+import { INK, PALETTE, axisStyle } from "@/components/app/chart-style";
 import { ScreenFilters } from "@/components/app/ScreenFilters";
 import { Badge, Card, Empty, Skeleton } from "@/components/ui";
 import { ChartSkeleton, PageSkeleton, forecastGap, oneOf, useParamState, useSetParams } from "@/components/insights/common";
 import type { Forecast } from "@/components/insights/types";
+
+warmChart();
 
 const HORIZONS = ["30", "90", "180"] as const;
 
