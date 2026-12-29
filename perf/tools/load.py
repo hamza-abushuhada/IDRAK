@@ -63,4 +63,5 @@ async def main(folder: Path, only: list[str]):
         print(f"all files: {time.perf_counter() - began:.1f} s")
 
 
-asyncio.run(main(Path(sys.argv[1]), sys.argv[2:]))
+if __name__ == "__main__":
+    asyncio.run(main(Path(sys.argv[1]), sys.argv[2:]))

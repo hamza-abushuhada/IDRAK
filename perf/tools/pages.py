@@ -1,4 +1,4 @@
-"""Every read the app makes: with an empty cache, with a warm one, then eight readers at once. usage: pages.py [name part]"""
+"""Every read the app makes: with an empty cache, with a warm one, then eight readers at once. usage: pages.py [name part,name part]"""
 import asyncio
 import json
 import os
@@ -7,6 +7,8 @@ import sys
 import time
 
 import httpx
+
+sys.stdout.reconfigure(encoding="utf-8")
 
 import common as C
 
@@ -45,9 +47,9 @@ async def main(part: str):
         ups = ups["items"] if isinstance(ups, dict) else ups
         big = max(ups, key=lambda u: u.get("row_count") or 0)
         full = (await get(f"/data/uploads/{big['id']}"))[1].json()
-        ids |= {"upload": big["id"], "run": big.get("run_id") or (full.get("runs") or [{}])[0].get("id") or full.get("run_id") or (full.get("run") or {}).get("id")}
+        ids |= {"upload": big["id"], "run": big.get("last_run_id") or (full.get("runs") or [{}])[0].get("id") or full.get("run_id") or (full.get("run") or {}).get("id")}
         reports = [r["id"] for r in (await get("/reports/catalog"))[1].json()["reports"]]
-        paths = [p for p in reads(ids, reports) if part in p]
+        paths = [p for p in reads(ids, reports) if any(x in p for x in part.split(','))]
         out = {}
         print(f"{'read':64}{'cold p50':>9}{'cold max':>9}{'warm p50':>9}{'p95':>8}{'p99':>8}{'KB':>8}")
         for p in paths:
@@ -62,8 +64,10 @@ async def main(part: str):
                          "warm_p50": st.median(warm), "warm_p95": pick(warm, .95), "warm_p99": pick(warm, .99), "kb": len(r.content) / 1024}
             o = out[name]
             print(f"{name[:63]:64}{o['cold_p50']:9.0f}{o['cold_max']:9.0f}{o['warm_p50']:9.1f}{o['warm_p95']:8.1f}{o['warm_p99']:8.1f}{o['kb']:8.1f}{'' if r.status_code == 200 else '  ' + str(r.status_code) + ' ' + r.text[:90]}", flush=True)
-        if not part:
+        if not part or "mix" in part:
             mix = ["/me", "/notifications?limit=1", "/org", "/insights/dashboard?days=30", "/ws/sales?limit=25", "/ws/products?limit=25", "/ws/customers?limit=25", "/insights/leaks"]
+            for path in mix:
+                await get(path)
             times, stop = [], time.perf_counter() + 10
 
             async def reader(n):

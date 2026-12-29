@@ -11,6 +11,8 @@ FACTS = {
     "customers": "select count(*) from customers", "products": "select count(*) from products", "suppliers": "select count(*) from suppliers",
     "employees": "select count(*) from employees", "branches": "select count(*) from branches",
     "purchases": "select count(*)||' / '||sum(total) from purchases", "lines": "select count(*)||' / '||sum(quantity) from sale_items",
+    "net": "select sum(case status when 'completed' then total when 'returned' then -total else 0 end) from sales",
+    "net by year": "select string_agg(y||'='||n, '  ' order by y) from (select extract(year from amman_date(sold_at)) y, sum(case status when 'completed' then total when 'returned' then -total else 0 end) n from sales group by 1) s",
 }
 TABLES = ("sales", "sale_items", "customers", "products", "suppliers", "employees", "branches", "purchases", "purchase_items",
           "inventory_levels", "inventory_batches", "cleaning_changes", "product_aliases", "categories")
@@ -43,7 +45,7 @@ async def main():
         mark = await c.fetchval(f"select md5(string_agg(h, '' order by h)) from (select md5(concat_ws('|', {', '.join(f'coalesce({x}::text, chr(0x2205))' for x in cols)})) h from {t}) s")
         print(f"print {t:18}{await c.fetchval(f'select count(*) from {t}'):>9}  {mark}")
     for name, q in LINKED.items():
-cols, source = q.split(" | ", 1) if " | " in q else [x.strip() for x in q.split("|", 1)]
+        cols, source = (x.strip() for x in q.split("|", 1))
         r = await c.fetchrow(f"select count(*) n, md5(string_agg(h, '' order by h)) mark from (select md5(concat_ws('|', {cols})) h from {source}) x")
         print(f"links {name:18}{r['n']:>9}  {r['mark']}")
     await c.close()
