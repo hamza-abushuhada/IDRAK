@@ -1,12 +1,11 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import clsx from "clsx";
 import { ArrowUpRight, Check, ChevronDown, Compass, Database, Mail, X } from "lucide-react";
 import { useLocale, useTx } from "@/i18n";
 import { useRouter } from "@/lib/router";
 import { highlight } from "@/lib/highlight";
+import { later } from "@/lib/later";
 import Chart from "@/components/app/Chart";
 import { PALETTE, axisStyle } from "@/components/app/chart-style";
 import { LogoMark } from "@/components/Logo";
@@ -32,9 +31,8 @@ const DETAIL: Record<string, [string, string]> = {
   products: ["Product", "صنف"], customers: ["Customer", "زبون"], suppliers: ["Supplier", "مورد"],
 };
 
-const MD = {
-  table: ({ children }: { children?: React.ReactNode }) => <div className="idrak-table"><table>{children}</table></div>,
-};
+const { Later: Markdown, warmAfter } = later<{ text: string }>(() => import("./Markdown"), ({ text }) => <p className="whitespace-pre-wrap">{text}</p>);
+warmAfter();
 
 function screenName(path: string, ar: boolean): string {
   const p = path.split("?")[0];
@@ -143,7 +141,7 @@ function BlockView({ b, last, streaming }: { b: Block; last: boolean; streaming:
   if (b.kind === "text") {
     return (
       <div className={clsx("idrak-md text-[15px] leading-[1.75] text-ink", last && streaming && "caret")}>
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD}>{b.text}</ReactMarkdown>
+        <Markdown text={b.text} />
       </div>
     );
   }
