@@ -1,3 +1,4 @@
+import asyncio
 import datetime as dt
 import hashlib
 import re
@@ -154,9 +155,9 @@ async def _file(report_id: str, fmt: str, ctx: Ctx, locale: str, *, granularity:
     await _widen_for_export(report_id, ctx.org_id, f, doc, granularity=granularity, stock_view=stock_view)
 
     if fmt == "pdf":
-        body, media = render_pdf.to_pdf(doc, locale), "application/pdf"
+        body, media = await asyncio.to_thread(render_pdf.to_pdf, doc, locale), "application/pdf"
     elif fmt == "xlsx":
-        body = render_sheets.to_xlsx(doc, locale)
+        body = await asyncio.to_thread(render_sheets.to_xlsx, doc, locale)
         media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     else:
         body, media = render_sheets.to_csv(doc, locale), "text/csv; charset=utf-8"
