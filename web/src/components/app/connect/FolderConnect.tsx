@@ -68,7 +68,6 @@ function NewFolder({ onDone }: { onDone: () => void }) {
   const tx = useTx();
   const choice = useBranchChoice();
   const { folder, inside, pick } = useFolderPick();
-  const [older, setOlder] = useState(false);
   const [busy, setBusy] = useState(false);
   const again = useFolders((s) => s.again);
   const count = inside?.invoices.length ?? 0;
@@ -79,11 +78,11 @@ function NewFolder({ onDone }: { onDone: () => void }) {
     setBusy(true);
     try {
       const { connection_id } = await api<{ connection_id: string }>("/integrations/folder", {
-        method: "POST", json: { folder: folder.name, branch_id: choice.branch, read_from: older ? null : new Date().toISOString() },
+        method: "POST", json: { folder: folder.name, branch_id: choice.branch },
       });
       await saveFolder({ org, id: connection_id, name: folder.name, handle: folder, read: {} });
       again();
-      toast(tx("The folder is connected", "المجلد مربوط"), tx("New invoices appear in Sales.", "الفواتير الجديدة بتظهر بالمبيعات."));
+      toast(tx("The folder is connected", "المجلد مربوط"), count ? tx("Reading its files now. Keep Idrak open until it finishes.", "عم نقرأ ملفاته هلأ. خلّي إدراك مفتوح لحد ما يخلص.") : tx("New invoices appear in Sales.", "الفواتير الجديدة بتظهر بالمبيعات."));
       onDone();
     } catch (e) {
       toast(tx("Couldn't connect the folder", "ما قدرنا نربط المجلد"), e instanceof Error && e.message !== "network" ? e.message : tx("Check your internet connection.", "تأكد من الإنترنت."), "error");
@@ -114,14 +113,7 @@ function NewFolder({ onDone }: { onDone: () => void }) {
             : tx("No invoices here yet. You can connect it anyway: Idrak reads them when they arrive.", "ما في فواتير هون لسا. فيك تربطه عادي: إدراك بيقرأهم أول ما يوصلوا.")}
         </p>
       )}
-      {count > 0 && (
-        <div role="radiogroup" aria-label={tx("Which invoices", "أي فواتير")} className="grid grid-cols-2 gap-2">
-          {[{ v: false, label: tx("Only new ones", "الجديدة بس") }, { v: true, label: tx("Also the ones there now", "وكمان الموجودة هلأ") }].map((o) => (
-            <button key={String(o.v)} type="button" role="radio" aria-checked={older === o.v} onClick={() => setOlder(o.v)}
-              className={clsx("rounded-xl border px-3 py-2.5 text-center text-[13.5px] transition", older === o.v ? "border-terra bg-terra-soft/50 font-medium text-ink" : "border-line text-ink-2 hover:bg-sand/50")}>{o.label}</button>
-          ))}
-        </div>
-      )}
+      {count > 0 && <p className="text-[13.5px] leading-relaxed text-ink-2">{tx("Idrak reads every file in it, old and new. Invoices you already have are not added twice.", "إدراك بيقرأ كل اللي فيه، القديم والجديد. والفواتير الموجودة عندك ما بتنضاف مرتين.")}</p>}
       {folder && <BranchField choice={choice} label={tx("Sales go to branch", "المبيعات بتروح لفرع")} />}
       <Button className="w-full" disabled={!folder || !inside || !choice.branch} loading={busy} onClick={() => void connect()}>{tx("Connect the folder", "اربط المجلد")}</Button>
       <p className="text-center text-[12.5px] text-ink-3">{tx("Keep Idrak open on this computer. It reads the folder and changes nothing in it.", "خلّي إدراك مفتوح على هالجهاز. بيقرأ المجلد وما بيغيّر فيه إشي.")}</p>
