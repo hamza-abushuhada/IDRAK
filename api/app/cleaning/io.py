@@ -4,7 +4,6 @@ import io
 import re
 import zlib
 
-from openpyxl import load_workbook
 
 MAX_ROWS = 150_000
 MAX_BYTES = 200 * 1024 * 1024
@@ -46,6 +45,8 @@ def read_table(filename: str, data: bytes, sheet: str | None = None,
         data = gunzip(data)
     fmt = file_format(filename, data)
     if fmt == "xlsx":
+        from openpyxl import load_workbook  # slow to load, so only when an Excel file arrives
+
         wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
         sheets = wb.sheetnames
         ws = wb[sheet] if sheet in sheets else wb[sheets[0]]
