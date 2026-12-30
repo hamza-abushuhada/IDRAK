@@ -84,6 +84,13 @@ def _exact(rc: Receipt, written: dict[str, Decimal]) -> tuple[str, Decimal] | No
     return None
 
 
+def agrees(rc: Receipt) -> bool:
+    """Whether the file's own totals are what this receipt comes to after its discount. Totals from before it say nothing."""
+    before, n = sum(ln.goods for ln in rc.lines), len(rc.lines)
+    after = {how: amount for how, amount in _written(rc).items() if not _near(amount, before, n)}
+    return rc.goods > 0 and _exact(rc, after) is not None
+
+
 def read(receipts: list[Receipt]) -> list[Decimal]:
     """The amount paid for each receipt. A total that is only roughly right counts when the rest of the file agrees."""
     out: list[Decimal | None] = []

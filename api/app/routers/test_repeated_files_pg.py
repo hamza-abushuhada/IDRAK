@@ -93,6 +93,31 @@ class TheSameSalesAgain(Case):
         done, _ = await self.bring([["9", "2026-01-05", "10:15", "Till two", "Oil", "1", "4.700", "0", "4.700"]], headers, fields)
         self.assertEqual(done["sales"], 1, "another invoice that only shares the price before discounts")
 
+    async def test_a_discount_on_one_item_goes_in_once_and_leaves_stock_alone(self):
+        headers, fields = [*H[:6], "Discount", "Total"], {**F, "Discount": "discount"}
+        rows = [["9", "2026-01-05", "Main", "Rice", "2", "1.250", "0", "2.500"], ["9", "2026-01-05", "Main", "Milk", "2", "1.100", "0.300", "1.900"],
+                ["9", "2026-01-05", "Main", "Milk", "-1", "1.100", "0.150", "-0.950"]]
+        for name, new in (("a.csv", 1), ("b.csv", 0)):
+            done, skipped = await self.bring(rows, headers, fields, name=name)
+            self.assertEqual((done["sales"], skipped["count"]), (new, 0), skipped)
+            self.assertEqual(await self.books(), (2, D("3.450")))
+        sold = await self.many("""select p.name, sum(i.quantity) q, sum(i.line_total) t from sale_items i join products p on p.id=i.product_id
+                                  join sales s on s.id=i.sale_id where i.org_id=$1 and s.status='completed' group by 1 order by 1""", self.org)
+        self.assertEqual([(r["name"], r["q"], r["t"]) for r in sold], [("Milk", 2, D("1.900")), ("Rice", 2, D("2.500"))])
+        self.assertEqual(await self.count("inventory_levels"), 0)
+
+    async def test_an_invoice_saved_before_its_items_discounts_were_read(self):
+        """It is known again, and stays as it was."""
+        await self.many("""with b as (insert into branches(org_id,name) values($1,'Main') returning id),
+                                s as (insert into sales(org_id,branch_id,invoice_number,sold_at,subtotal,total,payment_method,status)
+                                      select $1,id,'9','2026-01-05 00:00+03',4.7,4.7,'cash','completed' from b returning id)
+                           insert into sale_items(org_id,sale_id,quantity,unit_price,unit_cost,discount,line_total) select $1,id,q,pr,0,off,q*pr
+                             from s, (values (2,1.25,0),(2,1.1,0.3)) v(q,pr,off)""", self.org)
+        done, skipped = await self.bring([["9", "2026-01-05", "Main", "Rice", "2", "1.250", "0", "2.500"], ["9", "2026-01-05", "Main", "Milk", "2", "1.100", "0.300", "1.900"]],
+                                         [*H[:6], "Discount", "Total"], {**F, "Discount": "discount"})
+        self.assertEqual((done["sales"], done["already_imported"], skipped["count"]), (0, 1, 0))
+        self.assertEqual(await self.books(), (1, D("4.700")))
+
     async def test_another_amount_is_named_and_the_first_stays(self):
         await self.bring(SALES)
         done, skipped = await self.bring(SALES[:3] + [["3", "2026-01-06", "Main", "Rice", "5", "3.000", "15.000"]])
