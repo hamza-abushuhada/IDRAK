@@ -17,15 +17,7 @@ from .routers import admin, assistant, data, folder, insights, integrations, me,
 async def lifespan(app: FastAPI):
     await db.init_pool()
     import asyncio
-    from .services import insights as I
 
-    async def warm():
-        try:
-            for (oid,) in [tuple(r.values()) for r in await db.fetch("select id from organizations where slug in ('al-nashama','al-shifa')")]:
-                for ready in (I.dashboard(oid, 30, None, None, None), workspace.product_rows(oid), I.rfm(oid), I.reorder(oid, 14, None), I.leaks(oid)):
-                    await ready
-        except Exception as e:
-            print("warm-up failed:", e)
     async def auto_sync_loop():
         from .services.pos import jobs, pipeline as P
         interval = max(5, int(os.getenv("POS_AUTOSYNC_INTERVAL", "15")))
@@ -52,7 +44,6 @@ async def lifespan(app: FastAPI):
                     print("auto-sync error for", conn["id"], ":", str(e)[:200])
 
     if not db.SERVERLESS:
-        asyncio.create_task(warm())
         if os.getenv("POS_AUTOSYNC", "1") != "0":
             asyncio.create_task(auto_sync_loop())
     yield

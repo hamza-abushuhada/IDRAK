@@ -167,11 +167,11 @@ export function RoleNote({ children }: { children: React.ReactNode }) {
   return <p className="rounded-lg border border-dashed border-sand-2 bg-paper-2 px-3 py-2 text-[12.5px] text-ink-2">{children}</p>;
 }
 
-/** Why an owner-only form is closed: the reason given, or that this is the demo business. */
+/** Why an owner-only form is closed: the reason given, or that this is a test business. */
 export function OwnerNote({ children }: { children: React.ReactNode }) {
   const tx = useTx();
   const { org } = useSession();
-  return <RoleNote>{org?.is_demo ? tx("This is the demo business. Its team and settings can't be changed.", "هاد المشروع التجريبي. ما بتقدر تغيّر فريقه أو إعداداته.") : children}</RoleNote>;
+  return <RoleNote>{org?.is_demo ? tx("This is a test business. Its team and settings can't be changed.", "هاد مشروع للفحص. ما بتقدر تغيّر فريقه أو إعداداته.") : children}</RoleNote>;
 }
 
 export function useScrollToHighlighted(tableId: string, active: unknown, ready: boolean) {

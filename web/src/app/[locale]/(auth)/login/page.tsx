@@ -8,18 +8,8 @@ import { signInAs, supabase } from "@/lib/supabase";
 import { inviteIn, localPath } from "@/lib/invite";
 import { Button, Input } from "@/components/ui";
 import { AuthField } from "@/components/AuthField";
-import { Arrow } from "@/components/marketing/primitives";
 import { toast } from "@/components/ui/toast";
 import GoogleButton, { OrDivider } from "@/components/GoogleButton";
-
-const DEMO_PASSWORD = process.env.NEXT_PUBLIC_DEMO_PASSWORD || "Idrak@Demo2026";
-const DEMO_ENABLED = process.env.NEXT_PUBLIC_ENABLE_DEMO_LOGIN !== "0";
-const DEMOS = [
-  { email: "owner@nashama.example.com", en: "Mini-market owner", ar: "مالك ميني ماركت", en2: "Al-Nashama Market", ar2: "أسواق النشامى" },
-  { email: "manager@nashama.example.com", en: "Store manager", ar: "مدير المحل", en2: "Al-Nashama Market", ar2: "أسواق النشامى" },
-  { email: "cashier@nashama.example.com", en: "Cashier (limited)", ar: "كاشير (صلاحيات محدودة)", en2: "Al-Nashama Market", ar2: "أسواق النشامى" },
-  { email: "owner@alshifa.example.com", en: "Pharmacy owner", ar: "مالك صيدلية", en2: "Al-Shifa Pharmacy", ar2: "صيدلية الشفاء" },
-];
 
 function LoginInner() {
   const locale = useLocale();
@@ -33,10 +23,10 @@ function LoginInner() {
   const [loading, setLoading] = useState(false);
   const [magicSent, setMagicSent] = useState(false);
 
-  async function login(e?: React.FormEvent, em = email, pw = password) {
-    e?.preventDefault();
+  async function login(e: React.FormEvent) {
+    e.preventDefault();
     setLoading(true);
-    const { error, moved } = await signInAs(em, (auth) => auth.signInWithPassword({ email: em, password: pw }));
+    const { error, moved } = await signInAs(email, (auth) => auth.signInWithPassword({ email, password }));
     if (moved) return window.location.replace(next);
     setLoading(false);
     if (error) return toast(tx("Couldn't sign in", "ما زبط تسجيل الدخول"), error.message, "error");
@@ -69,21 +59,6 @@ function LoginInner() {
         <Button type="submit" size="lg" className="w-full" loading={loading}>{tx("Sign in", "تسجيل الدخول")}</Button>
       </form>
       <p className="mt-6 text-center text-sm text-ink-2">{tx("New to Idrak?", "جديد على إدراك؟")} <Link href={`/${locale}/signup${back && inviteIn(back) ? `?${new URLSearchParams({ ...(params.get("email") && { email: params.get("email")! }), next: back })}` : ""}`} className="font-medium text-terra">{tx("Create an account", "أنشئ حساب")}</Link></p>
-
-      {DEMO_ENABLED && (
-      <details className="mt-10 rounded-2xl border border-dashed border-sand-2 px-4 py-3">
-        <summary className="cursor-pointer rounded-md py-1 text-[14px] text-ink-3">{tx("Demo shop accounts (synthetic data)", "حسابات المحل التجريبي (بيانات تجريبية)")}</summary>
-        <div className="mt-3 grid gap-1.5">
-          {DEMOS.map((d) => (
-            <button key={d.email} disabled={loading} onClick={() => login(undefined, d.email, DEMO_PASSWORD)}
-              className="flex items-center justify-between rounded-lg px-3 py-2 text-start hover:bg-sand">
-              <span><span className="block text-[13.5px] text-ink">{tx(d.en, d.ar)}</span><span className="block text-[12px] text-ink-3">{tx(d.en2, d.ar2)}</span></span>
-              <Arrow size={15} className="text-terra" />
-            </button>
-          ))}
-        </div>
-      </details>
-      )}
     </div>
   );
 }

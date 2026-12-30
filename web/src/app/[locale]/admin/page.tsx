@@ -99,7 +99,7 @@ export default function FounderConsole() {
     {
       key: "name", label: tx("Business", "المشروع"), render: (t) => (
         <div className="min-w-[180px]">
-          <span className="font-medium text-ink">{name(t.name, t.name_ar)}</span>{t.is_demo && <Badge className="ms-2">{tx("demo", "تجريبي")}</Badge>}
+          <span className="font-medium text-ink">{name(t.name, t.name_ar)}</span>{t.is_demo && <Badge className="ms-2">{tx("test", "للفحص")}</Badge>}
           <span className="block text-[11.5px] text-ink-3">{industry(t.industry)} · {t.city || "—"}</span>
         </div>
       ),

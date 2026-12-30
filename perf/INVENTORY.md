@@ -72,7 +72,7 @@ Every `/app` page also calls `/me`, `/notifications?limit=1` (every 60 s), `/int
 | `/app/suppliers` | in the browser | supabase-js | `/ws/suppliers` |
 | `/dev/reports-preview` | in the browser | supabase-js, echarts | `/org` `/reports/export/….…` |
 | `/invite/[token]` | in the browser | supabase-js | `/invitations/…` `/invitations/…/accept` |
-| `/onboarding` | in the browser | supabase-js | `/data` `/me/invitations` `/me/join-demo` `/orgs` |
+| `/onboarding` | in the browser | supabase-js | `/data` `/me/invitations` `/orgs` |
 
 ## 3. API endpoints (157)
 
@@ -212,7 +212,6 @@ The tables were found by reading the code three calls deep, so treat the list as
 | POST | `/me/avatar` | 40 | signed in | profiles |
 | DELETE | `/me/avatar` | 56 | signed in | profiles |
 | POST | `/orgs` | 80 | signed in | branches, memberships, organizations, profiles |
-| POST | `/me/join-demo` | 98 | signed in | memberships, organizations, profiles |
 | GET | `/org` | 107 | member of the shop | ai_usage, branches, memberships, organizations, profiles, sales, uploads |
 | PATCH | `/org` | 131 | manage_org | memberships, organizations, profiles |
 | POST | `/org/branches` | 142 | manage_org | branches, memberships, organizations, profiles |

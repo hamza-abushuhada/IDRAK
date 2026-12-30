@@ -1,7 +1,5 @@
-import asyncio
 import datetime as dt
 import math
-import os
 import random
 import sys
 import uuid
@@ -10,25 +8,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import asyncpg
-import httpx
-
-from app.config import settings
 from seed import catalog as C
 
 RNG = random.Random(20261107)
 AMMAN = dt.timezone(dt.timedelta(hours=3))
 END = dt.date.today() - dt.timedelta(days=1)
-
-DEMO_PASSWORD = "Idrak@Demo2026"
-DEMO_USERS = [
-    ("founder@idrak.example.com", "Hamza Abushuhada", "حمزة أبو شحادة", False),
-    ("owner@nashama.example.com", "Khaled Al-Majali", "خالد المجالي", False),
-    ("manager@nashama.example.com", "Rania Haddad", "رانيا حداد", False),
-    ("accountant@nashama.example.com", "Mahmoud Obeidat", "محمود عبيدات", False),
-    ("cashier@nashama.example.com", "Yazan Al-Zoubi", "يزن الزعبي", False),
-    ("owner@alshifa.example.com", "Dr. Lina Al-Momani", "د. لينا المومني", False),
-]
 
 RAMADAN = [(dt.date(2025, 3, 1), dt.date(2025, 3, 29)), (dt.date(2026, 2, 18), dt.date(2026, 3, 19))]
 EID_FITR = [dt.date(2025, 3, 30), dt.date(2026, 3, 20)]
@@ -66,35 +50,6 @@ def back_to_school(d):
     return (d.month == 8 and d.day >= 18) or (d.month == 9 and d.day <= 12)
 
 
-async def ensure_users() -> dict[str, str]:
-    base = settings.supabase_url + "/auth/v1/admin/users"
-    h = {"apikey": settings.supabase_service_key, "Authorization": f"Bearer {settings.supabase_service_key}"}
-    out = {}
-    async with httpx.AsyncClient(timeout=30) as cx:
-        existing = {}
-        page = 1
-        while True:
-            r = await cx.get(base, headers=h, params={"page": page, "per_page": 200})
-            r.raise_for_status()
-            us = r.json().get("users", [])
-            existing.update({u["email"]: u["id"] for u in us})
-            if len(us) < 200:
-                break
-            page += 1
-        for email, name, name_ar, _ in DEMO_USERS:
-            meta = {"full_name": name, "full_name_ar": name_ar, "locale": "ar"}
-            if email in existing:
-                r = await cx.put(f"{base}/{existing[email]}", headers=h,
-                                 json={"password": DEMO_PASSWORD, "email_confirm": True, "user_metadata": meta})
-                r.raise_for_status()
-                out[email] = existing[email]
-            else:
-                r = await cx.post(base, headers=h, json={"email": email, "password": DEMO_PASSWORD, "email_confirm": True, "user_metadata": meta})
-                r.raise_for_status()
-                out[email] = r.json()["id"]
-    return out
-
-
 def person(gender=None):
     g = gender or RNG.choice("MF")
     first = RNG.choice(C.MALE if g == "M" else C.FEMALE)
@@ -119,69 +74,6 @@ def build_products(spec, cats):
                 barcode=f"62{RNG.randint(10**10, 10**11 - 1)}", dead=pop < 0.2,
             ))
     return prods
-
-
-def minimarket_mult(p, d):
-    cat, base, m = p["cat"], p["base"], 1.0
-    rm = in_ramadan(d)
-    pre_eid = rm is not None and rm[1] <= 6
-    pre_adha = near(d, EID_ADHA, before=4, after=-1)
-    if cat == "seasonal":
-        if rm is not None:
-            m *= {"Qatayef Dough": 25, "Vimto Cordial": 9, "Jallab Syrup": 9, "Tamarind Drink": 9, "Qamar Al-Din Apricot Paste": 10,
-                  "Ma'amoul with Dates": 3}.get(base, 6)
-        if base == "Ma'amoul with Dates" and (pre_eid or pre_adha):
-            m *= 6
-        if base == "Tang Orange" and is_summer(d):
-            m *= 1.6
-    elif cat == "sweets":
-        if pre_eid or pre_adha:
-            m *= 2.6
-        if base in ("Mackintosh Quality Street", "Ferrero Rocher") and (pre_eid or pre_adha or d.month == 12):
-            m *= 3
-    elif cat == "beverages":
-        m *= 1.5 if is_summer(d) else 0.8 if is_winter(d) else 1
-        if rm is not None and "Juice" in base:
-            m *= 1.9
-    elif cat == "water":
-        m *= 1.9 if is_summer(d) else 0.75 if is_winter(d) else 1
-    elif cat == "chilled" and "Ice Cream" in base:
-        m *= 3.2 if is_summer(d) else 0.25 if is_winter(d) else 0.9
-    elif cat == "coffee_tea":
-        if base == "Sahlab Powder":
-            m *= 3.5 if is_winter(d) else 0.2 if is_summer(d) else 1
-        else:
-            m *= 1.3 if is_winter(d) else 0.9 if is_summer(d) else 1
-    elif cat == "staples":
-        m *= 1.45 if rm is not None else 1
-        if d.day <= 5:
-            m *= 1.25
-    elif cat == "dairy":
-        if rm is not None:
-            m *= 1.6 if "Laban" in base else 1.3
-    elif cat == "snacks":
-        m *= 1.45 if back_to_school(d) else 1
-    elif cat == "household":
-        if base in ("Pilot Blue Pen", "School Notebook 100 sheets"):
-            m *= 7 if back_to_school(d) else 0.5
-        if base == "Charcoal for Arguileh":
-            m *= 1.7 if is_summer(d) else 0.8
-        if base == "Gas Cylinder Refill Voucher":
-            m *= 3.2 if is_winter(d) else 0.3 if is_summer(d) else 1
-    if p["dead"] and (END - d).days < 150:
-        m *= 0.03
-    return m
-
-
-def pharmacy_mult(p, d):
-    base, m = p["base"], 1.0
-    if base in ("Panadol Cold & Flu", "Otrivin Nasal Spray", "Strepsils Honey Lemon", "Redoxon Vitamin C 1000mg"):
-        m *= 2.8 if is_winter(d) or d.month in (11, 3) else 0.6
-    if "Sun" in base:
-        m *= 3.5 if is_summer(d) else 0.3
-    if p["cat"] == "vitamins" and is_winter(d):
-        m *= 1.4
-    return m
 
 
 HOURS_NORMAL = {7: 2, 8: 4, 9: 5, 10: 5, 11: 5, 12: 6, 13: 7, 14: 6, 15: 5, 16: 5, 17: 6, 18: 8, 19: 9, 20: 9, 21: 8, 22: 6, 23: 3, 0: 1}
@@ -547,136 +439,3 @@ async def seed_tenant(conn, cfg, users):
         (org_id, "Items expiring within 7 days", "expiring_items", ">", 0, "email", owner),
     ])
     return org_id, branches, prods, owner
-
-
-MINIMARKET = dict(
-    name="Al-Nashama Market", name_ar="أسواق النشامى", slug="al-nashama", industry="minimarket", city="Amman", plan="growth",
-    card="NSH",
-    members=[("owner@nashama.example.com", "owner"), ("manager@nashama.example.com", "manager"),
-             ("accountant@nashama.example.com", "accountant"), ("cashier@nashama.example.com", "cashier"),
-             ("founder@idrak.example.com", "owner")],
-    branches=[("KH", "Khalda", "خلدا", "Wasfi Al-Tal St.", 31.9993, 35.8487, 92),
-              ("SW", "Sweifieh", "الصويفية", "Wakalat St.", 31.9566, 35.8636, 80),
-              ("JH", "Jabal Al-Hussein", "جبل الحسين", "Khalid Bin Al-Walid St.", 31.9681, 35.9157, 66)],
-    staffing=[("supervisor", "any", 1), ("cashier", "am", 1), ("cashier", "pm", 2), ("stock_keeper", "any", 1)],
-    salaries={"supervisor": [620, 650, 700], "cashier": [380, 400, 420, 450], "stock_keeper": [350, 370, 390]},
-    customers=460, suppliers=C.SUPPLIERS, categories=C.CATEGORIES, products=C.P, mult=minimarket_mult, items_mean=3.2,
-    start=END - dt.timedelta(days=370), churn=True, bad_cashier_branch="SW", compliance_branch="JH", shrink_branch="JH",
-    below_cost=["Kinder Bueno", "Kinder Joy", "Pringles Original", "Kiri Cheese Squares", "Heinz Tomato Ketchup", "Dettol Antiseptic Liquid"],
-    price_rise_supplier="gulfbev",
-)
-PHARMACY = dict(
-    name="Al-Shifa Pharmacy", name_ar="صيدلية الشفاء", slug="al-shifa", industry="pharmacy", city="Irbid", plan="starter",
-    card="SHF",
-    members=[("owner@alshifa.example.com", "owner")],
-    branches=[("SH", "University Street", "شارع الجامعة", "University St.", 32.5363, 35.8596, 46)],
-    staffing=[("pharmacist", "any", 2), ("cashier", "split", 2)],
-    salaries={"pharmacist": [750, 800, 850], "cashier": [380, 400]},
-    customers=170, suppliers=C.PHARMA_SUPPLIERS, categories=C.PHARMA_CATEGORIES, products=C.PHARMA, mult=pharmacy_mult, items_mean=1.8,
-    start=END - dt.timedelta(days=182),
-)
-
-EXTRA_TENANTS = [
-    ("Bayt Al-Kheir Market", "سوق بيت الخير", "minimarket", "Zarqa", "growth", 160),
-    ("Zahrat Al-Sharq Sweets", "حلويات زهرة الشرق", "restaurant", "Madaba", "starter", 120),
-    ("Al-Amal Pharmacy", "صيدلية الأمل", "pharmacy", "Salt", "starter", 95),
-    ("Qahwat Al-Balad Cafe", "قهوة البلد", "restaurant", "Amman", "growth", 80),
-    ("Rose Boutique", "روز بوتيك", "fashion", "Amman", "starter", 64),
-    ("Al-Wadi Mini Market", "ميني ماركت الوادي", "minimarket", "Aqaba", "growth", 41),
-    ("Sanabel Bakery", "مخابز سنابل", "restaurant", "Irbid", "business", 33),
-    ("Green Basket Organics", "السلة الخضراء", "minimarket", "Amman", "growth", 19),
-    ("Lamsa Optics", "لمسة للبصريات", "fashion", "Amman", "starter", 7),
-]
-
-
-async def main():
-    if os.getenv("IDRAK_ALLOW_SEED") != "yes":
-        sys.exit(
-            "Refusing to seed: this creates shared-password demo accounts and "
-            "deletes rows from waitlist, health_checks and contact_messages.\n"
-            "Set IDRAK_ALLOW_SEED=yes only on a disposable environment."
-        )
-    print("Creating demo users …")
-    users = await ensure_users()
-    conn = await asyncpg.connect(settings.database_url, statement_cache_size=0, command_timeout=600)
-    import json
-    await conn.set_type_codec("jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
-    try:
-        print("Removing old demo tenants …")
-        await conn.execute("delete from organizations where is_demo")
-        await conn.execute("delete from waitlist; delete from health_checks; delete from contact_messages where email like '%example.com'")
-        for email, name, name_ar, sup in DEMO_USERS:
-            await conn.execute("""insert into profiles(id,full_name,locale,is_super_admin) values($1,$2,'ar',$3)
-                                  on conflict (id) do update set full_name=excluded.full_name, is_super_admin=excluded.is_super_admin""",
-                               users[email], name, sup)
-
-        print("Tenant 1: Al-Nashama Market")
-        org1, br1, prods1, owner1 = await seed_tenant(conn, MINIMARKET, users)
-        print("Tenant 2: Al-Shifa Pharmacy")
-        org2, br2, prods2, owner2 = await seed_tenant(conn, PHARMACY, users)
-
-        for fname, ent, hb, ha, rowsn, days in [("pos_export_october.xlsx", "sales", 41.0, 97.2, 4120, 33), ("supplier_prices_2026.csv", "products", 58.4, 99.1, 212, 61),
-                                               ("customers_from_whatsapp.csv", "customers", 37.5, 94.6, 389, 90)]:
-            await conn.execute("""insert into uploads(org_id,uploaded_by,file_name,file_size,entity,row_count,column_count,status,health_before,health_after,imported_rows,created_at)
-                                  values($1,$2,$3,$4,$5,$6,$7,'imported',$8,$9,$6,$10)""",
-                               org1, users["manager@nashama.example.com"], fname, rowsn * 140, ent, rowsn, 9, hb, ha,
-                               dt.datetime.combine(END - dt.timedelta(days=days), dt.time(11, 20), AMMAN))
-        rules = [("payment_method", "فيزا", "card"), ("payment_method", "كاش", "cash"), ("branch", "فرع خلدا", "Khalda"), ("branch", "صويفيه", "Sweifieh"),
-                 ("product", "ببسي ٣٣٠", "Pepsi 330ml can"), ("product", "مياه غدير صغير", "Ghadeer Water 600ml"), ("city", "عمان الغربية", "Amman")]
-        await conn.executemany("insert into cleaning_rules(org_id,column_kind,match_value,replace_value,rule_type,times_applied,created_by) values($1,$2,$3,$4,'value_map',$5,$6)",
-                               [(org1, a, b, c, RNG.randint(3, 140), users["manager@nashama.example.com"]) for a, b, c in rules])
-
-        now = dt.datetime.now(AMMAN)
-        notes = [("leak", "6 products are being sold below cost", "/app/insights/leaks", 2), ("stock", "14 top sellers are below reorder level", "/app/insights/reorder", 5),
-                 ("expiry", "38 items expire within 14 days", "/app/products?filter=expiring", 9), ("digest", "Your weekly digest is ready", "/app/reports", 26),
-                 ("cleaning", "pos_export_october.xlsx cleaned: 41 → 97", "/app/data", 33 * 24), ("team", "Mahmoud Obeidat joined as Accountant", "/app/settings/team", 40 * 24)]
-        await conn.executemany("insert into notifications(org_id,kind,title,link,created_at,read_at) values($1,$2,$3,$4,$5,$6)",
-                               [(org1, k, t, l, now - dt.timedelta(hours=h), None if h < 10 else now - dt.timedelta(hours=h - 1)) for k, t, l, h in notes])
-        acts = [("login", None), ("upload.created", "pos_export_october.xlsx"), ("cleaning.applied", "pos_export_october.xlsx"), ("team.invited", "accountant@nashama.example.com"),
-                ("alert.created", "Top sellers running low"), ("report.exported", "Monthly summary"), ("purchase.emailed", "Pepsi Jordan Distribution"),
-                ("settings.updated", "City"), ("insight.dismissed", "Dead stock: Philips LED Bulb")]
-        audit = []
-        for i in range(36):
-            a, ent = RNG.choice(acts)
-            u = RNG.choice(["owner@nashama.example.com", "manager@nashama.example.com", "accountant@nashama.example.com"])
-            audit.append((org1, users[u], a, ent, now - dt.timedelta(hours=RNG.randint(1, 24 * 60))))
-        await conn.executemany("insert into audit_log(org_id,user_id,action,entity,created_at) values($1,$2,$3,$4,$5)", audit)
-
-        for name, name_ar, ind, city, plan, age in EXTRA_TENANTS:
-            await conn.execute("insert into organizations(name,name_ar,industry,city,plan,is_demo,onboarding_completed,created_at) values($1,$2,$3,$4,$5,true,true,$6)",
-                               name, name_ar, ind, city, plan, now - dt.timedelta(days=age))
-
-        biz = ["mini market", "pharmacy", "restaurant", "bakery", "fashion", "cafe", "electronics", "sweets"]
-        cities = ["Amman", "Irbid", "Zarqa", "Aqaba", "Salt", "Madaba", "Jerash", "Karak", "Riyadh", "Dubai"]
-        wl = []
-        for i in range(73):
-            g, n, na = person()
-            first, last = n.lower().split(" ", 1)
-            wl.append((f"{first}.{last.replace(' ', '').replace('-', '')}{i}@example.com", n, f"{RNG.choice(C.FAMILY)[0].replace('Al-', '')} {RNG.choice(biz).title()}",
-                       RNG.choice(biz), RNG.choice(cities), RNG.choice(["ar", "ar", "en"]), now - dt.timedelta(hours=RNG.randint(2, 24 * 75))))
-        await conn.executemany("insert into waitlist(email,name,business_name,business_type,city,locale,created_at) values($1,$2,$3,$4,$5,$6,$7)", wl)
-        await conn.executemany("insert into health_checks(file_name,row_count,score,created_at) values($1,$2,$3,$4)",
-                               [(RNG.choice(["sales.xlsx", "inventory.csv", "customers.xlsx", "export.csv"]), RNG.randint(80, 9000), round(RNG.uniform(22, 71), 1),
-                                 now - dt.timedelta(hours=RNG.randint(1, 24 * 60))) for _ in range(214)])
-        ai = []
-        for i in range(60):
-            day = now - dt.timedelta(days=i)
-            for _ in range(RNG.randint(8, 30)):
-                it, ot = RNG.randint(1800, 9000), RNG.randint(150, 900)
-                ai.append((RNG.choice([org1, org1, org2]), owner1, settings.ai_model, RNG.choice(["chat", "chat", "mapping", "insight"]), it, ot,
-                           round(it * 0.30 / 1e6 + ot * 2.5 / 1e6, 5), day - dt.timedelta(minutes=RNG.randint(0, 900))))
-        await conn.executemany("insert into ai_usage(org_id,user_id,model,kind,input_tokens,output_tokens,cost_usd,created_at) values($1,$2,$3,$4,$5,$6,$7,$8)", ai)
-        print("Analyzing tables …")
-        await conn.execute("analyze sales; analyze sale_items; analyze products; analyze inventory_levels;")
-    finally:
-        await conn.close()
-
-    from seed.fix_stock_consistency import main as fix_stock
-    await fix_stock()
-    from seed.messy import write_messy_files
-    await write_messy_files()
-    print(f"\nDone. Demo password for all demo accounts: {DEMO_PASSWORD}")
-
-
-if __name__ == "__main__":
-    asyncio.run(main())

@@ -45,7 +45,7 @@ export default function BillingPage() {
               <h2 className="mt-2 font-serif text-[30px] leading-none text-ink">{tx(current.en, current.ar)}</h2>
               <p className="mt-2 text-[13.5px] text-ink-2">{tx(current.blurbEn, current.blurbAr)}</p>
               <p className="mt-4 flex items-baseline gap-1.5"><span className="num font-serif text-[34px] leading-none text-ink">{jd(current.price, locale, { decimals: 0 })}</span><span className="text-[13px] text-ink-3">/ {tx("month", "شهر")}</span></p>
-              {org.is_demo && <Badge tone="saffron" className="mt-4">{tx("Demo business — no charges", "مشروع تجريبي — بدون دفع")}</Badge>}
+              {org.is_demo && <Badge tone="saffron" className="mt-4">{tx("Test business — no charges", "مشروع للفحص — بدون دفع")}</Badge>}
               <ul className="mt-4 space-y-1.5 border-t border-line/70 pt-4 text-[13px] text-ink-2">
                 {(tx.isAr ? current.featuresAr : current.featuresEn).map((f) => <li key={f} className="flex gap-2"><Check size={14} className="mt-0.5 shrink-0 text-olive" />{f}</li>)}
               </ul>

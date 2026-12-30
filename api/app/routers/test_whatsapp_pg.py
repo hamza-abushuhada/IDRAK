@@ -462,7 +462,7 @@ class SentOutside(Orders):
             self.assertEqual(await A.run_due(), 1)
         self.assertEqual((mail.await_count, chat.await_count), (2, 2))
 
-    async def test_an_alert_never_emails_a_made_up_demo_address(self):
+    async def test_an_alert_never_emails_a_made_up_address(self):
         await self.pool.execute("update auth.users set email='owner@shop.example.com' where id=$1", uuid.UUID(self.owner.id))
         await self.pool.execute("""insert into alert_rules(org_id,name,metric,operator,threshold,channel,created_by)
             values($1,'Slow day','revenue_below','<',100,'email',$2)""", self.shop, uuid.UUID(self.owner.id))
