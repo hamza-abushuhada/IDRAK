@@ -2,9 +2,11 @@ import type { Metadata } from "next";
 import { getCopy, resolveLocale } from "@/components/marketing/copy";
 import { pageMeta } from "@/components/marketing/meta";
 import { Hero } from "@/components/marketing/home/Hero";
+import { ConnectHome } from "@/components/marketing/home/ConnectHome";
+import { Screens } from "@/components/marketing/home/Screens";
 import { LensStory } from "@/components/marketing/home/LensStory";
 import { AssistantShowcase } from "@/components/marketing/home/AssistantShowcase";
-import { FinalCta, HowItWorks, Modules, Pilot, PricingTeaser, ProblemNumbers } from "@/components/marketing/home/sections";
+import { AnalysisList, FinalCta, LensProof, PricingTeaser, TestResults, TwoWays, WhyIdrak } from "@/components/marketing/home/sections";
 import { Faq } from "@/components/marketing/Faq";
 
 type P = { params: Promise<{ locale: string }> };
@@ -19,12 +21,15 @@ export default async function HomePage({ params }: P) {
   return (
     <>
       <Hero locale={locale} />
+      <ConnectHome locale={locale} />
+      <Screens />
       <LensStory />
-      <ProblemNumbers locale={locale} />
-      <HowItWorks locale={locale} />
-      <Modules locale={locale} />
+      <LensProof locale={locale} />
+      <WhyIdrak locale={locale} />
+      <TwoWays locale={locale} />
       <AssistantShowcase />
-      <Pilot locale={locale} />
+      <AnalysisList locale={locale} />
+      <TestResults locale={locale} />
       <PricingTeaser locale={locale} />
       <Faq kicker={c.faq.kicker} title={c.faq.title} items={c.faq.items} />
       <FinalCta locale={locale} />

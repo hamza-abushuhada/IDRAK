@@ -3,10 +3,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { Check, FileSpreadsheet, RotateCcw, Upload } from "lucide-react";
 import { publicApi, ApiError } from "@/lib/http";
+import Link from "next/link";
 import { Button, Spinner } from "@/components/ui";
 import { useCopy } from "./use-copy";
 import { lh } from "./copy";
-import { Arrow, Container, Kicker, monoAr } from "./primitives";
+import { Arrow, Container, Kicker, linkCls, monoAr } from "./primitives";
 import { Gauge, scoreTone } from "./Gauge";
 
 const DIMS = ["completeness", "validity", "uniqueness", "consistency", "timeliness"] as const;
@@ -17,7 +18,9 @@ type HealthResult = {
   dimensions: Partial<Record<DimKey, number>>; issues: Issue[];
 };
 
-const MAX_BYTES = 5 * 1024 * 1024;
+/** The same limits the server applies (CHECK_BYTES in api/app/routers/public.py). */
+const MAX_BYTES = 2 * 1024 * 1024;
+const MAX_ROWS = 1000;
 const OK_EXT = /\.(csv|xlsx|xls)$/i;
 const ACCEPT = ".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel";
 const fmt = (n: number) => new Intl.NumberFormat("en-US").format(n);
@@ -57,7 +60,7 @@ export function HealthCheck() {
   const [fileName, setFileName] = useState("");
   const [result, setResult] = useState<HealthResult | null>(null);
   const [isExample, setIsExample] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ text: string; again: boolean }>({ text: "", again: false });
   const [drag, setDrag] = useState(false);
   const [step, setStep] = useState(0);
   const lastFile = useRef<File | null>(null);
@@ -78,8 +81,8 @@ export function HealthCheck() {
   const run = useCallback(async (file: File) => {
     lastFile.current = file;
     setFileName(file.name);
-    if (!OK_EXT.test(file.name)) { setError(h.errors.type); setPhase("error"); return; }
-    if (file.size > MAX_BYTES) { setError(h.errors.tooBig); setPhase("error"); return; }
+    if (!OK_EXT.test(file.name)) { setError({ text: h.errors.type, again: false }); setPhase("error"); return; }
+    if (file.size > MAX_BYTES) { setError({ text: h.errors.tooBig, again: false }); setPhase("error"); return; }
     setPhase("loading");
     setIsExample(false);
     try {
@@ -90,7 +93,8 @@ export function HealthCheck() {
       setPhase("result");
     } catch (e) {
       const status = e instanceof ApiError ? e.status : -1;
-      setError(status === 0 ? h.errors.network : status === 413 ? h.errors.tooBig : status === 415 ? h.errors.type : h.errors.generic);
+      const text = { 0: h.errors.network, 413: h.errors.tooBig, 415: h.errors.type, 429: h.errors.busy }[status] ?? h.errors.generic;
+      setError({ text, again: status === 0 || status === 429 || status >= 500 });
       setPhase("error");
     }
   }, [h.errors]);
@@ -103,7 +107,8 @@ export function HealthCheck() {
       await run(new File([blob], "pos_export_messy.xlsx", { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
     } catch {
       setFileName("pos_export_messy.xlsx");
-      setError(h.errors.sampleMissing);
+      lastFile.current = null;
+      setError({ text: h.errors.sampleMissing, again: false });
       setPhase("error");
     }
   }
@@ -117,7 +122,7 @@ export function HealthCheck() {
 
   function reset() {
     setResult(null);
-    setError("");
+    setError({ text: "", again: false });
     setPhase("idle");
     if (inputRef.current) inputRef.current.value = "";
   }
@@ -171,6 +176,7 @@ export function HealthCheck() {
                   <input
                     ref={inputRef}
                     type="file"
+                    aria-label={h.drop.label}
                     accept={ACCEPT}
                     className="sr-only"
                     onChange={(e) => { const f = e.target.files?.[0]; if (f) run(f); }}
@@ -182,7 +188,7 @@ export function HealthCheck() {
                   <span className="mt-2 text-[15px] text-ink-2">
                     {h.drop.or} <span className="font-medium text-terra-2 underline decoration-terra/40 underline-offset-4">{h.drop.browse}</span>
                   </span>
-                  <span className="mt-5 text-[13px] text-ink-3">{h.drop.hint}</span>
+                  <span className="mt-5 text-[14px] text-ink-3">{h.drop.hint}</span>
                 </label>
                 <div className="flex flex-col items-start gap-3 px-3 pb-3 pt-5 sm:flex-row sm:items-center sm:justify-between sm:px-4">
                   <p className="max-w-[40ch] text-[13.5px] leading-snug text-ink-3">{h.drop.sampleHint}</p>
@@ -218,10 +224,10 @@ export function HealthCheck() {
                 <span className="flex size-12 items-center justify-center rounded-full bg-terra-soft font-serif text-[22px] text-terra-2">!</span>
                 <p className="mt-6 font-serif text-[26px] text-ink rtl:font-semibold">{h.errors.title}</p>
                 {fileName && <p dir="ltr" className="mt-1 truncate font-mono text-[13px] text-ink-3 rtl:text-right">{fileName}</p>}
-                <p className="mt-4 max-w-[48ch] text-[16px] leading-relaxed text-ink-2">{error}</p>
+                <p className="mt-4 max-w-[48ch] text-[16px] leading-relaxed text-ink-2">{error.text}</p>
                 <div className="mt-8 flex flex-wrap gap-3">
-                  <Button onClick={() => (lastFile.current && error !== h.errors.type && error !== h.errors.tooBig ? run(lastFile.current) : reset())}>
-                    <RotateCcw size={15} className="rtl:-scale-x-100" aria-hidden /> {h.errors.retry}
+                  <Button onClick={() => (error.again && lastFile.current ? run(lastFile.current) : reset())}>
+                    <RotateCcw size={15} className="rtl:-scale-x-100" aria-hidden /> {error.again ? h.errors.retry : h.errors.other}
                   </Button>
                   <Button variant="secondary" onClick={showExample}>{h.errors.example}</Button>
                 </div>
@@ -235,7 +241,6 @@ export function HealthCheck() {
       </Container>
     </div>
   );
-
 }
 
 function Result({ r, example, onReset, locale }: { r: HealthResult; example: boolean; onReset: () => void; locale: "ar" | "en" }) {
@@ -250,6 +255,7 @@ function Result({ r, example, onReset, locale }: { r: HealthResult; example: boo
   const tone = scoreTone(target);
   const toneText = { terra: "text-terra-2", saffron: "text-[#8a5d0e]", olive: "text-olive" }[tone];
   const toneBg = { terra: "bg-terra-soft", saffron: "bg-saffron-soft", olive: "bg-olive-soft" }[tone];
+  const title = (i: Issue) => (locale === "ar" ? i.title_ar : i.title_en) || i.title_en || i.key;
   const catLabel = (k?: string) => (k ? ((h.categories as Record<string, string>)[k.toLowerCase()] ?? k) : "");
 
   return (
@@ -271,6 +277,7 @@ function Result({ r, example, onReset, locale }: { r: HealthResult; example: boo
             <p className="mt-1 truncate text-[13.5px] text-ink-3">
               <bdi dir="ltr" className="font-mono">{r.file_name}</bdi> · {R.meta.replace("{rows}", fmt(r.rows)).replace("{columns}", fmt(r.columns))}
             </p>
+            {r.rows >= MAX_ROWS && <p className="mt-1 text-[13.5px] text-ink-3">{R.firstRows}</p>}
             <div className="mt-8 flex justify-center">
               <Gauge value={shown} ghost={after ? undefined : r.projected_score} size={300} label={`${Math.round(target)} ${R.outOf}`}>
                 <span className={clsx("num text-[64px] leading-none", toneText)} aria-live="polite">{Math.round(shown)}</span>
@@ -329,7 +336,7 @@ function Result({ r, example, onReset, locale }: { r: HealthResult; example: boo
                   <div className="flex gap-4 lg:col-span-5">
                     <span className="num pt-1 text-[13px] text-terra">{String(idx + 1).padStart(2, "0")}</span>
                     <div>
-                      <p className="text-[17px] font-medium leading-snug text-ink">{(locale === "ar" ? i.title_ar : i.title_en) || i.title_en || i.title_ar || i.key}</p>
+                      <p className="text-[17px] font-medium leading-snug text-ink">{title(i)}</p>
                       <p className="mt-2 flex flex-wrap items-center gap-2 text-[13px]">
                         <span className="num rounded-full bg-terra-soft px-2.5 py-0.5 text-terra-2">{R.cells.replace("{n}", fmt(Number(i.count) || 0))}</span>
                         {i.category && <span className="rounded-full bg-sand px-2.5 py-0.5 text-ink-2">{catLabel(i.category)}</span>}
@@ -366,12 +373,13 @@ function Result({ r, example, onReset, locale }: { r: HealthResult; example: boo
             <p className="max-w-[20ch] font-serif text-[36px] font-[380] leading-[1.08] tracking-[-0.02em] sm:text-[48px] rtl:font-semibold rtl:leading-[1.4] rtl:tracking-normal">
               {R.ctaTitle.replace("{n}", fmt(totalIssues))}
             </p>
-            <p className="mt-5 max-w-[50ch] text-[17px] leading-relaxed text-paper/75">{R.ctaBody}</p>
+            <p className="mt-5 max-w-[50ch] text-[17px] leading-relaxed text-paper/85">{R.ctaBody}</p>
+            <Link href={lh(locale, "/connect")} className={clsx(linkCls, "mt-4 inline-flex items-center gap-2 text-[16px] text-paper hover:text-paper")}>{R.connect} <Arrow size={15} /></Link>
           </div>
           <div className="flex flex-wrap gap-3">
-            <a href={lh(locale, "/signup")} className="inline-flex h-12 items-center gap-2 rounded-full bg-terra px-7 text-[15px] font-medium text-paper transition-colors hover:bg-terra-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-paper">
+            <Link href={lh(locale, "/signup")} className="inline-flex h-12 items-center gap-2 rounded-full bg-terra px-7 text-[15px] font-medium text-paper transition-colors hover:bg-terra-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-paper">
               {R.ctaButton} <Arrow size={16} />
-            </a>
+            </Link>
             <button onClick={onReset} className="inline-flex h-12 items-center rounded-full border border-paper/35 px-6 text-[15px] text-paper transition-colors hover:bg-paper/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-paper">
               {R.again}
             </button>

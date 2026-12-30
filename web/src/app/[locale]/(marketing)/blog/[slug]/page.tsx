@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getCopy, lh, resolveLocale } from "@/components/marketing/copy";
-import { pageMeta } from "@/components/marketing/meta";
+import { pageMeta, share } from "@/components/marketing/meta";
 import { Arrow, Container, Kicker } from "@/components/marketing/primitives";
 import { BlogCover } from "@/components/marketing/BlogCover";
 import { ARTICLES, getArticle, type Block } from "@/components/marketing/content/blog";
@@ -20,7 +20,7 @@ export async function generateMetadata({ params }: P): Promise<Metadata> {
   const a = getArticle(slug);
   const base = pageMeta(locale, "blog", `/blog/${slug}`);
   if (!a) return base;
-  return { ...base, title: a[locale].title, description: a[locale].dek, openGraph: { ...base.openGraph, title: a[locale].title, description: a[locale].dek, type: "article" } };
+  return { ...base, title: a[locale].title, description: a[locale].dek, ...share(locale, a[locale].title, a[locale].dek, `/${locale}/blog/${slug}`, "article") };
 }
 
 function Render({ b }: { b: Block }) {

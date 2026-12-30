@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import clsx from "clsx";
 import { LogoMark } from "@/components/Logo";
-import { CONTACT, getCopy, lh, resolveLocale } from "@/components/marketing/copy";
+import { getCopy, INSTAGRAM, lh, resolveLocale } from "@/components/marketing/copy";
 import { pageMeta } from "@/components/marketing/meta";
 import { Arrow, ArrowOut } from "@/components/marketing/primitives";
 
@@ -19,10 +19,10 @@ export default async function LinksPage({ params }: P) {
   const other = locale === "ar" ? "en" : "ar";
   const items: { title: string; sub: string; href: string; primary?: boolean; ext?: boolean }[] = [
     { ...I.health, href: lh(locale, "/health-check"), primary: true },
+    { ...I.start, href: lh(locale, "/signup") },
+    { ...I.connect, href: lh(locale, "/connect") },
     { ...I.pricing, href: lh(locale, "/pricing") },
-    { ...I.waitlist, href: lh(locale, "/waitlist") },
-    { ...I.whatsapp, href: CONTACT.whatsapp, ext: true },
-    { ...I.instagram, href: CONTACT.instagram, ext: true },
+    { ...I.instagram, href: INSTAGRAM, ext: true },
     { ...I.website, href: lh(locale) },
   ];
 
@@ -50,7 +50,7 @@ export default async function LinksPage({ params }: P) {
               >
                 <span>
                   <span className="block text-[16px] font-medium">{it.title}</span>
-                  <span className={clsx("mt-0.5 block text-[13px]", it.primary ? "text-paper/80" : "text-ink-3")}>{it.sub}</span>
+                  <span className={clsx("mt-0.5 block text-[13px]", it.primary ? "text-paper" : "text-ink-3")}>{it.sub}</span>
                 </span>
                 {it.ext ? <ArrowOut size={17} /> : <Arrow size={17} />}
               </Link>

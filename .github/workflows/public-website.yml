@@ -1,0 +1,35 @@
+name: Public website
+
+on:
+  pull_request:
+    paths:
+      - "web/**"
+      - "api/app/routers/public.py"
+      - ".github/workflows/public-website.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: node --test scripts/*.test.mjs
+      - run: npm run build
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:1
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: build-only
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:2
+          NEXT_TELEMETRY_DISABLED: "1"

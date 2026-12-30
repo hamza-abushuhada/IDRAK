@@ -5,27 +5,29 @@ import { monoAr } from "../primitives";
 
 type Kind = "dup" | "fmt" | "ar" | "fils" | "sp" | "miss";
 export const MESSY: { v: string; k: Kind; x: number; y: number; r: number }[] = [
-  { v: "ببسي ٣٣٠", k: "dup", x: 2, y: 2, r: -2 },
+  { v: "ببسي ٣٣٠ مل", k: "dup", x: 2, y: 2, r: -2 },
   { v: "PEPSI 330ML", k: "dup", x: 38, y: 6, r: 1.5 },
-  { v: "Pepsi can", k: "dup", x: 70, y: 0, r: -1 },
+  { v: "Pepsi 330ml", k: "dup", x: 70, y: 0, r: -1 },
   { v: "07 9555 1234", k: "fmt", x: 0, y: 22, r: 1 },
   { v: "00962781204471", k: "fmt", x: 44, y: 25, r: -1.5 },
   { v: "١٥/٠٣/٢٠٢٦", k: "ar", x: 6, y: 42, r: -1 },
-  { v: "3/12/26", k: "fmt", x: 46, y: 44, r: 2 },
-  { v: "15 رمضان 1447", k: "ar", x: 72, y: 40, r: -2 },
+  { v: "3/15/26", k: "fmt", x: 46, y: 44, r: 2 },
+  { v: "15/09/1447", k: "ar", x: 72, y: 40, r: -2 },
   { v: "350", k: "fils", x: 0, y: 62, r: 1.5 },
   { v: "4650", k: "fils", x: 26, y: 64, r: -1 },
   { v: "1.25 JD", k: "fmt", x: 52, y: 61, r: 1 },
-  { v: "حليب المراعى", k: "sp", x: 74, y: 66, r: -1.5 },
+  { v: "حليب المراعى 1 لتر", k: "sp", x: 66, y: 66, r: -1.5 },
   { v: "لبنه الطيبه", k: "sp", x: 4, y: 82, r: -1 },
   { v: "٠٧٧٩٠٣٢٢١٠", k: "ar", x: 38, y: 84, r: 1.5 },
   { v: "—", k: "miss", x: 76, y: 86, r: 0 },
 ];
+/** How many of the cells above change; the empty one is reported, not filled in. */
+export const FIXES = MESSY.filter((m) => m.k !== "miss").length;
 const CLEAN = [
-  { item: "Pepsi 330ml", jd: "0.350", date: "2026-03-15", phone: "+962 79 555 1234" },
-  { item: "حليب المراعي 1L", jd: "0.950", date: "2026-03-05", phone: "+962 78 120 4471" },
+  { item: "ببسي 330 مل", jd: "0.350", date: "2026-03-15", phone: "+962 79 555 1234" },
+  { item: "حليب المراعي 1 لتر", jd: "0.950", date: "2026-03-04", phone: "+962 78 120 4471" },
   { item: "Nescafé Gold 200g", jd: "4.650", date: "2026-03-12", phone: "+962 77 903 2210" },
-  { item: "لبنة الطيبة 1kg", jd: "2.900", date: "2026-03-18", phone: null },
+  { item: "لبنة الطيبة 1 كغم", jd: "2.900", date: "2026-03-18", phone: null },
   { item: "Kinder Joy", jd: "1.250", date: "2026-03-20", phone: "+962 79 640 0918" },
 ];
 

@@ -6,7 +6,7 @@ export function BlogCover({ slug, className }: { slug: string; className?: strin
   if (slug === "why-your-pos-reports-lie") {
     return (
       <div className={clsx(base, "flex-col justify-center gap-2 bg-terra-soft/70 p-6")} aria-hidden>
-        {["بيبسي 330", "ببسي ٣٣٠", "PEPSI 330ML", "Pepsi can"].map((v, i) => (
+        {["بيبسي 330", "ببسي ٣٣٠", "PEPSI 330ML", "Pepsi 330ml"].map((v, i) => (
           <span key={v} dir="auto" className={clsx(monoAr, "w-fit rounded-md border border-terra/25 bg-[#FFFCF7] px-2.5 py-1 text-[14px] text-ink", i % 2 ? "ms-8" : "ms-0")} style={{ transform: `rotate(${i % 2 ? 1.5 : -1.2}deg)` }}>
             {v}
           </span>

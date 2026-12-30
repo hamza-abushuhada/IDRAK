@@ -16,18 +16,18 @@ export function Kicker({ children, className, tone = "muted" }: { children: Reac
   );
 }
 
-export function SectionHead({ kicker, title, intro, className, align = "start", size = "md" }: {
-  kicker?: React.ReactNode; title: React.ReactNode; intro?: React.ReactNode; className?: string; align?: "start" | "center"; size?: "md" | "lg";
+export function SectionHead({ id, kicker, title, intro, className, align = "start", size = "md" }: {
+  id?: string; kicker?: React.ReactNode; title: React.ReactNode; intro?: React.ReactNode; className?: string; align?: "start" | "center"; size?: "md" | "lg";
 }) {
   return (
     <div className={clsx(align === "center" && "mx-auto text-center", "max-w-[44rem]", className)}>
       {kicker && <Kicker className="mb-4">{kicker}</Kicker>}
-      <h2 className={clsx(
+      <h2 id={id} className={clsx(
         "font-serif font-[400] tracking-[-0.018em] text-ink text-balance rtl:font-semibold rtl:tracking-normal",
         size === "lg" ? "text-[36px] leading-[1.06] sm:text-[48px] rtl:leading-[1.35]" : "text-[30px] leading-[1.1] sm:text-[40px] rtl:leading-[1.4]")}>
         {title}
       </h2>
-      {intro && <p className="mt-5 max-w-[38rem] text-[17px] leading-[1.65] text-ink-2 text-pretty">{intro}</p>}
+      {intro && <p className="mt-5 max-w-[42rem] text-[17px] leading-[1.65] text-ink-2 text-pretty">{intro}</p>}
     </div>
   );
 }

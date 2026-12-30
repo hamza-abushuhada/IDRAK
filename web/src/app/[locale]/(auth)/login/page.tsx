@@ -6,17 +6,19 @@ import { Suspense, useState } from "react";
 import { useLocale, useTx } from "@/i18n";
 import { signInAs, supabase } from "@/lib/supabase";
 import { inviteIn, localPath } from "@/lib/invite";
-import { Button, Field, Input } from "@/components/ui";
+import { Button, Input } from "@/components/ui";
+import { AuthField } from "@/components/AuthField";
+import { Arrow } from "@/components/marketing/primitives";
 import { toast } from "@/components/ui/toast";
 import GoogleButton, { OrDivider } from "@/components/GoogleButton";
 
 const DEMO_PASSWORD = process.env.NEXT_PUBLIC_DEMO_PASSWORD || "Idrak@Demo2026";
 const DEMO_ENABLED = process.env.NEXT_PUBLIC_ENABLE_DEMO_LOGIN !== "0";
 const DEMOS = [
-  { email: "owner@nashama.example.com", en: "Mini-market owner", ar: "مالك ميني ماركت", who: "Khaled · Al-Nashama Market" },
-  { email: "manager@nashama.example.com", en: "Store manager", ar: "مديرة المحل", who: "Rania · Al-Nashama Market" },
-  { email: "cashier@nashama.example.com", en: "Cashier (limited)", ar: "كاشير (صلاحيات محدودة)", who: "Yazan · Al-Nashama Market" },
-  { email: "owner@alshifa.example.com", en: "Pharmacy owner", ar: "مالكة صيدلية", who: "Dr. Lina · Al-Shifa Pharmacy" },
+  { email: "owner@nashama.example.com", en: "Mini-market owner", ar: "مالك ميني ماركت", en2: "Al-Nashama Market", ar2: "أسواق النشامى" },
+  { email: "manager@nashama.example.com", en: "Store manager", ar: "مدير المحل", en2: "Al-Nashama Market", ar2: "أسواق النشامى" },
+  { email: "cashier@nashama.example.com", en: "Cashier (limited)", ar: "كاشير (صلاحيات محدودة)", en2: "Al-Nashama Market", ar2: "أسواق النشامى" },
+  { email: "owner@alshifa.example.com", en: "Pharmacy owner", ar: "مالك صيدلية", en2: "Al-Shifa Pharmacy", ar2: "صيدلية الشفاء" },
 ];
 
 function LoginInner() {
@@ -57,30 +59,30 @@ function LoginInner() {
       <div className="mt-8"><GoogleButton next={next} /></div>
       <OrDivider />
       <form onSubmit={login} className="space-y-4">
-        <Field label={tx("Email", "الإيميل")}><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required dir="ltr" autoComplete="email" /></Field>
-        <Field label={tx("Password", "كلمة المرور")}><Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required dir="ltr" autoComplete="current-password" /></Field>
+        <AuthField label={tx("Email", "الإيميل")}>{(id) => <Input id={id} type="email" value={email} onChange={(e) => setEmail(e.target.value)} required dir="ltr" autoComplete="email" />}</AuthField>
+        <AuthField label={tx("Password", "كلمة المرور")}>{(id) => <Input id={id} type="password" value={password} onChange={(e) => setPassword(e.target.value)} required dir="ltr" autoComplete="current-password" />}</AuthField>
         <div className="flex items-center justify-between text-sm">
           <Link href={`/${locale}/forgot-password`} className="text-ink-2 hover:text-terra">{tx("Forgot password?", "نسيت كلمة المرور؟")}</Link>
           <button type="button" onClick={magic} className="text-ink-2 hover:text-terra">{tx("Email me a sign-in link", "ابعتلي رابط دخول")}</button>
         </div>
-        {magicSent && <p className="rounded-lg bg-olive-soft px-3 py-2 text-sm text-olive">{tx("Check your inbox for the sign-in link.", "شيّك إيميلك، بعتنالك رابط الدخول.")}</p>}
+        {magicSent && <p className="rounded-lg bg-olive-soft px-3 py-2 text-sm text-[#4F5B28]">{tx("Check your inbox for the sign-in link.", "شيّك إيميلك، بعتنالك رابط الدخول.")}</p>}
         <Button type="submit" size="lg" className="w-full" loading={loading}>{tx("Sign in", "تسجيل الدخول")}</Button>
       </form>
       <p className="mt-6 text-center text-sm text-ink-2">{tx("New to Idrak?", "جديد على إدراك؟")} <Link href={`/${locale}/signup${back && inviteIn(back) ? `?${new URLSearchParams({ ...(params.get("email") && { email: params.get("email")! }), next: back })}` : ""}`} className="font-medium text-terra">{tx("Create an account", "أنشئ حساب")}</Link></p>
 
       {DEMO_ENABLED && (
-      <div className="mt-10 rounded-2xl border border-dashed border-sand-2 p-4">
-        <p className="text-[12px] font-medium uppercase tracking-[.12em] text-ink-3">{tx("Try the live demo", "جرّب العرض الحي")}</p>
+      <details className="mt-10 rounded-2xl border border-dashed border-sand-2 px-4 py-3">
+        <summary className="cursor-pointer rounded-md py-1 text-[14px] text-ink-3">{tx("Demo shop accounts (synthetic data)", "حسابات المحل التجريبي (بيانات تجريبية)")}</summary>
         <div className="mt-3 grid gap-1.5">
           {DEMOS.map((d) => (
             <button key={d.email} disabled={loading} onClick={() => login(undefined, d.email, DEMO_PASSWORD)}
               className="flex items-center justify-between rounded-lg px-3 py-2 text-start hover:bg-sand">
-              <span><span className="block text-[13.5px] text-ink">{tx(d.en, d.ar)}</span><span className="block text-[12px] text-ink-3">{d.who}</span></span>
-              <span className="text-terra rtl:rotate-180">→</span>
+              <span><span className="block text-[13.5px] text-ink">{tx(d.en, d.ar)}</span><span className="block text-[12px] text-ink-3">{tx(d.en2, d.ar2)}</span></span>
+              <Arrow size={15} className="text-terra" />
             </button>
           ))}
         </div>
-      </div>
+      </details>
       )}
     </div>
   );

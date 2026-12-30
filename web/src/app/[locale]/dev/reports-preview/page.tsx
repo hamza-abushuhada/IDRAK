@@ -1,5 +1,6 @@
 "use client";
 import { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { notFound } from "next/navigation";
 import { useTx } from "@/i18n";
 import { Button } from "@/components/ui";
 import { PageSkeleton } from "@/components/insights/common";
@@ -17,7 +18,7 @@ const BLANK: ReportQuery = {
 };
 
 export default function Preview() {
-  if (process.env.NODE_ENV === "production") return null;
+  if (process.env.NODE_ENV === "production") notFound();
   return <Suspense fallback={<PageSkeleton />}><Harness /></Suspense>;
 }
 

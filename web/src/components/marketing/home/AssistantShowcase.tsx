@@ -72,9 +72,10 @@ export function AssistantShowcase() {
         </div>
 
         <div ref={ref} className="lg:col-span-7">
+          <p className="mb-3 inline-flex rounded-full border border-dashed border-ink-3/60 px-3.5 py-1 text-[13px] text-ink-3">{a.exampleLabel}</p>
           <div className="overflow-hidden rounded-[14px] border border-cocoa bg-cocoa text-paper shadow-[var(--shadow-lift)]" role="img" aria-label={`${T.question} — ${T.lines.filter((l) => l.t !== "tool").map((l) => l.text).join(" ")}`}>
-            <div className="flex items-center justify-between border-b border-paper/10 px-5 py-3 font-mono text-[11.5px] text-paper/50" dir="ltr">
-              <span>{T.title}</span>
+            <div className="flex items-center justify-between border-b border-paper/10 px-5 py-3 font-mono text-[11.5px] text-paper/70">
+              <span className="rtl:font-sans rtl:text-[13px]">{T.title}</span>
               <span className="rounded-full border border-paper/15 px-2.5 py-0.5 text-paper/70"><bdi>{T.branch}</bdi></span>
             </div>
             <div className="min-h-[392px] px-5 py-5 font-mono text-[13.5px] leading-[1.75] sm:px-6 sm:pb-14" aria-hidden>
@@ -85,7 +86,7 @@ export function AssistantShowcase() {
                   {typed < T.question.length && <span className="caret" />}
                 </span>
               </p>
-              {T.gloss && typed >= T.question.length && <p className="ms-6 font-sans text-[13px] text-paper/45">{T.gloss}</p>}
+              {T.gloss && typed >= T.question.length && <p className="ms-6 font-sans text-[13.5px] text-paper/65">{T.gloss}</p>}
               <div className="mt-4 space-y-1">
                 {T.lines.slice(0, shown).map((l, i) => (
                   <p
@@ -93,7 +94,7 @@ export function AssistantShowcase() {
 
                     className={clsx(
                       "flex gap-3 animate-[fadeUp_.35s_ease-out_both]",
-                      l.t === "tool" && "text-[12.5px] text-paper/45",
+                      l.t === "tool" && "text-[13px] text-paper/65",
                       l.t === "bullet" && "mt-3 text-paper first:mt-0",
                       l.t === "plain" && "text-paper/85",
                     )}
@@ -101,11 +102,11 @@ export function AssistantShowcase() {
                     <span className={clsx("w-4 shrink-0 text-center", l.t === "bullet" ? "text-saffron" : l.t === "tool" ? "text-paper/35" : "")}>
                       {l.t === "bullet" ? "●" : l.t === "tool" ? "⎿" : ""}
                     </span>
-                    <span dir={l.t === "tool" ? "ltr" : undefined} className={clsx(locale === "ar" && l.t !== "tool" && "font-sans text-[14.5px]")}>{l.text}</span>
+                    <span className={clsx(locale === "ar" && "font-sans", locale === "ar" && l.t !== "tool" && "text-[14.5px]")}>{l.text}</span>
                   </p>
                 ))}
               </div>
-              <div className="mt-6 flex items-center gap-3 border-t border-paper/10 pt-4 text-paper/35">
+              <div className="mt-6 flex items-center gap-3 border-t border-paper/10 pt-4 text-paper/65">
                 <span className="text-terra/70">›</span>
                 <span className={clsx(locale === "ar" && "font-sans")}>{T.inputPlaceholder}</span>
                 {done && <span className="caret" />}
@@ -129,13 +130,13 @@ export function AssistantShowcase() {
                   key={f.k}
                   className={clsx("relative rounded-[10px] border border-line bg-paper px-3.5 py-3 transition-shadow", f.hl && done && "basira-highlight")}
                 >
-                  <dt className="text-[12px] text-ink-3">{f.k}</dt>
+                  <dt className="text-[13px] text-ink-3">{f.k}</dt>
                   <dd className={clsx("num mt-1 text-[20px]", f.terra ? "text-terra-2" : "text-ink")}>
-                    {f.v} {f.k !== S.units && <span className="text-[11px] text-ink-3">{c.common.jd}</span>}
+                    {f.v} {f.k !== S.units && <span className="text-[12px] text-ink-3">{c.common.jd}</span>}
+                    {f.hl && done && (
+                      <span className="absolute -top-3 end-3 rounded-full bg-saffron px-2 py-0.5 font-sans text-[12px] font-medium text-ink">{S.highlight}</span>
+                    )}
                   </dd>
-                  {f.hl && done && (
-                    <span className="absolute -top-3 end-3 rounded-full bg-saffron px-2 py-0.5 text-[10.5px] font-medium text-ink">{S.highlight}</span>
-                  )}
                 </div>
               ))}
             </dl>

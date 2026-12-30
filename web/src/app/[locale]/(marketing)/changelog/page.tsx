@@ -10,7 +10,7 @@ export async function generateMetadata({ params }: P): Promise<Metadata> {
   return pageMeta(await resolveLocale(params), "changelog", "/changelog");
 }
 
-const tagCls: Record<string, string> = { new: "bg-olive-soft text-olive", improved: "bg-saffron-soft text-[#8a5d0e]", fixed: "bg-sand text-ink-2" };
+const tagCls: Record<string, string> = { new: "bg-olive-soft text-[#4F5B28]", improved: "bg-saffron-soft text-[#8a5d0e]", fixed: "bg-sand text-ink-2" };
 
 export default async function ChangelogPage({ params }: P) {
   const locale = await resolveLocale(params);
