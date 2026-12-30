@@ -5,7 +5,7 @@ import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import type { Copy } from "../copy";
 import { Container, Kicker } from "../primitives";
-import { Chart, CleanTable, LensRing, MESSY, MessyCell, Sentence } from "./lens-parts";
+import { Chart, CleanTable, FIXES, LensRing, MESSY, MessyCell, Sentence } from "./lens-parts";
 
 const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
@@ -74,7 +74,7 @@ export default function LensStoryMoving({ l }: { l: Copy["lens"] }) {
         tl.to(c, { autoAlpha: 0, duration: 0.35 }, at + 0.8);
       });
       const count = { v: 0 };
-      tl.to(count, { v: 212, duration: 3.2, onUpdate: () => { counter.textContent = String(Math.round(count.v)); } }, 0.6);
+      tl.to(count, { v: FIXES, duration: 3.2, onUpdate: () => { counter.textContent = String(Math.round(count.v)); } }, 0.6);
       tl.to(q(".lens-clean"), { autoAlpha: 1, duration: 0.4 }, 1.1);
       rows.forEach((r, i) => {
         tl.fromTo(r, { x: dx(r), y: dy(r), scale: 0.4, autoAlpha: 0 }, { x: 0, y: 0, scale: 1, autoAlpha: 1, duration: 1, ease: "power2.out", immediateRender: false }, 1.2 + i * 0.42);

@@ -27,6 +27,7 @@ const MOVED: Moved[] = [
   { from: "/app/alerts", to: "/app/notifications?tab=rules" },
   { from: "/app/compliance", to: "/app/settings" },
   { from: "/app/settings/compliance", to: "/app/settings" },
+  { from: "/waitlist", to: "/signup" },
 ];
 
 const origin = (url?: string) => { try { return url ? new URL(url).origin : ""; } catch { return ""; } };

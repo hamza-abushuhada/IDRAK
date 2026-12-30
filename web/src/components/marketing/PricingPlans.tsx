@@ -1,129 +1,91 @@
-"use client";
-import { useState } from "react";
 import clsx from "clsx";
 import { Check, Minus } from "lucide-react";
 import { Button } from "@/components/ui";
-import { useCopy } from "./use-copy";
-import { lh } from "./copy";
+import type { Locale } from "@/i18n/config";
+import { getCopy, lh, type Copy } from "./copy";
 import { Arrow, Container } from "./primitives";
 
-export function PricingPlans() {
-  const { c, locale } = useCopy();
-  const P = c.pricing;
-  const [yearly, setYearly] = useState(false);
+function Value({ v, P }: { v: string | boolean; P: Copy["pricing"] }) {
+  if (typeof v === "string") return <span className={clsx("text-ink", /^[\d,]+$/.test(v) && "num")}>{v}</span>;
+  return v
+    ? <span className="inline-flex items-center gap-1.5 text-ink"><Check size={16} aria-hidden className="text-olive" /> {P.yes}</span>
+    : <span className="inline-flex items-center gap-1.5 text-ink-3"><Minus size={16} aria-hidden /> {P.no}</span>;
+}
 
+export function PricingPlans({ locale }: { locale: Locale }) {
+  const c = getCopy(locale);
+  const P = c.pricing;
+  const plans = c.plans.items;
+  const price = (n: number) => <span className="inline-flex items-baseline gap-1.5"><span className="num text-[38px] leading-none text-ink">{n}</span><span className="text-[14px] font-normal text-ink-2">{c.common.jd} {c.common.perMonth}</span></span>;
   return (
     <>
-      <Container className="-mt-4">
-        <div role="radiogroup" aria-label={`${P.monthly} / ${P.yearly}`} className="inline-flex items-center rounded-full border border-line bg-[#FFFCF7] p-1">
-          {[false, true].map((y) => (
-            <button
-              key={String(y)}
-              role="radio"
-              aria-checked={yearly === y}
-              onClick={() => setYearly(y)}
-              className={clsx(
-                "inline-flex h-10 items-center gap-2 rounded-full px-5 text-[14px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terra",
-                yearly === y ? "bg-ink text-paper" : "text-ink-2 hover:text-ink",
-              )}
-            >
-              {y ? P.yearly : P.monthly}
-              {y && <span className={clsx("rounded-full px-2 py-0.5 text-[11.5px] font-medium", yearly ? "bg-paper/15 text-paper" : "bg-olive-soft text-olive")}>{P.save}</span>}
-            </button>
-          ))}
-        </div>
+      <Container className="-mt-2 pb-20">
+        <section aria-labelledby="now" className="grid grid-cols-1 gap-8 rounded-[20px] border border-ink bg-[#FFFCF7] p-7 shadow-[var(--shadow-lift)] sm:p-10 md:grid-cols-2 md:items-center">
+          <div>
+            <p className="inline-flex rounded-full bg-olive-soft px-3 py-1 text-[13px] font-medium text-[#4F5B28]">{P.nowBadge}</p>
+            <h2 id="now" className="mt-4 font-serif text-[30px] text-ink sm:text-[36px] rtl:font-semibold">{P.nowTitle}</h2>
+            <p className="mt-2 text-[17px] text-ink-2">{P.nowBody}</p>
+            <p className="mt-6 flex items-baseline gap-2"><span className="num text-[64px] leading-none text-ink">{P.nowPrice}</span><span className="text-[17px] text-ink-2">{c.common.jd}</span></p>
+          </div>
+          <div>
+            <ul className="space-y-3">
+              {P.nowPoints.map((x) => <li key={x} className="flex gap-3 text-[16.5px] text-ink"><Check size={18} aria-hidden className="mt-1 shrink-0 text-olive" /> {x}</li>)}
+            </ul>
+            <Button href={lh(locale, "/signup")} size="lg" className="mt-8 w-full sm:w-auto">{P.cta} <Arrow size={15} /></Button>
+          </div>
+        </section>
 
-        <ul className="mt-10 grid grid-cols-1 gap-5 lg:grid-cols-3">
-          {c.plans.items.map((p) => {
-            const pop = p.key === "growth";
-            const price = yearly ? p.monthly * 10 : p.monthly;
-            const eq = (Math.round(((p.monthly * 10) / 12) * 10) / 10).toFixed(1);
-            return (
-              <li
-                key={p.key}
-                className={clsx(
-                  "relative flex flex-col rounded-[18px] border p-7 sm:p-8",
-                  pop ? "border-ink bg-[#FFFCF7] shadow-[var(--shadow-lift)]" : "border-line bg-paper",
-                )}
-              >
-                <div className="flex items-center justify-between gap-3">
-                  <h2 className="font-serif text-[26px] text-ink rtl:font-semibold">{p.name}</h2>
-                  {pop && <span className="rounded-full bg-terra px-3 py-1 text-[12px] font-medium text-paper">{c.plans.popular}</span>}
-                </div>
-                <p className="mt-2 min-h-[3em] text-[15px] leading-snug text-ink-2">{p.tagline}</p>
-                <p className="mt-6 flex items-baseline gap-2">
-                  <span className="num text-[52px] leading-none tracking-tight text-ink">{price}</span>
-                  <span className="text-[15px] text-ink-2">{c.common.jd} {yearly ? P.perYear : P.perMonth}</span>
-                </p>
-                <p className="mt-2 h-5 text-[13px] text-ink-3">{yearly ? P.equivalent.replace("{price}", eq) : P.billedMonthly}</p>
-                <Button href={lh(locale, `/signup?plan=${p.key}${yearly ? "&billing=yearly" : ""}`)} variant={pop ? "primary" : "secondary"} size="lg" className="mt-7 w-full">
-                  {P.cta} <Arrow size={15} />
-                </Button>
-                <ul className="mt-8 space-y-3 border-t border-line pt-6">
-                  {p.features.map((f) => (
-                    <li key={f} className="flex gap-3 text-[15px] text-ink-2">
-                      <Check size={16} className="mt-[3px] shrink-0 text-olive" aria-hidden />
-                      {f}
-                    </li>
+        <section aria-labelledby="later" className="mt-20">
+          <h2 id="later" className="font-serif text-[30px] text-ink sm:text-[38px] rtl:font-semibold rtl:leading-[1.5]">{P.laterTitle}</h2>
+          <p className="mt-3 text-[17px] text-ink-2">{P.laterBody}</p>
+
+          <div className="mt-10 hidden overflow-hidden rounded-[18px] border border-line bg-[#FFFCF7] md:block">
+            <table className="w-full table-fixed border-collapse">
+              <caption className="sr-only">{P.compareTitle}</caption>
+              <thead>
+                <tr className="border-b border-ink/70 align-top">
+                  <th scope="col" className="w-[31%] px-6 py-7 text-start text-[15px] font-medium text-ink-3">{P.feature}</th>
+                  {plans.map((p) => (
+                    <th key={p.key} scope="col" className="border-s border-line px-6 py-7 text-start font-normal">
+                      <span className="inline-flex rounded-full border border-dashed border-ink-3/60 px-2.5 py-0.5 text-[12.5px] text-ink-2">{P.badge}</span>
+                      <span className="mt-3 block font-serif text-[24px] text-ink rtl:font-semibold">{p.name}</span>
+                      <span className="mt-2 block">{price(p.monthly)}</span>
+                      <span className="mt-3 block text-[14.5px] leading-snug text-ink-2">{p.tagline}</span>
+                    </th>
                   ))}
-                </ul>
-              </li>
-            );
-          })}
-        </ul>
-      </Container>
-
-      <Container className="py-20 sm:py-28">
-        <h2 id="compare" className="font-serif text-[32px] font-[400] tracking-[-0.018em] text-ink sm:text-[40px] rtl:font-semibold rtl:tracking-normal">{P.compareTitle}</h2>
-        <div className="relative mt-8 overflow-x-auto">
-          <table className="idrak-cells w-full min-w-[640px] border-collapse">
-            <caption className="sr-only">{P.compareTitle}</caption>
-            <thead>
-              <tr className="border-b border-ink/80">
-                <th scope="col" className="w-[40%] py-4 pe-4 text-[13px] font-normal text-ink-3">{P.feature}</th>
-                {c.plans.items.map((p) => (
-                  <th key={p.key} scope="col" className={clsx("px-4 py-4", p.key === "growth" && "bg-paper-2")}>
-                    <span className="block font-serif text-[19px] font-normal text-ink rtl:font-semibold">{p.name}</span>
-                    <span className="num text-[13px] font-normal text-ink-3">{yearly ? p.monthly * 10 : p.monthly} {c.common.jd}</span>
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            {P.groups.map((g) => (
-              <tbody key={g.name}>
-                <tr>
-                  <th colSpan={4} scope="colgroup" className="pb-2 pt-8 font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-terra rtl:font-sans rtl:text-[13px] rtl:tracking-normal">{g.name}</th>
                 </tr>
-                {g.rows.map((r) => (
-                  <tr key={r.label} className="border-b border-line">
-                    <th scope="row" className="py-3.5 pe-4 text-[15px] font-normal text-ink">{r.label}</th>
-                    {r.values.map((v, i) => (
-                      <td key={i} className={clsx("px-4 py-3.5 text-[14.5px] text-ink-2", i === 1 && "bg-paper-2")}>
-                        {v === true ? (
-                          <><Check size={17} className="text-olive" aria-hidden /><span className="sr-only">{P.yes}</span></>
-                        ) : v === false ? (
-                          <><Minus size={17} className="text-ink-3/50" aria-hidden /><span className="sr-only">{P.no}</span></>
-                        ) : (
-                          <span className={/^[\d,]+$/.test(String(v)) ? "num text-ink" : ""}>{v}</span>
-                        )}
-                      </td>
-                    ))}
+              </thead>
+              <tbody>
+                {P.rows.map((r) => (
+                  <tr key={r.label} className="border-b border-line last:border-0">
+                    <th scope="row" className="px-6 py-4 text-start text-[15.5px] font-medium text-ink">{r.label}</th>
+                    {r.values.map((v, i) => <td key={i} className="border-s border-line px-6 py-4 text-[15.5px]"><Value v={v} P={P} /></td>)}
                   </tr>
                 ))}
               </tbody>
-            ))}
-          </table>
-        </div>
+            </table>
+          </div>
 
-        <div className="mt-16 grid grid-cols-1 gap-6 rounded-[18px] border border-line bg-paper-2 p-7 sm:p-10 lg:grid-cols-12 lg:items-center">
-          <div className="lg:col-span-8">
-            <h2 className="font-serif text-[26px] leading-snug text-ink sm:text-[30px] rtl:font-semibold">{P.enterprise.title}</h2>
-            <p className="mt-3 max-w-[56ch] text-[16px] leading-relaxed text-ink-2">{P.enterprise.body}</p>
-          </div>
-          <div className="lg:col-span-4 lg:text-end">
-            <Button href={lh(locale, "/contact")} size="lg" variant="secondary">{P.enterprise.cta} <Arrow size={15} /></Button>
-          </div>
-        </div>
+          <ul className="mt-8 space-y-5 md:hidden">
+            {plans.map((p, i) => (
+              <li key={p.key} className="rounded-[18px] border border-line bg-[#FFFCF7] p-6">
+                <p className="inline-flex rounded-full border border-dashed border-ink-3/60 px-2.5 py-0.5 text-[13px] text-ink-2">{P.badge}</p>
+                <h3 className="mt-3 font-serif text-[25px] text-ink rtl:font-semibold">{p.name}</h3>
+                <p className="mt-2">{price(p.monthly)}</p>
+                <p className="mt-3 text-[15.5px] leading-relaxed text-ink-2">{p.tagline}</p>
+                <dl className="mt-5 border-t border-ink/70">
+                  {P.rows.map((r) => (
+                    <div key={r.label} className="flex items-baseline justify-between gap-4 border-b border-line py-3 text-[15px] last:border-0">
+                      <dt className="text-ink-2">{r.label}</dt>
+                      <dd className="shrink-0 text-end font-medium"><Value v={r.values[i]} P={P} /></dd>
+                    </div>
+                  ))}
+                </dl>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-5 text-[15px] leading-relaxed text-ink-2">{P.note}</p>
+        </section>
       </Container>
     </>
   );

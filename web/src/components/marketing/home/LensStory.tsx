@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { later } from "@/lib/later";
 import { useCopy } from "../use-copy";
 import type { Copy } from "../copy";
-import { Container, Kicker } from "../primitives";
+import { Arrow, Container, Kicker } from "../primitives";
 import { Chart, CleanTable, MESSY, MessyCell, Sentence } from "./lens-parts";
 
 function StaticStory({ l }: { l: Copy["lens"] }) {
@@ -32,7 +32,7 @@ function StaticStory({ l }: { l: Copy["lens"] }) {
                 {i === 1 && (
                   <div className="mb-4 flex items-center gap-3 text-[12px] text-ink-3" aria-hidden>
                     <span className="flex size-7 items-center justify-center rounded-full border-[1.5px] border-ink"><span className="size-1.5 rounded-full bg-terra" /></span>
-                    <span className="h-px flex-1 bg-ink/70" />
+                    <span className="h-px flex-1 bg-ink/40" /><Arrow size={16} />
                     <span>{l.cleanLabel}</span>
                   </div>
                 )}

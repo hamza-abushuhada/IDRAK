@@ -16,8 +16,6 @@ export const SOLUTION_SLUGS = ["minimarkets", "pharmacies", "restaurants", "fash
 type SolutionSlug = (typeof SOLUTION_SLUGS)[number];
 export const isSolutionSlug = (s: string): s is SolutionSlug => (SOLUTION_SLUGS as readonly string[]).includes(s);
 
-export const CONTACT = {
-  email: "hello@idrak.jo",
-  whatsapp: "https://wa.me/962790000000",
-  instagram: "https://instagram.com/idrak.jo",
-};
+export const SITE_URL = "https://idrak.online";
+export const INSTAGRAM = "https://instagram.com/idrak.jo";
+export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;

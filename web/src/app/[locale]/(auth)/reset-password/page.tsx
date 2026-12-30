@@ -3,7 +3,8 @@ import { useRouter } from "@/lib/router";
 import { useEffect, useState } from "react";
 import { useLocale, useTx } from "@/i18n";
 import { resettingFor, supabase } from "@/lib/supabase";
-import { Button, Field, Input, Spinner } from "@/components/ui";
+import { Button, Input, Spinner } from "@/components/ui";
+import { AuthField } from "@/components/AuthField";
 import { toast } from "@/components/ui/toast";
 
 export default function ResetPage() {
@@ -43,7 +44,7 @@ export default function ResetPage() {
       <h1 className="font-serif text-[32px] text-ink">{tx("Choose a new password", "اختار كلمة مرور جديدة")}</h1>
       <p className="mt-2 text-ink-2">{tx("For the account", "لحساب")} <b dir="ltr" className="break-all">{who.email}</b></p>
       <form onSubmit={submit} className="mt-8 space-y-4">
-        <Field label={tx("New password", "كلمة المرور الجديدة")}><Input type="password" dir="ltr" value={pw} onChange={(e) => setPw(e.target.value)} required /></Field>
+        <AuthField label={tx("New password", "كلمة المرور الجديدة")}>{(id) => <Input id={id} type="password" autoComplete="new-password" minLength={8} dir="ltr" value={pw} onChange={(e) => setPw(e.target.value)} required />}</AuthField>
         <Button type="submit" size="lg" className="w-full" loading={loading}>{tx("Save password", "حفظ")}</Button>
       </form>
     </div>

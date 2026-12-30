@@ -36,7 +36,7 @@ export default async function AboutPage({ params }: P) {
         <Container className="grid grid-cols-1 gap-10 py-16 sm:py-24 lg:grid-cols-12">
           <aside className="lg:col-span-4">
             <div className="lg:sticky lg:top-28">
-              <p className="num text-[13px] text-terra">2026 · {locale === "ar" ? "عمّان" : "Amman"}</p>
+              <p className="num text-[13px] text-terra">2026 · {A.place}</p>
               <div className="mt-5 h-px w-16 bg-ink" />
             </div>
           </aside>
@@ -84,14 +84,11 @@ export default async function AboutPage({ params }: P) {
           <div className="lg:col-span-8">
             <ul className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               {A.founders.map((p) => (
-                <li key={p.id}>
+                <li key={p.name}>
                   <article className="flex h-full flex-col rounded-[16px] border border-line bg-[#FFFCF7] p-6 shadow-[var(--shadow-paper)]">
                     <Monogram letters={p.initials} />
                     <h3 className="mt-6 font-serif text-[21px] leading-snug text-ink text-balance rtl:font-semibold rtl:leading-[1.6]">{p.name}</h3>
                     <p className="mt-1 text-[14px] font-medium text-terra-2">{A.founderRole}</p>
-                    <p className="mt-auto pt-5 font-mono text-[11.5px] tracking-[0.04em] text-ink-3">
-                      {A.studentNo} <span className="num" dir="ltr">{p.id}</span>
-                    </p>
                   </article>
                 </li>
               ))}
@@ -103,9 +100,6 @@ export default async function AboutPage({ params }: P) {
                 <Kicker>{A.supervisorRole}</Kicker>
                 <h3 className="mt-2 font-serif text-[26px] leading-snug text-ink rtl:font-semibold">{A.supervisor.name}</h3>
                 <p className="mt-3 max-w-[54ch] text-[15.5px] leading-relaxed text-ink-2">{A.supervisor.body}</p>
-                <p className="mt-4 font-mono text-[11.5px] tracking-[0.04em] text-ink-3">
-                  {A.supervisorIdLabel} <span className="num" dir="ltr">{A.supervisor.id}</span>
-                </p>
               </div>
             </article>
           </div>

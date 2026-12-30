@@ -53,6 +53,13 @@ html[lang="ar"] h1, html[lang="ar"] h2, html[lang="ar"] h3 {
 }
 html[lang="ar"] body { font-family: var(--font-plex-ar), var(--font-plex), system-ui, sans-serif; }
 
+/* The public pages: the same terracotta and brown, a shade deeper, so small text and buttons stay easy to read. */
+.site {
+  --color-ink-3: #6F5F52;
+  --color-terra: #AE4B2E;
+  --color-terra-2: #97401F;
+}
+
 .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 
 .grain { position: relative; }

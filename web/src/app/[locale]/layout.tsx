@@ -4,6 +4,7 @@ import { Alexandria, Fraunces, IBM_Plex_Mono, IBM_Plex_Sans, IBM_Plex_Sans_Arabi
 import "../globals.css";
 import { dirOf, isLocale, locales } from "@/i18n/config";
 import Providers from "@/components/Providers";
+import { SITE_URL } from "@/components/marketing/copy";
 
 const fraunces = Fraunces({ subsets: ["latin"], variable: "--font-fraunces", axes: ["opsz"], display: "swap" });
 const alexandria = Alexandria({ subsets: ["arabic", "latin"], variable: "--font-alexandria", display: "swap" });
@@ -19,11 +20,12 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
   const { locale } = await params;
   const ar = locale === "ar";
   return {
-    title: { default: ar ? "إدراك — نظّف بياناتك واعرف وين عم تخسر" : "Idrak — Clean your data. Find your money.", template: ar ? "%s · إدراك" : "%s · Idrak" },
+    metadataBase: new URL(SITE_URL),
+    title: { default: ar ? "إدراك" : "Idrak", template: ar ? "%s · إدراك" : "%s · Idrak" },
     description: ar
-      ? "منصة عربية لتنظيف بيانات المحلات والشركات الصغيرة وتحويلها لقرارات: مبيعات، مخزون، زبائن، وخسائر مخفية."
-      : "Arabic-first data cleaning and decision support for small businesses: sales, stock, customers and hidden money leaks.",
-    icons: { icon: "/favicon.svg" },
+      ? "مبيعات محلك وأرباحه ومخزونه بمكان واحد، بالعربي وبالدينار."
+      : "Your shop's sales, profit and stock in one place, in Arabic and English.",
+    icons: { icon: [{ url: "/favicon.ico", sizes: "32x32" }, { url: "/favicon.svg", type: "image/svg+xml" }], apple: "/apple-touch-icon.png" },
   };
 }
 

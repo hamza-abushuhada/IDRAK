@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { getCopy, resolveLocale } from "@/components/marketing/copy";
+import { getCopy, lh, resolveLocale } from "@/components/marketing/copy";
 import { pageMeta } from "@/components/marketing/meta";
 import { PageHeader } from "@/components/marketing/primitives";
 import { PricingPlans } from "@/components/marketing/PricingPlans";
@@ -18,9 +18,9 @@ export default async function PricingPage({ params }: P) {
   return (
     <>
       <PageHeader kicker={p.kicker} title={p.title} sub={p.sub} className="border-b-0" />
-      <PricingPlans />
+      <PricingPlans locale={locale} />
       <Faq title={p.faqTitle} items={p.faq} id="pricing-faq" bg="border-t bg-paper-2" />
-      <FinalCta locale={locale} />
+      <FinalCta locale={locale} title={p.enterprise.title} body={p.enterprise.body} primary={p.enterprise.cta} primaryHref={lh(locale, "/contact")} secondary={p.cta} />
     </>
   );
 }
