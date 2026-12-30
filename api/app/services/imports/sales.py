@@ -181,7 +181,7 @@ class SalesImport:
 
     @staticmethod
     def _same(stored: dict, lines: Lines) -> bool:
-        off = stored["off_items"]
+        off = stored.get("off_items")
         return (abs(Decimal(stored["subtotal"]) - lines.total) <= SAME_AMOUNT
                 or abs(Decimal(stored["total"]) - lines.goods) <= SAME_AMOUNT
                 or bool(off) and abs(stored["subtotal"] + off - lines.total) <= SAME_AMOUNT
