@@ -135,10 +135,10 @@ class SalesImport:
         if not receipts:
             return
         for r in await self.job.c.fetch(
-                "select invoice_number, (sold_at at time zone interval '3 hours')::date d, branch_id, status, total,"
-                # A connected system's subtotal is already without what came off each line; the file's is not.
-                " subtotal + case when pos_connection_id is null then 0 else"
-                " (select coalesce(sum(i.discount),0) from sale_items i where i.sale_id=sales.id) end subtotal,"
+                "select invoice_number, (sold_at at time zone interval '3 hours')::date d, branch_id, status, subtotal, total,"
+                # A cashier folder's subtotal is already without what came off each item; the file's is not.
+                " case when pos_connection_id in (select id from pos_connections where org_id=$1 and provider_code='file_export')"
+                " then (select coalesce(sum(i.discount),0) from sale_items i where i.sale_id=sales.id) else 0 end off_items,"
                 " pos_connection_id is not null connected, sold_at from sales where org_id=$1 and invoice_number = any($2::text[])",
                 self.job.org_id, sorted({k[0] for k in receipts})):
             self.known[r["invoice_number"]].append({**r, "status": "returned" if r["status"] == "returned" else "completed"})
@@ -181,8 +181,11 @@ class SalesImport:
 
     @staticmethod
     def _same(stored: dict, lines: Lines) -> bool:
+        off = stored["off_items"]
         return (abs(Decimal(stored["subtotal"]) - lines.total) <= SAME_AMOUNT
-                or abs(Decimal(stored["total"]) - lines.goods) <= SAME_AMOUNT)
+                or abs(Decimal(stored["total"]) - lines.goods) <= SAME_AMOUNT
+                or bool(off) and abs(stored["subtotal"] + off - lines.total) <= SAME_AMOUNT
+                and abs(off - sum(ln.discount for ln in lines.lines)) <= SAME_AMOUNT)
 
     def _stored(self, invoice: str, sold: dt.datetime, branch, status: str, lines: Lines) -> dict | None:
         """The sale already saved for this receipt. Without a branch on one side, the amount has to be the same too.

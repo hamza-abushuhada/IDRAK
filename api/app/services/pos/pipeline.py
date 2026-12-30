@@ -17,6 +17,7 @@ from . import adapter, dedup, identity, model, sync_logic, registry
 AMMAN = model.AMMAN
 READ_BUDGET = 45
 SAME_AMOUNT = Decimal("0.02")
+FOLDER = adapter.FolderAdapter.provider_code
 
 _DEFAULT_CHANNEL = {"demo": "in_store", "lab_pos": "in_store", "lab_web": "online"}
 
@@ -493,15 +494,39 @@ async def _same_invoice(c, p: dict, ev: "model.Event") -> str | None:
     there = await c.fetch(
         """select id, branch_id, sold_at from sales
             where org_id=$1 and invoice_number=$2 and sold_at >= $3 and sold_at < $4 and status=$5
-              and pos_connection_id is distinct from $6 and (abs(total-$7) <= $9 or abs(subtotal-$8) <= $9 or abs(subtotal-$10) <= $9)""",
+              and pos_connection_id is distinct from $6 and (abs(total-$7) <= $9 or abs(subtotal-$8) <= $9)""",
         p["org_id"], sale.invoice_number, day, day + dt.timedelta(days=1),
         "returned" if ev.type == model.EVENT_REFUND else "completed", uuid.UUID(p["connection_id"]),
-        sale.total(), sale.subtotal(), SAME_AMOUNT, sale.subtotal() + sum((ln.discount for ln in sale.lines), Decimal(0)))
-    if not there:
+        sale.total(), sale.subtotal(), SAME_AMOUNT)
+    if there:
+        branch = await p["resolver"].branch(c, sale)
+        for s in there:
+            if s["branch_id"] in (None, branch) or abs(s["sold_at"] - at) <= dt.timedelta(minutes=1):
+                return str(s["id"])
+    return await _same_at_full_price(c, p, ev, at)
+
+
+async def _same_at_full_price(c, p: dict, ev: "model.Event", at: dt.datetime) -> str | None:
+    """A cashier folder's invoice that a folder or a file already brought without taking off its items' discounts:
+    the same number, minute and items, and no other discount on them."""
+    sale: model.Sale = ev.payload
+    off = sum((ln.discount for ln in sale.lines), Decimal(0))
+    if p["provider_code"] != FOLDER or not off:
         return None
-    branch = await p["resolver"].branch(c, sale)
-    return next((str(s["id"]) for s in there
-                 if s["branch_id"] in (None, branch) or abs(s["sold_at"] - at) <= dt.timedelta(minutes=1)), None)
+    goods = sorted(model.q3(ln.quantity * ln.unit_price) for ln in sale.lines)
+    for s in await c.fetch(
+            """select s.id, s.pos_connection_id is null from_file,
+                      array(select round(i.quantity * i.unit_price, 3) from sale_items i where i.sale_id=s.id order by 1) goods,
+                      (select coalesce(sum(i.discount), 0) from sale_items i where i.sale_id=s.id) taken
+                 from sales s left join pos_connections k on k.id=s.pos_connection_id
+                where s.org_id=$1 and s.invoice_number=$2 and s.status=$3 and s.pos_connection_id is distinct from $4
+                  and s.sold_at between $5::timestamptz - interval '1 minute' and $5::timestamptz + interval '1 minute'
+                  and (s.pos_connection_id is null or k.provider_code=$6)""",
+            p["org_id"], sale.invoice_number, "returned" if ev.type == model.EVENT_REFUND else "completed",
+            uuid.UUID(p["connection_id"]), at, FOLDER):
+        if s["goods"] == goods and (abs(s["taken"] - off) <= SAME_AMOUNT or not s["taken"] and not s["from_file"]):
+            return str(s["id"])
+    return None
 
 
 async def _linked_duplicate(c, p: dict, ev: "model.Event") -> str | None:

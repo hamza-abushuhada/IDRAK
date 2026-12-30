@@ -5,6 +5,7 @@ from unittest import mock
 
 from app.routers.test_team_pg import Members
 from app.services import ai
+from app.services.pos import invoice_files
 
 DAY = """رقم الفاتورة,التاريخ,الصنف,الكمية,سعر الوحدة,الإجمالي,طريقة الدفع
 501,2026-05-01,بندورة,2,0.65,1.30,كاش
@@ -105,8 +106,9 @@ class Tables(Folder):
         self.assertEqual((await self.send(self.file("day.csv", DAY)))[0]["new"], 1)
 
     async def test_a_folder_connected_again_does_not_repeat_an_invoice_saved_without_its_discount(self):
-        await self.pool.execute("""insert into sales(org_id,branch_id,pos_connection_id,invoice_number,sold_at,subtotal,total,payment_method,status)
-                                   values($1,$2,$3::uuid,'P-1004','2026-05-01 09:00+03',4.7,4.7,'cash','completed')""", self.shop, self.branch, self.link)
+        with mock.patch.object(invoice_files, "_take_discounts", lambda part, returned: (D(0), D(0))):
+            await self.send(self.file("day.csv", self.DISCOUNTED))
+        self.assertEqual((await self.sales())["P-1004"]["total"], D("4.700"))
         self.link = await self.connect()
         self.assertEqual((await self.send(self.file("day.csv", self.DISCOUNTED)))[0]["new"], 0)
         self.assertEqual(await self.pool.fetchval("select count(*) from sales where org_id=$1", self.shop), 1)
