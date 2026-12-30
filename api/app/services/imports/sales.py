@@ -45,6 +45,8 @@ class Lines:
     total: Decimal = ZERO
     discount: Decimal = ZERO
     percent: bool = False
+    own: bool = False    # each line's discount is its own, and comes off that line
+    shown: bool = False  # the totals the file writes are already without it
 
     def add(self, line: Line) -> None:
         self.lines.append(line)
@@ -54,6 +56,15 @@ class Lines:
     @property
     def goods(self) -> Decimal:
         return self.total - self.discount
+
+    def left(self, line: Line) -> Decimal:
+        return line.value - line.discount if self.own and self.goods > 0 else line.value
+
+    def each_its_own(self, shown: bool) -> None:
+        self.own, self.shown = True, shown
+        for line in self.lines:
+            line.discount = abs(line.discount)
+        self.discount = sum((line.discount for line in self.lines), ZERO)
 
 
 @dataclass
@@ -296,10 +307,41 @@ class SalesImport:
         receipt = Receipt()
         for position, row in rows:
             self._read_line(position, row, invoice, rows[0][0], receipt)
-        sold = receipt.sold
-        if sold.lines and not sold.percent:
-            sold.discount = money(self.get(rows[0][1], "discount") or 0) or ZERO
+        if "discount" in self.sheet.columns:
+            self._take_discounts(rows[0][1], receipt)
         return receipt
+
+    def _take_discounts(self, first, receipt: Receipt) -> None:
+        """A discount written beside an item comes off that item, and one on the whole receipt comes off once.
+        Where the file doesn't say which it is, the first row's discount is the receipt's."""
+        sold, back = receipt.sold, receipt.returned
+        for lines in (sold, back):
+            if not (lines is sold and sold.percent) and paid.own_discounts(self._written(lines), [abs(ln.discount) for ln in lines.lines]):
+                lines.each_its_own(shown=True)
+        if not back.own:
+            back.discount = ZERO
+            for line in back.lines:
+                line.discount = ZERO
+        if not sold.lines or sold.own or sold.percent:
+            return
+        of_a_return = back.own and back.lines[0].row is first
+        whole = ZERO if of_a_return else money(self.get(first, "discount") or 0) or ZERO
+        off = [line.discount for line in sold.lines]
+        every, sold.discount = sum(off, ZERO), whole
+        if (every == whole or min(off) < 0 or every > sold.total or whole and sold.lines[0].row is not first
+                or any(self.sheet.number(line.row, "unit_price") is None for line in sold.lines)):
+            return
+        written, shared = self._written(sold), bool(back.lines)
+        once, each = (taken > 0 and paid.agrees(paid.Receipt(sold.total - taken, written, shared)) for taken in (whole, every))
+        if once and not each:
+            return
+        if (each and not once) or not paid.discounts(written, off)[1]:
+            sold.each_its_own(shown=False)
+        else:
+            sold.discount = whole or max(off)
+
+    def _written(self, lines: Lines) -> list[paid.Line]:
+        return [paid.Line(line.value, self.sheet.money(line.row, "total")) for line in lines.lines]
 
     def _read_line(self, position: int, row, invoice: str, index: int, receipt: Receipt) -> None:
         number = self.sheet.number
@@ -315,7 +357,9 @@ class SalesImport:
             written = abs(price) if price is not None else (abs(total / quantity) if total is not None else None)
             each = money(written) if written is not None else None
             if each is not None and each > 0:
-                receipt.returned.add(Line(row, name, abs(quantity), each, abs(cost) if cost is not None else None, to_mils(amount * each)))
+                value = to_mils(amount * each)
+                receipt.returned.add(Line(row, name, abs(quantity), each, abs(cost) if cost is not None else None, value,
+                                          self._line_discount(self.get(row, "discount"), value, receipt.returned)))
             return
         if price is None and total is not None:
             price = total / quantity
@@ -356,14 +400,15 @@ class SalesImport:
 
     async def _add_sale(self, head: Head, lines: Lines, status: str, shared: bool) -> None:
         sale_id = uuid.uuid4()
-        self.receipts.append(paid.Receipt(lines.goods, [paid.Line(ln.value, self.sheet.money(ln.row, "total")) for ln in lines.lines], shared))
+        self.receipts.append(paid.Receipt(lines.goods, [
+            paid.Line(lines.left(ln) if lines.shown else ln.value, self.sheet.money(ln.row, "total")) for ln in lines.lines], shared))
         self.sales.append((sale_id, self.org, head.branch, head.employee, head.customer, head.invoice, head.sold,
                            lines.total, lines.discount, lines.goods, head.payment, status, self.job.upload_id,
                            head.attributes or None))
         for line in lines.lines:
             pid, cost = await self._product(line)
             self.items.append((uuid.uuid4(), self.org, sale_id, pid, Decimal(str(line.quantity)), line.price, cost, line.discount,
-                               line.value, self.sheet.values(line.row, LINE_ATTRS) or None))
+                               lines.left(line), self.sheet.values(line.row, LINE_ATTRS) or None))
 
     def _settle_paid(self) -> None:
         for at, amount in enumerate(paid.read(self.receipts)):
