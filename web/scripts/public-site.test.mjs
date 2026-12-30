@@ -31,7 +31,7 @@ test('the prices are the three proposals, and are labelled as proposals', () => 
     assert.match(c.pricing.badge, l === 'ar' ? /مقترحة/ : /proposed/i);
     assert.equal(String(c.pricing.nowPrice), '0');
     const rows = c.pricing.rows.map((r) => r.values);
-    assert.deepEqual(rows.slice(0, 4), [['1', '3', '10'], ['1', '3', '10'], ['2', '8', '25'], ['5,000', '20,000', '60,000']]);
+    assert.deepEqual(rows.slice(0, 4), [['1', '3', '10'], ['1', '3', '10'], ['2', '8', '25'], ['10,000', '20,000', '60,000']]);
     assert.deepEqual(rows.at(-1), ['20', '300', '1,000']);
     assert.deepEqual(rows.find((r) => r[0] === false), [false, true, true]);
   }
