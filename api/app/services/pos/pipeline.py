@@ -493,10 +493,10 @@ async def _same_invoice(c, p: dict, ev: "model.Event") -> str | None:
     there = await c.fetch(
         """select id, branch_id, sold_at from sales
             where org_id=$1 and invoice_number=$2 and sold_at >= $3 and sold_at < $4 and status=$5
-              and pos_connection_id is distinct from $6 and (abs(total-$7) <= $9 or abs(subtotal-$8) <= $9)""",
+              and pos_connection_id is distinct from $6 and (abs(total-$7) <= $9 or abs(subtotal-$8) <= $9 or abs(subtotal-$10) <= $9)""",
         p["org_id"], sale.invoice_number, day, day + dt.timedelta(days=1),
         "returned" if ev.type == model.EVENT_REFUND else "completed", uuid.UUID(p["connection_id"]),
-        sale.total(), sale.subtotal(), SAME_AMOUNT)
+        sale.total(), sale.subtotal(), SAME_AMOUNT, sale.subtotal() + sum((ln.discount for ln in sale.lines), Decimal(0)))
     if not there:
         return None
     branch = await p["resolver"].branch(c, sale)

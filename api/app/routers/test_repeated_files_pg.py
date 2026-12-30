@@ -78,6 +78,19 @@ class TheSameSalesAgain(Case):
         self.assertEqual((done["sales"], done["already_imported"]), (0, 3))
         self.assertEqual((await self.bring(rows("Airport", "18:40"), headers, fields))[0]["sales"], 3)
 
+    async def test_a_connected_sale_with_a_discount_on_one_item(self):
+        await self.many("""with p as (insert into pos_connections(org_id,provider_code,account_ref,display_name) values($1,'loyverse','t','Till') returning id),
+                                b as (insert into branches(org_id,name) values($1,'Main') returning id),
+                                s as (insert into sales(org_id,branch_id,pos_connection_id,invoice_number,sold_at,subtotal,total,payment_method,status)
+                                      select $1,b.id,p.id,'9','2026-01-05 10:15+03',4.4,4.4,'cash','completed' from b, p returning id)
+                           insert into sale_items(org_id,sale_id,quantity,unit_price,unit_cost,discount,line_total) select $1,id,q,pr,0,off,t
+                             from s, (values (2,1.25,0,2.5),(2,1.1,0.3,1.9)) v(q,pr,off,t)""", self.org)
+        done, _ = await self.bring([["9", "2026-01-05", "10:15", "Till one", "Rice", "2", "1.250", "0", "2.500"],
+                                    ["9", "2026-01-05", "10:15", "Till one", "Milk", "2", "1.100", "0.300", "1.900"]],
+                                   ["Invoice", "Date", "Time", "Branch", "Item", "Qty", "Price", "Discount", "Total"],
+                                   {**F, "Time": "sale_time", "Discount": "discount"})
+        self.assertEqual((done["sales"], done["already_imported"]), (0, 1))
+
     async def test_another_amount_is_named_and_the_first_stays(self):
         await self.bring(SALES)
         done, skipped = await self.bring(SALES[:3] + [["3", "2026-01-06", "Main", "Rice", "5", "3.000", "15.000"]])

@@ -49,6 +49,9 @@ class Folder(Members):
 
 
 class Tables(Folder):
+    DISCOUNTED = ("invoice,date,item,qty,price,discount,total\n"
+                  "P-1004,2026-05-01,Rice,2,1.250,0.000,2.500\nP-1004,2026-05-01,Milk,2,1.100,0.300,1.900\n")
+
     async def test_a_days_file_becomes_its_invoices_once_even_as_it_grows(self):
         self.assertEqual([(f["status"], f["new"]) for f in await self.send(self.file("day.csv", DAY))], [("read", 2)])
         s = await self.sales()
@@ -65,6 +68,15 @@ class Tables(Folder):
         self.assertEqual(await self.stock(), 7)
         await self.send(self.file("a.csv", DAY, "2026-05-01T18:00:01Z"))
         self.assertEqual(((await self.sales())["502"]["total"], await self.stock()), (D("0.650"), 7))
+
+    async def test_each_item_keeps_its_own_discount(self):
+        await self.send(self.file("day.csv", self.DISCOUNTED))
+        sale = (await self.sales())["P-1004"]
+        items = await self.pool.fetch("select discount, line_total from sale_items where sale_id=$1 order by line_total", sale["id"])
+        self.assertEqual((sale["total"], sale["discount"], [tuple(i) for i in items]),
+                         (D("4.400"), D("0.000"), [(D("0.300"), D("1.900")), (D("0.000"), D("2.500"))]))
+        shown = (await self.ask("GET", f"/ws/sales/{sale['id']}")).json()
+        self.assertEqual(D(str(shown["discounts"])), D("0.3"))
 
     async def test_a_return_brings_the_goods_back(self):
         await self.send(self.file("day.csv", DAY + "504,2026-05-01,بندورة,-2,0.65,-1.30,كاش\n"))
@@ -91,6 +103,13 @@ class Tables(Folder):
         await self.pool.execute("""insert into sales(org_id,branch_id,invoice_number,sold_at,subtotal,total,payment_method,status)
                                    values($1,$2,'501','2026-05-01 09:00+03',8.3,8.3,'cash','completed')""", self.shop, self.branch)
         self.assertEqual((await self.send(self.file("day.csv", DAY)))[0]["new"], 1)
+
+    async def test_a_folder_connected_again_does_not_repeat_an_invoice_saved_without_its_discount(self):
+        await self.pool.execute("""insert into sales(org_id,branch_id,pos_connection_id,invoice_number,sold_at,subtotal,total,payment_method,status)
+                                   values($1,$2,$3::uuid,'P-1004','2026-05-01 09:00+03',4.7,4.7,'cash','completed')""", self.shop, self.branch, self.link)
+        self.link = await self.connect()
+        self.assertEqual((await self.send(self.file("day.csv", self.DISCOUNTED)))[0]["new"], 0)
+        self.assertEqual(await self.pool.fetchval("select count(*) from sales where org_id=$1", self.shop), 1)
 
     async def test_a_purchase_or_an_unclear_table_is_never_counted_as_sales(self):
         with self.seeing():

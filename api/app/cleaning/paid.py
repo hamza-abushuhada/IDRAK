@@ -42,6 +42,34 @@ def _written(rc: Receipt) -> dict[str, Decimal]:
     return out
 
 
+def _apart(total: Decimal, base: Decimal) -> Decimal:
+    return min(abs(total - base * (1 + r)) for r in ADDED_RATES)
+
+
+def own_discounts(lines: list[Line], written: list[Decimal]) -> bool:
+    """Whether each discount belongs to its own line: the line's total is what is left after it."""
+    given = [(ln, off) for ln, off in zip(lines, written) if off]
+    return bool(given) and all(
+        ln.total is not None and off <= ln.goods
+        and _apart(abs(ln.total), ln.goods - off) <= CLOSE
+        and _apart(abs(ln.total), ln.goods - off) < _apart(abs(ln.total), ln.goods) for ln, off in given)
+
+
+def discounts(lines: list[Line], written: list[Decimal]) -> tuple[list[Decimal], Decimal]:
+    """What came off each line, and what came off the whole receipt.
+
+    A file may write each line's own discount, or the receipt's discount on its first line or on every line.
+    """
+    none, given = [Decimal(0)] * len(lines), [off for off in written if off]
+    if not given or own_discounts(lines, written):
+        return list(written), Decimal(0)
+    if len(given) == len(lines) and len(set(given)) == 1:
+        return none, given[0]
+    if (len(given) == 1 and written[0]) or any(off > ln.goods for ln, off in zip(lines, written)):
+        return none, sum(given)
+    return list(written), Decimal(0)
+
+
 def _exact(rc: Receipt, written: dict[str, Decimal]) -> tuple[str, Decimal] | None:
     n = len(rc.lines)
     for how, amount in written.items():
