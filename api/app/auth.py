@@ -81,7 +81,7 @@ class Ctx:
     user: User
     org_id: str
     role: str
-    demo: bool = False
+    test_shop: bool = False
 
     def can(self, perm: str) -> bool:
         return ROLE_RANK[self.role] >= ROLE_RANK[PERMISSIONS[perm]]
@@ -108,6 +108,11 @@ async def current_user(request: Request, authorization: str | None = Header(defa
     return user
 
 
+# The public demo is retired: its two shops open for nobody, whoever still belongs to them.
+# Drop this with its uses once their records are deleted.
+RETIRED = ["al-nashama", "al-shifa"]
+
+
 async def org_ctx(user: User = Depends(current_user), x_org_id: str | None = Header(default=None)) -> Ctx:
     if not x_org_id:
         raise HTTPException(400, "Missing X-Org-Id header")
@@ -117,7 +122,7 @@ async def org_ctx(user: User = Depends(current_user), x_org_id: str | None = Hea
         raise HTTPException(400, "Bad X-Org-Id")
     # Read on every request, never cached: a copy kept by another server would let a removed member stay in.
     m = await db.fetchrow("""select m.role, o.is_demo from memberships m join organizations o on o.id=m.org_id
-                             where m.org_id=$1 and m.user_id=$2""", org_id, user.id)
+                             where m.org_id=$1 and m.user_id=$2 and coalesce(o.slug,'')<>all($3::text[])""", org_id, user.id, RETIRED)
     if m is None:
         raise HTTPException(403, "You are not a member of this business")
     return Ctx(user, org_id, m["role"], m["is_demo"])
@@ -128,16 +133,17 @@ async def many_reads(_: Ctx = Depends(org_ctx)) -> None:
     db.many_reads()
 
 
-DEMO_LOCKED = {"manage_team", "manage_org"}
+# A made-up business kept for testing (organizations.is_demo): its team and settings stay as they are.
+TEST_SHOP_LOCKED = {"manage_team", "manage_org"}
 
 
 def require(perm: str):
     async def dep(ctx: Ctx = Depends(org_ctx)) -> Ctx:
         if not ctx.can(perm):
             raise HTTPException(403, f"Your role ({ctx.role}) cannot do this")
-        if perm in DEMO_LOCKED and ctx.demo:
-            raise HTTPException(403, {"en": "This is the demo business. Its team and settings can't be changed.",
-                                      "ar": "هاد المشروع التجريبي. ما بتقدر تغيّر فريقه أو إعداداته."})
+        if perm in TEST_SHOP_LOCKED and ctx.test_shop:
+            raise HTTPException(403, {"en": "This is a test business. Its team and settings can't be changed.",
+                                      "ar": "هاد مشروع للفحص. ما بتقدر تغيّر فريقه أو إعداداته."})
         return ctx
     return dep
 

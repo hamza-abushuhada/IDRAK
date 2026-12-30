@@ -36,10 +36,10 @@ class SupportCase(unittest.TestCase):
 
 
 class WhoSupportIs(unittest.TestCase):
-    def test_only_the_profile_flag_and_never_a_shared_demo_account(self):
+    def test_only_the_profile_flag_and_never_a_made_up_address(self):
         self.assertTrue(is_support(User("u", "staff@idrak.test", None, True)))
         self.assertFalse(is_support(User("u", "owner@shop.test", None, False)))
-        self.assertFalse(is_support(User("u", "Demo@Shop.Example.com ", None, True)))
+        self.assertFalse(is_support(User("u", "Staff@Shop.Example.com ", None, True)))
 
 
 class TheParameterAloneOpensNothing(SupportCase):

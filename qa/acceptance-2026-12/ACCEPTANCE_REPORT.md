@@ -304,7 +304,7 @@ qa/acceptance-2026-12/
   expected.json / compare.json / ai.json / provisioned.json
 ```
 
-Set `IDRAK_DEMO_PASSWORD` before running `compare.py` or `ask_ai.py`.
+Set `IDRAK_QA_PASSWORD` before running `compare.py` or `ask_ai.py`.
 
 ---
 

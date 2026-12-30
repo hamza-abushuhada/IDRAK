@@ -19,7 +19,7 @@ for k, v in _env.items():
         os.environ.setdefault(k, v)
 
 from app.config import settings
-from seed.seed import DEMO_PASSWORD, seed_tenant
+from seed.seed import seed_tenant
 import seed.seed as _seed
 
 _seed.RNG.seed(20261222)
@@ -28,6 +28,7 @@ sys.path.insert(0, str(HERE))
 import businesses as B
 
 COMMIT = "--commit" in sys.argv
+PASSWORD = os.environ.get("IDRAK_QA_PASSWORD") or sys.exit("Set IDRAK_QA_PASSWORD to the private password of the QA logins first.")
 OUT = HERE / "provisioned.json"
 
 COUNTED = ["organizations", "branches", "employees", "customers", "suppliers", "categories", "products",
@@ -53,13 +54,13 @@ async def ensure_users(cx_users) -> dict[str, str]:
             meta = {"full_name": name, "full_name_ar": name_ar, "locale": "ar"}
             if email in existing:
                 r = await cx.put(f"{base}/{existing[email]}", headers=h,
-                                 json={"password": DEMO_PASSWORD, "email_confirm": True, "user_metadata": meta})
+                                 json={"password": PASSWORD, "email_confirm": True, "user_metadata": meta})
                 r.raise_for_status()
                 out[email] = existing[email]
                 print(f"   refreshed {email}")
             else:
                 r = await cx.post(base, headers=h,
-                                  json={"email": email, "password": DEMO_PASSWORD, "email_confirm": True,
+                                  json={"email": email, "password": PASSWORD, "email_confirm": True,
                                         "user_metadata": meta})
                 r.raise_for_status()
                 out[email] = r.json()["id"]
@@ -101,7 +102,7 @@ async def main():
         print(f"database size  : {before_db / 1048576:.0f} MB")
         print(f"organizations  : {before['organizations']} before\n")
 
-        print("Creating the demo logins …")
+        print("Creating the QA logins …")
         users = await ensure_users(B.USERS)
 
         results = {}

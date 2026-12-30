@@ -12,8 +12,8 @@ HERE = Path(__file__).resolve().parent
 E = dotenv_values(Path(os.environ.get("IDRAK_ENV_FILE", r"C:\Users\ayman\Downloads\env")))
 SB, ANON = E["SUPABASE_URL"], E["SUPABASE_ANON_KEY"]
 API = os.environ.get("IDRAK_API", "https://api.idrak.online")
-DEMO_PASSWORD = os.environ.get("IDRAK_DEMO_PASSWORD") or sys.exit(
-    "Set IDRAK_DEMO_PASSWORD (see api/seed/seed.py) before running this.")
+PASSWORD = os.environ.get("IDRAK_QA_PASSWORD") or sys.exit(
+    "Set IDRAK_QA_PASSWORD to the private password of the QA logins first.")
 
 EXPECTED = json.loads((HERE / "expected.json").read_text(encoding="utf-8"))
 PROVISIONED = json.loads((HERE / "provisioned.json").read_text(encoding="utf-8"))
@@ -40,7 +40,7 @@ PLAN = [
 def signin(email):
     r = httpx.post(f"{SB}/auth/v1/token?grant_type=password",
                    headers={"apikey": ANON, "content-type": "application/json"},
-                   json={"email": email, "password": DEMO_PASSWORD}, timeout=40)
+                   json={"email": email, "password": PASSWORD}, timeout=40)
     r.raise_for_status()
     return r.json()["access_token"]
 

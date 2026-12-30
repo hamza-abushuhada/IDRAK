@@ -8,7 +8,7 @@ import httpx
 from fastapi.routing import iter_route_contexts
 
 from app import db, limits
-from app.auth import PERMISSIONS, ROLE_RANK, User, current_user
+from app.auth import PERMISSIONS, RETIRED, ROLE_RANK, User, current_user
 from app.main import app
 from app.routers import me, reports
 from app.services.test_money_truth_pg import MoneyCase
@@ -289,7 +289,7 @@ class Team(Members):
         self.assertEqual(await self.role_of(self.owner), "owner")
 
     async def test_a_cashier_can_change_nothing_that_belongs_to_the_business(self):
-        own = {"/me", "/me/avatar", "/me/join-demo", "/orgs", "/invitations/{token}/accept", "/notifications/read",
+        own = {"/me", "/me/avatar", "/orgs", "/invitations/{token}/accept", "/notifications/read",
                "/assistant/chat", "/assistant/sessions/{sid}", "/integrations/catch-up",
                "/integrations/folder/{connection_id}/check", "/integrations/folder/{connection_id}/files", "/integrations/folder/{connection_id}/retry"}
         outside = ("/public/", "/integrations/webhooks/", "/integrations/store/notify", "/integrations/loyverse/webhook",
@@ -430,26 +430,32 @@ class InvitationEmails(Members):
         self.assertNotIn("THE END", body)
 
 
-class DemoBusiness(Members):
+class RetiredDemo(Members):
+    async def test_the_public_demo_opens_for_nobody_and_hides_nothing_else(self):
+        for slug in RETIRED:
+            await self.pool.execute("update organizations set slug=$2 where id=$1", self.org, slug)
+            for method, path in (("GET", "/org"), ("GET", "/team"), ("GET", "/audit"), ("PATCH", "/org")):
+                self.assertEqual((await self.ask(method, path, json={} if method == "PATCH" else None)).status_code, 403, (slug, path))
+            self.assertEqual((await self.ask("GET", "/me")).json()["orgs"], [])
+        for slug in (None, "al-nashama-market-1a2b"):
+            await self.pool.execute("update organizations set slug=$2 where id=$1", self.org, slug)
+            self.assertEqual((await self.ask("GET", "/org")).status_code, 200, slug)
+            self.assertEqual([o["id"] for o in (await self.ask("GET", "/me")).json()["orgs"]], [str(self.org)])
+
+    async def test_nobody_can_join_it(self):
+        self.assertEqual((await self.ask("POST", "/me/join-demo")).status_code, 404)
+
+
+class TestBusiness(Members):
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        await self.pool.execute("update organizations set is_demo=true, name='Demo shop' where id=$1", self.org)
+        await self.pool.execute("update organizations set is_demo=true, name='Test shop' where id=$1", self.org)
         self.owner = await self.person("owner@shop.example.com", self.shop, "owner")
         self.visitor = await self.person("visitor@gmail.test", self.shop, "cashier")
 
-    async def test_no_real_person_is_shown(self):
-        for email in ("friend@gmail.test", "clerk@shop.example.com"):
-            await self.pool.execute("insert into invitations(org_id,email,role,token) values($1,$2,'cashier',$2)", self.org, email)
-        for who, action, about in ((self.owner, "seen.demo", "clerk@shop.example.com"), (self.owner, "hidden.sent", "friend@gmail.test"),
-                                   (self.owner, "hidden.mixed", "clerk@shop.example.com friend@gmail.test"), (self.visitor, "hidden.done", None),
-                                   (self.owner, "seen.plain", None)):
-            await self.pool.execute("insert into audit_log(org_id,user_id,action,details) values($1,$2,$3,$4)",
-                                    self.org, uuid.UUID(who.id), action, {"to": [about]} if about else {})
-        team, log = await self.ask("GET", "/team"), await self.ask("GET", "/audit")
-        self.assertEqual([m["email"] for m in team.json()["members"]], ["owner@shop.example.com"])
-        self.assertEqual([i["email"] for i in team.json()["invites"]], ["clerk@shop.example.com"])
-        self.assertEqual({i["action"] for i in log.json()["items"]}, {"seen.demo", "seen.plain"})
-        self.assertNotIn("gmail.test", team.text + log.text)
+    async def test_it_still_opens(self):
+        self.assertEqual((await self.ask("GET", "/org")).status_code, 200)
+        self.assertIn("visitor@gmail.test", (await self.ask("GET", "/team")).text)
 
     async def test_the_team_and_settings_cannot_be_changed(self):
         seat = await self.pool.fetchval("select id from memberships where user_id=$1", uuid.UUID(self.visitor.id))
@@ -458,11 +464,7 @@ class DemoBusiness(Members):
                                    ("POST", "/org/branches", {"name": "B"}), ("DELETE", f"/org/branches/{self.branch}", None)):
             r = await self.ask(method, path, json=body)
             self.assertEqual(r.status_code, 403, (method, path))
-            self.assertIn("demo business", r.json()["detail"]["en"])
+            self.assertIn("test business", r.json()["detail"]["en"])
         self.mail.assert_not_awaited()
         self.assertEqual(await self.role_of(self.visitor), "cashier")
-        self.assertEqual(await self.pool.fetchval("select name from organizations where id=$1", self.org), "Demo shop")
-
-    async def test_a_real_business_still_sees_everybody(self):
-        await self.pool.execute("update organizations set is_demo=false where id=$1", self.org)
-        self.assertIn("visitor@gmail.test", (await self.ask("GET", "/team")).text)
+        self.assertEqual(await self.pool.fetchval("select name from organizations where id=$1", self.org), "Test shop")

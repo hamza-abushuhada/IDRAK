@@ -99,18 +99,6 @@ export default function Onboarding() {
       setLoading(false);
     }
   }
-  async function demo() {
-    setLoading(true);
-    try {
-      const r = await api<{ id: string }>("/me/join-demo", { method: "POST" });
-      setOrgId(r.id);
-      router.replace(`/${locale}/app`);
-    } catch (e) {
-      toast(tx("Demo not available", "العرض التجريبي مش متاح"), (e as Error).message, "error");
-      setLoading(false);
-    }
-  }
-
   const steps = [tx("Your business", "مشروعك"), tx("Branches", "الفروع"), tx("Start", "البداية")];
   if (!waiting) return <div className="grain grid min-h-dvh place-items-center bg-paper"><Spinner /></div>;
   const top = (
@@ -248,10 +236,6 @@ export default function Onboarding() {
                   <p className="font-serif text-lg text-ink">{tx("Open my empty workspace", "افتح مساحة شغلي فاضية")}</p>
                   <p className="mt-1 text-[13px] text-ink-3">{tx("Invite your team first, upload later.", "ادعِ فريقك أول وارفع لاحقاً.")}</p>
                 </button>
-              </div>
-              <div className="rounded-xl border border-dashed border-sand-2 p-4 text-sm text-ink-2">
-                {tx("Just want to look around?", "بس حابب تتفرج؟")}{" "}
-                <button disabled={loading} onClick={demo} className="font-medium text-terra underline-offset-4 hover:underline">{tx("Explore the demo mini-market (Al-Nashama Market, Amman)", "استكشف الميني ماركت التجريبي (أسواق النشامى، عمّان)")}</button>
               </div>
               <div className="flex justify-start"><Button variant="ghost" onClick={() => setStep(1)}>{tx("Back", "رجوع")}</Button></div>
             </div>

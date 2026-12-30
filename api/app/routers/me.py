@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from .. import db, paging
 from ..cleaning.arabic import match_key, place_key
 from ..services.branches import is_real, linked_stores, move_links, move_stock
-from ..auth import Ctx, User, current_user, is_support, org_ctx, require
+from ..auth import RETIRED, Ctx, User, current_user, is_support, org_ctx, require
 from ..config import settings
 from ..services import avatars, cashier, email
 
@@ -21,7 +21,8 @@ router = APIRouter(tags=["account"])
 async def me(user: User = Depends(current_user)):
     orgs, prof = await asyncio.gather(db.fetch("""select o.id, o.name, o.name_ar, o.industry, o.city, o.plan, o.onboarding_completed, o.is_demo, m.role,
                                     (select count(*) from branches b where b.org_id=o.id) branches
-                             from memberships m join organizations o on o.id=m.org_id where m.user_id=$1 order by o.created_at""", user.id),
+                             from memberships m join organizations o on o.id=m.org_id where m.user_id=$1 and coalesce(o.slug,'')<>all($2::text[])
+                             order by o.created_at""", user.id, RETIRED),
         db.fetchrow("select full_name, avatar_url, locale, is_super_admin from profiles where id=$1", user.id))
     return {"id": user.id, "email": user.email, "full_name": prof["full_name"], "avatar_url": prof["avatar_url"], "locale": prof["locale"], "is_super_admin": prof["is_super_admin"], "orgs": orgs}
 
@@ -93,15 +94,6 @@ async def create_org(o: OrgIn, user: User = Depends(current_user)):
     await email.send(user.email, "أهلاً بك في إدراك" if ar else "Welcome to Idrak",
                      email.layout(f"{'أهلاً' if ar else 'Welcome'} {html.escape(user.full_name or '')}", body, o.locale, ("افتح إدراك" if ar else "Open Idrak", f"{settings.web_url}/{o.locale}/app")))
     return {"id": str(org_id)}
-
-
-@router.post("/me/join-demo")
-async def join_demo(user: User = Depends(current_user)):
-    org = await db.fetchval("select id from organizations where slug='al-nashama' and is_demo")
-    if not org:
-        raise HTTPException(404, "Demo data not seeded")
-    await db.execute("insert into memberships(org_id,user_id,role) values($1,$2,'cashier') on conflict do nothing", org, user.id)
-    return {"id": org}
 
 
 @router.get("/org")
@@ -276,9 +268,9 @@ async def _close_invitations(c, org_id: str, user_id, sent_too: bool) -> None:
 async def team(ctx: Ctx = Depends(require("view_finance"))):
     members = await db.fetch("""select m.id, m.role, m.created_at, u.email, p.full_name from memberships m join auth.users u on u.id=m.user_id
                                 left join profiles p on p.id=m.user_id
-                                where m.org_id=$1 and (not $2 or u.email like '%.example.com') order by m.created_at""", ctx.org_id, ctx.demo)
+                                where m.org_id=$1 order by m.created_at""", ctx.org_id)
     invites = await db.fetch("""select id,email,role,status,created_at,expires_at from invitations
-                                where org_id=$1 and status='pending' and (not $2 or email like '%.example.com') order by created_at desc""", ctx.org_id, ctx.demo)
+                                where org_id=$1 and status='pending' order by created_at desc""", ctx.org_id)
     return {"members": members, "invites": invites, "my_role": ctx.role}
 
 
@@ -473,9 +465,6 @@ async def audit_log(q: str | None = None, action: str | None = None, offset: int
                 where a.org_id=$1 and not (
                     a.user_id is null and a.action='pos.sync' and a.details->>'trigger'='scheduled'
                     and not exists (select 1 from jsonb_each_text(a.details) d where d.key<>'skipped' and d.value ~ '^([1-9][0-9]*|true)$'))"""
-    if ctx.demo:  # strangers share this login: show nothing done by, or sent to, a real person
-        listed += r""" and (a.user_id is null or exists (select 1 from auth.users u where u.id=a.user_id and u.email like '%.example.com'))
-                and concat_ws(' ', a.entity_id, a.details::text) !~ '@(?![^@\s",]*\.example\.com)'"""
     where, args = "", [ctx.org_id]
     if action:
         args.append(action)

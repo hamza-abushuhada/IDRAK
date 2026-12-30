@@ -75,7 +75,12 @@ test('the free check states the limits the server applies', () => {
 });
 
 test('the live demo is not promoted on the public pages', () => {
-  none(/live demo|demo account|العرض الحي|حساب تجريبي/i, 'its data can still be deleted by visitors');
+  none(/live demo|demo account|العرض الحي|حساب تجريبي/i, 'the demo is retired');
+});
+
+test('nobody can sign in to, or join, a shared demo shop', () => {
+  for (const p of ['src/app/[locale]/(auth)/login/page.tsx', 'src/app/[locale]/onboarding/page.tsx', '../api/app/routers/me.py', '../api/seed/seed.py'])
+    assert.doesNotMatch(read(p), /@nashama|@alshifa|Idrak@Demo|DEMO_|join-demo/i, p);
 });
 
 test('every product picture exists in both languages and both sizes', () => {
