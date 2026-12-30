@@ -204,7 +204,8 @@ def _group(file: File, fields: dict, headers: list[str], rows: list[list[str]], 
             cost = _decimal(g(r, "cost"))
             item = {"name": name, "sku": g(r, "sku"), "barcode": g(r, "barcode"), "quantity": abs(quantity), "price": abs(price),
                     "cost": cost if cost and cost > 0 else None, "discount": min(taken, goods)}
-            (sold if quantity > 0 else back).append((item, goods, paid_reader.Line(goods, _decimal(g(r, "total")))))
+            written = Decimal(0) if percent else abs(_decimal(g(r, "discount")) or Decimal(0))
+            (sold if quantity > 0 else back).append((item, goods, paid_reader.Line(goods, _decimal(g(r, "total"))), written))
         if unread:
             file.problem(ROW_WRONG, number)
             continue
@@ -213,16 +214,27 @@ def _group(file: File, fields: dict, headers: list[str], rows: list[list[str]], 
         for part, returned in ((sold, False), (back, True)):
             if not part:
                 continue
-            goods = sum((p[1] for p in part), Decimal(0))
-            off = min(_decimal(g(first, "discount")) or Decimal(0), goods) if not percent and not returned else Decimal(0)
+            own, off = (Decimal(0), Decimal(0)) if percent else _take_discounts(part, returned)
+            goods = sum((p[1] for p in part), Decimal(0)) - own
             values = {"id": _identity(number, day, branch) + ("|return" if returned and sold else ""), "number": f"{number}-R" if returned and sold else number,
                       "created_at": when, "payment": paid if paid in PAYMENTS else "other", "returned": returned, "items": [p[0] for p in part],
-                      "discount": max(off, Decimal(0)), "branch": branch, "cashier": g(first, "cashier"), "version": file.modified.isoformat(),
+                      "discount": min(off, goods), "branch": branch, "cashier": g(first, "cashier"), "version": file.modified.isoformat(),
                       "customer": {"name": g(first, "customer_name"), "phone": g(first, "phone"), "email": g(first, "email")}}
             made.append((number, values))
             receipts.append(paid_reader.Receipt(goods - values["discount"], [p[2] for p in part], bool(sold and back)))
     for (number, values), receipt, amount in zip(made, receipts, paid_reader.read(receipts)):
         _keep(file, number, values | {"tax": model.q3(amount - receipt.goods)})
+
+
+def _take_discounts(part: list[tuple], returned: bool) -> tuple[Decimal, Decimal]:
+    """Puts each line's own discount on its item. Gives back what came off the lines, and what came off the whole invoice."""
+    lines, written = [p[2] for p in part], [p[3] for p in part]
+    if returned and not paid_reader.own_discounts(lines, written):
+        return Decimal(0), Decimal(0)
+    own, whole = paid_reader.discounts(lines, written)
+    for (item, *_), off in zip(part, own):
+        item["discount"] = off
+    return sum(own, Decimal(0)), whole
 
 
 def _keep(file: File, number: str | None, values: dict) -> None:
