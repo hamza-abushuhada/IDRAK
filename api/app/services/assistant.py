@@ -464,8 +464,8 @@ async def chat(org_id: str, user, role: str, message: str, session_id: str | Non
     files = files or []
     org = await db.fetchrow("select name, name_ar, industry, city from organizations where id=$1", org_id)
     limited = cashier.is_limited(role)
-    if limited and session_id and not await db.fetchval(
-            f"select 1 from chat_sessions s where s.id=$1 and s.org_id=$2 and s.user_id=$3 and {cashier.OWN_CHATS}",
+    if session_id and not await db.fetchval(
+            f"select 1 from chat_sessions s where s.id=$1 and s.org_id=$2 and s.user_id=$3 and {cashier.OWN_CHATS if limited else 'true'}",
             session_id, org_id, user.id):
         session_id = None
     if not session_id:
