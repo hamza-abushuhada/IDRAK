@@ -227,8 +227,8 @@ class WhatIdrakAITellsACashier(CashierCase):
             self.said.append(e)
         return await A.run_tool(name, args or {}, self.shop, role, locale, emit)
 
-    async def say(self, message, who=None, session=None, locale="en"):
-        r = await self.ask("POST", "/assistant/chat", who or self.till, json={"message": message, "session_id": session, "locale": locale})
+    async def say(self, message, who=None, session=None, locale="en", org=None):
+        r = await self.ask("POST", "/assistant/chat", who or self.till, org=org, json={"message": message, "session_id": session, "locale": locale})
         self.assertEqual(r.status_code, 200)
         events = [json.loads(l[6:]) for l in r.text.splitlines() if l.startswith("data: ")]
         text = "".join(e["delta"] for e in events if e["type"] == "text")
@@ -348,3 +348,39 @@ class WhatIdrakAITellsACashier(CashierCase):
 
         self.assertEqual((await self.ask("PATCH", f"/team/{mid}", json={"role": "manager"})).status_code, 200)
         self.assertEqual({s["id"] for s in (await self.read("/assistant/sessions", sara))["items"]}, {str(old), mine})
+
+    async def test_a_chat_is_continued_only_by_the_person_who_started_it_in_the_shop_it_belongs_to(self):
+        asked = []
+
+        async def model(models, system, contents, tools, on_text):
+            asked.append(json.dumps(contents, ensure_ascii=False))
+            reply = ai.Reply(models[0])
+            reply.finish, reply.parts = "STOP", [{"text": "done"}]
+            return reply
+
+        async def nothing(*a, **k):
+            return None
+
+        async def in_scope(*a, **k):
+            return {"label": "in_scope"}
+        chat = str(await self.pool.fetchval("insert into chat_sessions(org_id,user_id,title) values($1,$2,'margins') returning id", self.org, uuid.UUID(self.owner.id)))
+        await self.pool.execute("insert into chat_messages(session_id,org_id,role,content,created_at) values($1,$2,'user','How was May?',now()-interval '2 minutes'),($1,$2,'assistant','May was 15.166',now()-interval '1 minute')", chat, self.org)
+        rows = "select count(*) from chat_messages where session_id=$1"
+        neighbour = await self.person("neighbour@example.org", self.other, "owner")
+        both = await self.member("manager")
+        await self.pool.execute("insert into memberships(org_id,user_id,role) values($1,$2,'owner')", uuid.UUID(self.other), uuid.UUID(both.id))
+        with patch.object(ai, "ask", model), patch.object(ai, "available", lambda: True), patch.object(ai, "track", nothing), patch.object(A, "classify", in_scope):
+            for role in ROLE_RANK:
+                _, _, got = await self.say("and June?", await self.member(role), session=chat)
+                self.assertNotIn(got, (None, chat), role)
+            _, _, got = await self.say("and June?", neighbour, session=chat, org=self.other)
+            self.assertNotIn(got, (None, chat))
+            _, _, mine = await self.say("hello", both)
+            _, _, got = await self.say("and June?", both, session=mine, org=self.other)
+            self.assertNotIn(got, (None, mine))
+            self.assertEqual(await self.pool.fetchval("select org_id::text from chat_sessions where id=$1", uuid.UUID(got)), self.other)
+            self.assertFalse([a for a in asked if "15.166" in a])
+            self.assertEqual(await self.pool.fetchval(rows, uuid.UUID(chat)), 2)
+            self.assertEqual((await self.say("and June?", self.owner, session=chat))[2], chat)
+        self.assertIn("15.166", asked[-1])
+        self.assertEqual(await self.pool.fetchval(rows, uuid.UUID(chat)), 4)
